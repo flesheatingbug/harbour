@@ -1,69 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="back" x1="0" y1="0" x2="0.35" y2="1">
-      <stop offset="0" stop-color="#f4f8ff" stop-opacity="0.78"/>
-      <stop offset="1" stop-color="#b9c9ea" stop-opacity="0.55"/>
-    </linearGradient>
-    <linearGradient id="inner" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#c7d4f0" stop-opacity="0.35"/>
-    </linearGradient>
-    <linearGradient id="doc" x1="0" y1="0" x2="0.3" y2="1">
-      <stop offset="0" stop-color="#d9e8ff"/>
-      <stop offset="1" stop-color="#8fb0f0"/>
-    </linearGradient>
-    <linearGradient id="docFold" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#b7cdf5"/>
-    </linearGradient>
-    <linearGradient id="front" x1="0" y1="0" x2="0.4" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.72"/>
-      <stop offset="0.55" stop-color="#d6e3fb" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#9fc0ee" stop-opacity="0.62"/>
-    </linearGradient>
-    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
-      <stop offset="1" stop-color="#d4e6ff" stop-opacity="0.7"/>
-    </linearGradient>
-    <linearGradient id="hinge" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#8d98a8"/>
-      <stop offset="0.5" stop-color="#f2f5fa"/>
-      <stop offset="1" stop-color="#8d98a8"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#7fb4ff" stop-opacity="0.45"/>
-      <stop offset="1" stop-color="#7fb4ff" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="shadow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#000000" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
-    </radialGradient>
+    <linearGradient id="bk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2563eb"/><stop offset="1" stop-color="#1840a8"/></linearGradient>
+    <linearGradient id="fr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7cb6ff"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+    <linearGradient id="doc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e6eeff"/></linearGradient>
   </defs>
-
-  <!-- soft glow and shadow -->
-  <ellipse cx="128" cy="132" rx="122" ry="104" fill="url(#glow)"/>
-  <ellipse cx="128" cy="236" rx="86" ry="10" fill="url(#shadow)"/>
-
-  <!-- back panel with tab -->
-  <path d="M30 52 a14 14 0 0 1 14 -14 h52 a12 12 0 0 1 9 4 l12 13 h88 a14 14 0 0 1 14 14 v128 a14 14 0 0 1 -14 14 H44 a14 14 0 0 1 -14 -14 z" fill="none" stroke="#4f74b8" stroke-opacity="0.45" stroke-width="6"/>
-  <path d="M30 52 a14 14 0 0 1 14 -14 h52 a12 12 0 0 1 9 4 l12 13 h88 a14 14 0 0 1 14 14 v128 a14 14 0 0 1 -14 14 H44 a14 14 0 0 1 -14 -14 z"
-        fill="url(#back)" stroke="url(#edge)" stroke-width="3"/>
-
-  <!-- inner sheet -->
-  <path d="M44 74 a10 10 0 0 1 10 -10 h120 a10 10 0 0 1 10 10 v110 H44 z" fill="url(#inner)" stroke="#ffffff" stroke-opacity="0.55" stroke-width="2"/>
-
-  <!-- document -->
-  <path d="M132 30 h56 l26 26 v110 a10 10 0 0 1 -10 10 h-72 a10 10 0 0 1 -10 -10 v-126 a10 10 0 0 1 10 -10 z"
-        fill="url(#doc)" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.9" stroke-width="2.5"/>
-  <path d="M188 30 v18 a8 8 0 0 0 8 8 h18 z" fill="url(#docFold)" stroke="#ffffff" stroke-opacity="0.9" stroke-width="2" stroke-linejoin="round"/>
-
-  <!-- hinge -->
-  <rect x="26" y="112" width="8" height="70" rx="4" fill="url(#hinge)"/>
-
-  <!-- front panel (open, tilted) -->
-  <path d="M58 116 a12 12 0 0 1 12 -10 h150 a10 10 0 0 1 9.8 12.2 l-22 92 a14 14 0 0 1 -13.6 10.8 H44 a12 12 0 0 1 -11.7 -14.6 z" fill="#5d86cf" fill-opacity="0.18" stroke="#4f74b8" stroke-opacity="0.5" stroke-width="6" stroke-linejoin="round"/>
-  <path d="M58 116 a12 12 0 0 1 12 -10 h150 a10 10 0 0 1 9.8 12.2 l-22 92 a14 14 0 0 1 -13.6 10.8 H44 a12 12 0 0 1 -11.7 -14.6 z"
-        fill="url(#front)" stroke="url(#edge)" stroke-width="3" stroke-linejoin="round"/>
-  <!-- glass highlight -->
-  <path d="M66 118 h150 l-3 12 H62 z" fill="#ffffff" fill-opacity="0.35"/>
+  <path d="M20 58a18 18 0 0 1 18-18h62a16 16 0 0 1 11.3 4.7L124 58h94a18 18 0 0 1 18 18v124a18 18 0 0 1-18 18H38a18 18 0 0 1-18-18z" fill="url(#bk)"/>
+  <rect x="58" y="70" width="140" height="120" rx="10" fill="url(#doc)"/>
+  <path d="M78 98h96M78 120h96M78 142h64" stroke="#a9c3f2" stroke-width="8" stroke-linecap="round"/>
+  <path d="M20 108a18 18 0 0 1 18-18h180a18 18 0 0 1 18 18v92a18 18 0 0 1-18 18H38a18 18 0 0 1-18-18z" fill="url(#fr)"/>
+  <path d="M20 108a18 18 0 0 1 18-18h180a18 18 0 0 1 18 18v6H20z" fill="#ffffff" fill-opacity="0.35"/>
+  <path d="M100 160c8 10 20 16 28 16s20-6 28-16" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <path d="M128 132v42" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <path d="M116 132h24" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
 </svg>
