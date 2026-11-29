@@ -835,6 +835,40 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Ctrl + mouse wheel = bigger / smaller icons (plain wheel still scrolls)
+                            MouseArea {
+                                anchors.fill: parent
+                                z: 60
+                                acceptedButtons: Qt.NoButton
+                                property real acc: 0
+                                onWheel: (w) => {
+                                    if (!(w.modifiers & Qt.ControlModifier)) { w.accepted = false; return }
+                                    w.accepted = true
+                                    acc += (w.angleDelta.y !== 0 ? w.angleDelta.y : w.angleDelta.x) / 120 * 8
+                                    var step = acc > 0 ? Math.floor(acc) : Math.ceil(acc)
+                                    if (step === 0) return
+                                    acc -= step
+                                    if (!win.gridMode) {
+                                        if (step > 0) fm.setView("viewMode", "grid")
+                                        return
+                                    }
+                                    var z = win.zoom + step
+                                    if (z < 40) {           // smaller than the smallest size: switch to the list view
+                                        win.zoomLive = -1
+                                        fm.setView("zoom", 40)
+                                        fm.setView("viewMode", "list")
+                                        return
+                                    }
+                                    win.zoomLive = Math.min(160, z)
+                                    zoomSave.restart()
+                                }
+                                Timer {
+                                    id: zoomSave
+                                    interval: 400
+                                    onTriggered: if (win.zoomLive > 0) { fm.setView("zoom", win.zoomLive); win.zoomLive = -1 }
+                                }
+                            }
+
                             Column {
                                 anchors.centerIn: parent
                                 anchors.verticalCenterOffset: fm.isHome && win.gridMode && win.c.showQuickAccess === true ? 120 : 0

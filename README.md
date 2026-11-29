@@ -46,6 +46,7 @@ Uninstall: `./install.sh --uninstall`
 - **Drag & drop**: drag files onto folders, the breadcrumb bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
 - **Pinned folders**: drag any folder onto "Pinned" in the sidebar (or right-click › Pin to Sidebar)
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
+- **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)
 - **Select with the mouse**: drag a box over files to select them (hold Ctrl to add to the selection), Ctrl+click and Shift+click too
 - **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)
 - **Per-folder views**: grid/list, icon size and sorting are remembered for each folder (toggle in Settings › Behaviour or the filter menu; "Use This View for All Folders" resets them)
@@ -73,7 +74,7 @@ Uninstall: `./install.sh --uninstall`
 | Ctrl+H | Hidden files |
 | Ctrl+D | Star |
 | Ctrl+Shift+N | New folder |
-| Ctrl+1 / Ctrl+2, Ctrl +/- | Grid / list, zoom |
+| Ctrl+1 / Ctrl+2, Ctrl +/-, Ctrl+wheel | Grid / list, icon size |
 | F4 | Terminal here |
 | F11 | Details pane |
 | Alt+Enter | Properties |
