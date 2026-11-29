@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -85,7 +85,7 @@ DEFAULT_CFG = {
     "theme": "Dark Grey", "accent": "#2d7ff9", "viewMode": "grid", "zoom": 72,
     "showDetails": True, "builtinFolders": True, "sidebarWidth": 250, "customTitlebar": True,
     "roundedCorners": True, "winW": 1400, "winH": 840, "maximized": False,
-    "singleClick": False, "dropAction": "ask", "foldersFirst": True, "startIn": "home",
+    "singleClick": False, "dropAction": "ask", "foldersFirst": True, "startIn": "home", "reopenLast": True,
     "lastLocation": "", "showQuickAccess": True,
     "sbRecent": True, "sbStarred": True, "sbNetwork": True, "sbPinned": True, "sbCloud": True,
     "sbTags": True, "sbUnmounted": True,
@@ -1107,8 +1107,7 @@ class Backend(QObject):
         self._scan_quick_access()
 
         if not start_path:
-            last = self.state["cfg"].get("lastLocation", "")
-            start_path = last if self.state["cfg"]["startIn"] == "last" and last and os.path.isdir(last) else HOME
+            start_path = self._start_location()
         self.navigate(start_path)
         if self.state["cfg"]["autoCheckUpdates"]:
             QTimer.singleShot(5000, lambda: self._check_updates(True))
@@ -1138,6 +1137,8 @@ class Backend(QObject):
         cfg = s.setdefault("cfg", {})
         for k, v in DEFAULT_CFG.items():
             cfg.setdefault(k, v)
+        if cfg.get("startIn") == "last":
+            cfg["reopenLast"] = True
         if cfg.get("updateRepo") == "flesheatingbug/glassfiles":
             cfg["updateRepo"] = DEFAULT_REPO
         return s
@@ -1441,10 +1442,31 @@ class Backend(QObject):
             self._fwd.clear()
         self._go(loc)
 
+    def _rememberable(self, loc):
+        """Places worth reopening next time (not network shares, which may be gone)."""
+        if loc.startswith("/"):
+            return not self._remote_root_for(loc) and not loc.startswith(f"/run/user/{os.getuid()}/")
+        return loc in ("recent:", "starred:", "trash:") or loc.startswith("tag:")
+
+    def _start_location(self):
+        cfg = self.state["cfg"]
+        last = cfg.get("lastLocation", "")
+        if not cfg.get("reopenLast", True) or not last:
+            return HOME
+        if last.startswith("tag:"):
+            return last if any(t["name"] == last[4:] for t in self.state["tags"]) else HOME
+        if not last.startswith("/"):
+            return last
+        # folder deleted or renamed since: open the nearest folder above it that still exists
+        p = last
+        while p != "/" and not (os.path.isdir(p) and os.access(p, os.R_OK | os.X_OK)):
+            p = os.path.dirname(p.rstrip("/")) or "/"
+        return p if p != "/" or last == "/" else HOME
+
     def _go(self, loc):
         prev = self._location
         self._location = loc
-        if loc.startswith("/"):
+        if self._rememberable(loc):
             self.state["cfg"]["lastLocation"] = loc
             self._dirty.add("cfg:lastLocation")
             self._save_timer.start()

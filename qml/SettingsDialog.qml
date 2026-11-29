@@ -255,11 +255,11 @@ GDialog {
                             value: dlg.c.dropAction
                             onPicked: (v) => fm.setCfg("dropAction", v)
                         }
-                        ChoiceRow {
-                            text: "Start in"
-                            options: [{ value: "home", label: "Home" }, { value: "last", label: "Last folder" }]
-                            value: dlg.c.startIn
-                            onPicked: (v) => fm.setCfg("startIn", v)
+                        GSwitch {
+                            text: "Reopen the last folder"
+                            desc: "Start where you left off when Harbour was closed. Off: always start in Home"
+                            checked: dlg.c.reopenLast === true
+                            onToggled: (on) => fm.setCfg("reopenLast", on)
                         }
                         GroupLabel { text: "Listing" }
                         GSwitch {
