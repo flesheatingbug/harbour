@@ -583,7 +583,7 @@ ApplicationWindow {
                                 cellHeight: iconSize + 76
                                 boundsBehavior: Flickable.StopAtBounds
                                 cacheBuffer: 600
-                                ScrollBar.vertical: ScrollBar { width: 8; policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: ScrollBar { width: 8; z: 3; policy: ScrollBar.AsNeeded }
                                 header: homeHeader
                                 footer: Item { width: 1; height: 12 }
 
@@ -721,7 +721,7 @@ ApplicationWindow {
                                 model: win.gridMode ? null : files
                                 boundsBehavior: Flickable.StopAtBounds
                                 headerPositioning: ListView.OverlayHeader
-                                ScrollBar.vertical: ScrollBar { width: 8; policy: ScrollBar.AsNeeded }
+                                ScrollBar.vertical: ScrollBar { width: 8; z: 3; policy: ScrollBar.AsNeeded }
                                 readonly property real colDate: 170
                                 readonly property real colType: Math.min(200, width * 0.2)
                                 readonly property real colSize: 90

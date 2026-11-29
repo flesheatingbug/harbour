@@ -1,12 +1,14 @@
 import QtQuick
 
 // Click-and-drag on empty space in a GridView/ListView to select a box of items.
-// Sits behind the view's delegates (z: -1, parented to the view itself).
+// Layering inside the view: items (contentItem, z 1) > this area (z 0) > the Flickable itself.
+// (A negative z would put this *under* the Flickable, which then swallows every press.)
 MouseArea {
     id: rb
     property Flickable view
     property bool isGrid: true
     property real rowHeight: 40
+    onViewChanged: if (view) view.contentItem.z = 1
     signal emptyClicked()
     signal emptyRightClicked()
     signal rowClicked(int index, var mouse)        // click on an item's blank area (not its icon/name)
@@ -19,7 +21,7 @@ MouseArea {
 
     parent: view
     anchors.fill: parent
-    z: -1
+    z: 0
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     preventStealing: true
 
