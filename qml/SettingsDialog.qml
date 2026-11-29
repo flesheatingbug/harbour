@@ -57,6 +57,22 @@ GDialog {
             onPicked: (v) => cr.picked(v)
         }
     }
+    component KeyRow: Rectangle {
+        property string label: ""
+        property string keys: ""
+        Layout.fillWidth: true
+        implicitHeight: 34
+        radius: 6
+        color: "transparent"
+        Text { x: 14; anchors.verticalCenter: parent.verticalCenter; text: parent.label; color: fm.theme.text; font.pixelSize: 14 }
+        Rectangle {
+            anchors.right: parent.right; anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            height: 26; width: kt.implicitWidth + 18; radius: 6
+            color: fm.theme.field; border.color: fm.theme.border
+            Text { id: kt; anchors.centerIn: parent; text: parent.parent.keys; color: fm.theme.sub; font.pixelSize: 12; font.family: "monospace" }
+        }
+    }
     component NavItem: Rectangle {
         id: ni
         property string text: ""
@@ -94,6 +110,7 @@ GDialog {
                 NavItem { text: "Behaviour"; glyph: Ic.sliders; active: dlg.page === 1; onClicked: dlg.page = 1 }
                 NavItem { text: "Sidebar"; glyph: Ic.sidebar; active: dlg.page === 2; onClicked: dlg.page = 2 }
                 NavItem { text: "Updates"; glyph: Ic.download; active: dlg.page === 3; badge: fm.updateState === "available"; onClicked: dlg.page = 3 }
+                NavItem { text: "Shortcuts"; glyph: Ic.keyboard; active: dlg.page === 5; onClicked: dlg.page = 5 }
                 NavItem { text: "About"; glyph: Ic.info; active: dlg.page === 4; onClicked: dlg.page = 4 }
                 Item { Layout.fillHeight: true }
                 Text { text: "Version " + fm.version; color: dlg.t.dim; font.pixelSize: 12; Layout.leftMargin: 10; Layout.bottomMargin: 4 }
@@ -448,6 +465,49 @@ GDialog {
                             font.pixelSize: 12
                             text: "Updates come from this GitHub repository: the newest release, or the latest code on its main branch if that's newer. They're installed into " + fm.appDir + ", and the previous version is kept in .backup there."
                         }
+                    }
+
+                    // ======== Shortcuts
+                    ColumnLayout {
+                        visible: dlg.page === 5
+                        width: parent.width
+                        spacing: 0
+                        PageTitle { text: "Keyboard shortcuts" }
+                        GroupLabel { text: "Navigation" }
+                        KeyRow { label: "Back / Forward"; keys: "Alt+←  /  Alt+→" }
+                        KeyRow { label: "Up one folder"; keys: "Alt+↑  or  Backspace" }
+                        KeyRow { label: "Home"; keys: "Alt+Home" }
+                        KeyRow { label: "Type a location"; keys: "Ctrl+L  or  F6" }
+                        KeyRow { label: "Search"; keys: "Ctrl+F" }
+                        KeyRow { label: "Refresh"; keys: "F5  or  Ctrl+R" }
+                        GroupLabel { text: "Selecting" }
+                        KeyRow { label: "Move between items (Shift extends)"; keys: "Arrow keys" }
+                        KeyRow { label: "First / last item"; keys: "Home  /  End" }
+                        KeyRow { label: "Jump five rows"; keys: "Page Up  /  Page Down" }
+                        KeyRow { label: "Select all"; keys: "Ctrl+A" }
+                        KeyRow { label: "Clear selection or search"; keys: "Esc" }
+                        KeyRow { label: "Jump to a name (repeat a letter to cycle)"; keys: "Type letters" }
+                        KeyRow { label: "Add / range select"; keys: "Ctrl+click  /  Shift+click" }
+                        KeyRow { label: "Selection box"; keys: "Drag on empty space" }
+                        GroupLabel { text: "Files" }
+                        KeyRow { label: "Open"; keys: "Enter" }
+                        KeyRow { label: "Move to Trash"; keys: "Delete" }
+                        KeyRow { label: "Delete permanently"; keys: "Shift+Delete" }
+                        KeyRow { label: "Rename"; keys: "F2" }
+                        KeyRow { label: "Copy / Cut / Paste"; keys: "Ctrl+C  /  Ctrl+X  /  Ctrl+V" }
+                        KeyRow { label: "Copy path"; keys: "Ctrl+Shift+C" }
+                        KeyRow { label: "New folder"; keys: "Ctrl+Shift+N" }
+                        KeyRow { label: "Star / unstar"; keys: "Ctrl+D" }
+                        KeyRow { label: "Properties"; keys: "Alt+Enter" }
+                        GroupLabel { text: "View & window" }
+                        KeyRow { label: "Grid / list"; keys: "Ctrl+1  /  Ctrl+2" }
+                        KeyRow { label: "Icon size"; keys: "Ctrl+wheel  or  Ctrl + / −" }
+                        KeyRow { label: "Show hidden files"; keys: "Ctrl+H" }
+                        KeyRow { label: "Details pane"; keys: "F11" }
+                        KeyRow { label: "Terminal here"; keys: "F4" }
+                        KeyRow { label: "Settings"; keys: "Ctrl+," }
+                        KeyRow { label: "This list"; keys: "F1" }
+                        KeyRow { label: "Close window"; keys: "Ctrl+W" }
                     }
 
                     // ======== About

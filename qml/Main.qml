@@ -22,6 +22,7 @@ ApplicationWindow {
     readonly property bool maxed: visibility === Window.Maximized || visibility === Window.FullScreen
     readonly property bool framed: c.customTitlebar === true && !maxed
     readonly property real cornerRadius: framed && c.roundedCorners === true ? 12 : 0
+    // true only while a text box has the keyboard (search, address bar, rename, dialogs…)
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
                                    && activeFocusItem.cursorPosition !== undefined
     readonly property bool gridMode: fm.view.viewMode !== "list"
@@ -113,6 +114,62 @@ ApplicationWindow {
         } else {
             fm.dropUrlsTo(urls, dest, c.dropAction)
         }
+    }
+    // Backup for the Shortcut items below: if a shortcut doesn't fire for any reason,
+    // the key reaches the file view and is handled here instead (never both).
+    function handleKey(e) {
+        var ctrl = !!(e.modifiers & Qt.ControlModifier), shift = !!(e.modifiers & Qt.ShiftModifier)
+        var alt = !!(e.modifiers & Qt.AltModifier)
+        var sel = files.selectedCount > 0
+        var step = win.gridMode ? win.gridCols : 1
+        switch (e.key) {
+        case Qt.Key_Delete:
+            if (!sel) return false
+            if (shift || fm.isTrash)
+                win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected())
+            else fm.trashSelected()
+            return true
+        case Qt.Key_F2: if (files.selectedCount === 1 && !fm.isTrash) win.startRename(files.selectedPaths()[0]); return true
+        case Qt.Key_F1: settingsDialog.openPage(5); return true
+        case Qt.Key_F4: fm.openTerminal(fm.isRealDir ? fm.location : fm.homePath); return true
+        case Qt.Key_F5: fm.refresh(); return true
+        case Qt.Key_F6: win.editLocation(); return true
+        case Qt.Key_F11: fm.setCfg("showDetails", !win.c.showDetails); return true
+        case Qt.Key_Return: case Qt.Key_Enter:
+            if (alt) { if (sel) win.showProperties(files.selectedPaths()[0]); return true }
+            if (sel) { if (fm.isTrash) fm.restoreSelected(); else fm.openSelected() }
+            return true
+        case Qt.Key_Backspace: fm.up(); return true
+        case Qt.Key_Escape: if (fm.searchQuery !== "") searchField.text = ""; else files.clearSelection(); return true
+        case Qt.Key_Left: if (alt) fm.back(); else files.moveCurrent(-1, shift); return true
+        case Qt.Key_Right: if (alt) fm.forward(); else files.moveCurrent(1, shift); return true
+        case Qt.Key_Up: if (alt) fm.up(); else files.moveCurrent(-step, shift); return true
+        case Qt.Key_Down: files.moveCurrent(step, shift); return true
+        case Qt.Key_Home: if (alt) fm.navigate(fm.homePath); else files.moveCurrent(-files.count, shift); return true
+        case Qt.Key_End: files.moveCurrent(files.count, shift); return true
+        case Qt.Key_PageUp: files.moveCurrent(-step * 5, shift); return true
+        case Qt.Key_PageDown: files.moveCurrent(step * 5, shift); return true
+        }
+        if (!ctrl) return false
+        switch (e.key) {
+        case Qt.Key_A: files.selectAll(); return true
+        case Qt.Key_C: if (shift) fm.copyText(files.selectedPaths().join("\n")); else fm.copySelected(false); return true
+        case Qt.Key_X: fm.copySelected(true); return true
+        case Qt.Key_V: fm.paste(); return true
+        case Qt.Key_F: searchField.forceActiveFocus(); searchField.selectAll(); return true
+        case Qt.Key_L: win.editLocation(); return true
+        case Qt.Key_H: fm.setShowHidden(!fm.showHidden); return true
+        case Qt.Key_D: fm.toggleStarSelected(); return true
+        case Qt.Key_R: fm.refresh(); return true
+        case Qt.Key_N: if (shift && fm.isRealDir) fm.newFolder(); return true
+        case Qt.Key_W: win.close(); return true
+        case Qt.Key_1: fm.setView("viewMode", "grid"); return true
+        case Qt.Key_2: fm.setView("viewMode", "list"); return true
+        case Qt.Key_Plus: case Qt.Key_Equal: fm.setView("zoom", Math.min(160, win.zoom + 8)); return true
+        case Qt.Key_Minus: fm.setView("zoom", Math.max(40, win.zoom - 8)); return true
+        case Qt.Key_Comma: settingsDialog.openPage(0); return true
+        }
+        return false
     }
     function focusFiles() { if (!crumbEdit.visible) keyCatcher.forceActiveFocus() }
     function onItemClicked(index, m, isDir, path) {
@@ -380,6 +437,10 @@ ApplicationWindow {
                             verticalAlignment: TextInput.AlignVCenter
                             onTextChanged: searchTimer.restart()
                             Keys.onEscapePressed: { text = ""; keyCatcher.forceActiveFocus() }
+                            // Enter or ↓ moves the keyboard to the results
+                            Keys.onReturnPressed: { searchTimer.stop(); fm.search(text); keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
+                            Keys.onEnterPressed: { searchTimer.stop(); fm.search(text); keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
+                            Keys.onDownPressed: { keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
                         }
                         Timer { id: searchTimer; interval: 300; onTriggered: fm.search(searchField.text) }
                         Glyph {
@@ -1225,6 +1286,7 @@ ApplicationWindow {
             property string buffer: ""
             property bool miss: false
             Keys.onPressed: (e) => {
+                if (win.handleKey(e)) { e.accepted = true; return }
                 if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
                 var ch = e.text
                 if (!ch || ch.length !== 1 || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127) return
@@ -1849,6 +1911,12 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+F"; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
     Shortcut { sequences: ["Ctrl+H", "Alt+."]; onActivated: fm.setShowHidden(!fm.showHidden) }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.openPage(0) }
+    Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: settingsDialog.openPage(5) }
+    Shortcut { sequence: "Home"; enabled: !win.typing; onActivated: files.moveCurrent(-files.count, false) }
+    Shortcut { sequence: "End"; enabled: !win.typing; onActivated: files.moveCurrent(files.count, false) }
+    Shortcut { sequence: "Shift+Home"; enabled: !win.typing; onActivated: files.moveCurrent(-files.count, true) }
+    Shortcut { sequence: "Shift+End"; enabled: !win.typing; onActivated: files.moveCurrent(files.count, true) }
+    Shortcut { sequence: "Ctrl+Shift+C"; enabled: !win.typing && files.selectedCount > 0; onActivated: fm.copyText(files.selectedPaths().join("\n")) }
     Shortcut { sequence: "Ctrl+A"; enabled: !win.typing; onActivated: files.selectAll() }
     Shortcut { sequence: "Ctrl+C"; enabled: !win.typing; onActivated: fm.copySelected(false) }
     Shortcut { sequence: "Ctrl+X"; enabled: !win.typing; onActivated: fm.copySelected(true) }
