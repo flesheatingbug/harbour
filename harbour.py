@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -2693,6 +2693,8 @@ class Backend(QObject):
         if key not in DEFAULT_CFG:
             return
         default = DEFAULT_CFG[key]
+        if hasattr(value, "toVariant"):      # a JS array/object from QML arrives as QJSValue
+            value = value.toVariant()
         if isinstance(default, list):
             value = [str(x) for x in (value or [])]
         elif isinstance(default, bool):
@@ -2722,6 +2724,37 @@ class Backend(QObject):
             self.updateChanged.emit()
         self._save_timer.start()
         self.cfgChanged.emit()
+
+    def _set_toolbar(self, items):
+        self._sync_state()
+        self.state["cfg"]["toolbar"] = items
+        self._save_state()
+        self.cfgChanged.emit()
+
+    @Slot(str)
+    def addToolbarButton(self, action_id):
+        items = list(self.state["cfg"].get("toolbar") or [])
+        if action_id and action_id not in items:
+            self._set_toolbar(items + [action_id])
+
+    @Slot(int)
+    def removeToolbarButton(self, index):
+        items = list(self.state["cfg"].get("toolbar") or [])
+        if 0 <= index < len(items):
+            items.pop(index)
+            self._set_toolbar(items)
+
+    @Slot(int, int)
+    def moveToolbarButton(self, index, delta):
+        items = list(self.state["cfg"].get("toolbar") or [])
+        if 0 <= index < len(items):
+            j = max(0, min(len(items) - 1, index + delta))
+            items.insert(j, items.pop(index))
+            self._set_toolbar(items)
+
+    @Slot()
+    def resetToolbar(self):
+        self._set_toolbar(list(DEFAULT_CFG["toolbar"]))
 
     @Slot(int, int, bool)
     def saveWindow(self, w, h, maximized):

@@ -15,12 +15,9 @@ GDialog {
     height: Math.min(620, (Overlay.overlay ? Overlay.overlay.height : 700) - 60)
 
     function openPage(p) { page = p; open() }
-    function addTool(id) { var t = (c.toolbar || []).slice(); if (t.indexOf(id) < 0) t.push(id); fm.setCfg("toolbar", t) }
-    function removeTool(i) { var t = (c.toolbar || []).slice(); t.splice(i, 1); fm.setCfg("toolbar", t) }
-    function moveTool(i, delta) {
-        var t = (c.toolbar || []).slice(), j = Math.max(0, Math.min(t.length - 1, i + delta))
-        var x = t.splice(i, 1)[0]; t.splice(j, 0, x); fm.setCfg("toolbar", t)
-    }
+    function addTool(id) { fm.addToolbarButton(id) }
+    function removeTool(i) { fm.removeToolbarButton(i) }
+    function moveTool(i, delta) { fm.moveToolbarButton(i, delta) }
 
     FolderDialog {
         id: addPlaceDialog
@@ -435,7 +432,7 @@ GDialog {
                             Layout.topMargin: 10
                             glyph: Ic.undo
                             text: "Reset Toolbar"
-                            onClicked: fm.setCfg("toolbar", ["view", "filter", "settings"])
+                            onClicked: fm.resetToolbar()
                         }
                     }
 
