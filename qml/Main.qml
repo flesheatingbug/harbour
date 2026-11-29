@@ -40,6 +40,7 @@ ApplicationWindow {
     property var owApps: []
     property var menuTags: []
     property var menuDevice: ({})
+    property int menuArchives: 0
 
     Component.onCompleted: {
         width = fm.cfg.winW
@@ -58,6 +59,7 @@ ApplicationWindow {
         menuEntry = files.get(files.currentRow)
         menuPath = menuEntry.path || menuPaths[0]
         owApps = menuPaths.length === 1 ? fm.appsFor(menuPath) : []
+        menuArchives = fm.archiveCount(menuPaths)
         menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
         if (menuPath.charAt(0) !== "/") netMenu.popup()
         else if (fm.isTrash) trashMenu.popup(); else itemMenu.popup()
@@ -1084,6 +1086,14 @@ ApplicationWindow {
                                     onClicked: detailsPane.d.isCurrentFolder ? fm.openTerminal(detailsPane.d.path) : fm.openPath(detailsPane.d.path)
                                 }
                                 GButton {
+                                    Layout.fillWidth: true
+                                    visible: !fm.isTrash && detailsPane.d.isArchive === true
+                                    glyph: Ic.download
+                                    text: "Extract Here"
+                                    enabled: !fm.busy
+                                    onClicked: fm.extractPath(detailsPane.d.path, "here")
+                                }
+                                GButton {
                                     id: owButton
                                     Layout.fillWidth: true
                                     visible: !fm.isTrash && detailsPane.local
@@ -1276,6 +1286,17 @@ ApplicationWindow {
             }
         }
         GMenuItem { text: "Open Terminal Here"; visible: win.menuEntry.isDir === true; onTriggered: fm.openTerminal(win.menuPath) }
+        GSep { visible: win.menuArchives > 0 }
+        GMenuItem {
+            visible: win.menuArchives > 0
+            text: win.menuArchives > 1 ? "Extract " + win.menuArchives + " Archives Here" : "Extract Here"
+            onTriggered: fm.extractSelected("here")
+        }
+        GMenuItem {
+            visible: win.menuArchives > 0
+            text: win.menuArchives > 1 ? "Extract Each to Its Own Folder" : "Extract to “" + fm.archiveStem(win.menuPath) + "/”"
+            onTriggered: fm.extractSelected("folder")
+        }
         GMenuItem { text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
         GSep {}
         GMenuItem { text: "Cut"; onTriggered: fm.copySelected(true) }

@@ -11,6 +11,7 @@ import socket
 import shutil
 import stat
 import subprocess
+import tarfile
 import sys
 import tempfile
 import threading
@@ -33,7 +34,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -547,6 +548,113 @@ def smb_shares(host):
     return None, err
 
 
+ARCHIVE_EXTS = sorted([".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tgz", ".txz", ".tbz2", ".tbz",
+                       ".tzst", ".tar", ".zip", ".cbz", ".rar", ".cbr", ".7z", ".cb7"], key=len, reverse=True)
+TAR_PY_EXTS = (".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".txz", ".tbz2", ".tbz", ".tar")
+
+
+def archive_stem(name):
+    low = name.lower()
+    for e in ARCHIVE_EXTS:
+        if low.endswith(e) and len(name) > len(e):
+            return name[:-len(e)]
+    return None
+
+
+def _external_extract(path, out, kind):
+    """Extract with whichever command-line tool is installed."""
+    tools = []
+    if kind == "rar":
+        tools = [("unrar", ["unrar", "x", "-o+", "-y", "-p-", path, out + "/"]),
+                 ("7z", ["7z", "x", "-y", "-p", "-o" + out, path]),
+                 ("7zz", ["7zz", "x", "-y", "-p", "-o" + out, path]),
+                 ("unar", ["unar", "-f", "-D", "-p", "", "-o", out, path]),
+                 ("bsdtar", ["bsdtar", "-xf", path, "-C", out])]
+        hint = "Install a RAR extractor:  sudo pacman -S unrar   (or 7zip)"
+    elif kind == "7z":
+        tools = [("7z", ["7z", "x", "-y", "-p", "-o" + out, path]),
+                 ("7zz", ["7zz", "x", "-y", "-p", "-o" + out, path]),
+                 ("7za", ["7za", "x", "-y", "-p", "-o" + out, path]),
+                 ("bsdtar", ["bsdtar", "-xf", path, "-C", out])]
+        hint = "Install 7-Zip:  sudo pacman -S 7zip"
+    else:  # zip fallback / zstd tar etc.
+        tools = [("7z", ["7z", "x", "-y", "-p", "-o" + out, path]),
+                 ("bsdtar", ["bsdtar", "-xf", path, "-C", out]),
+                 ("tar", ["tar", "-xf", path, "-C", out])]
+        hint = "No tool available for this archive (install 7zip or libarchive)"
+    for name, cmd in tools:
+        if not shutil.which(name):
+            continue
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return
+        msg = (r.stderr or r.stdout or "").strip()
+        if re.search(r"passw|encrypt|wrong password", msg, re.I):
+            raise RuntimeError("the archive is password protected")
+        raise RuntimeError((msg.splitlines() or ["extraction failed"])[-1][:200])
+    raise RuntimeError(hint)
+
+
+def _extract_into(path, out):
+    low = path.lower()
+    if low.endswith((".zip", ".cbz")):
+        try:
+            with zipfile.ZipFile(path) as z:
+                if any(i.flag_bits & 0x1 for i in z.infolist()):
+                    raise RuntimeError("the archive is password protected")
+                z.extractall(out)
+                for info in z.infolist():   # keep executable bits
+                    mode = (info.external_attr >> 16) & 0o777
+                    if mode & 0o111 and not info.is_dir():
+                        target = os.path.join(out, info.filename)
+                        if os.path.isfile(target):
+                            os.chmod(target, mode | 0o600)
+            return
+        except (NotImplementedError, zipfile.BadZipFile):
+            _external_extract(path, out, "zip")
+            return
+    if low.endswith(TAR_PY_EXTS):
+        with tarfile.open(path) as t:
+            try:
+                t.extractall(out, filter="data")
+            except TypeError:
+                t.extractall(out)
+        return
+    if low.endswith((".rar", ".cbr")):
+        _external_extract(path, out, "rar")
+    elif low.endswith((".7z", ".cb7")):
+        _external_extract(path, out, "7z")
+    else:  # .tar.zst, .tar.lz ...
+        _external_extract(path, out, "tar")
+
+
+def extract_archive(path, mode):
+    """mode 'here': contents go next to the archive (wrapped in a folder if there is more than one item);
+    mode 'folder': always into a new folder named after the archive. Returns the new path."""
+    parent = os.path.dirname(os.path.abspath(path))
+    stem = archive_stem(os.path.basename(path)) or os.path.basename(path) + " (extracted)"
+    if not os.access(parent, os.W_OK):
+        raise RuntimeError("no permission to write in " + parent)
+    tmp = tempfile.mkdtemp(prefix=".harbour-extract-", dir=parent)
+    try:
+        _extract_into(path, tmp)
+        items = os.listdir(tmp)
+        if not items:
+            raise RuntimeError("the archive is empty")
+        if mode == "here" and len(items) == 1:
+            final = unique_path(os.path.join(parent, items[0]))
+            os.rename(os.path.join(tmp, items[0]), final)
+            os.rmdir(tmp)
+        else:
+            final = unique_path(os.path.join(parent, stem))
+            os.rename(tmp, final)
+            os.chmod(final, 0o755)
+        return final
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
 def strip_password(url):
     return re.sub(r"(://[^/@:]+):[^/@]*@", r"\1@", url)
 
@@ -578,7 +686,7 @@ class IconProvider(QQuickImageProvider):
 
 ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
-         "tagColors", "origPath", "hidden"]
+         "tagColors", "origPath", "hidden", "isArchive"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
 
 
@@ -987,6 +1095,7 @@ class Backend(QObject):
             "isImage": (not isdir) and mime.startswith("image/") and suffix in self._img_formats,
             "isVideo": mime.startswith("video/"), "mime": mime, "mimeComment": comment,
             "origPath": "", "hidden": name.startswith("."),
+            "isArchive": (not isdir) and archive_stem(name) is not None,
         }
 
     def _list_dir(self, path):
@@ -1772,7 +1881,7 @@ class Backend(QObject):
         self._busy = True
         self._progress = 0.0
         self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
-                         "trash": "Moving to Trash", "restore": "Restoring", "link": "Linking"}.get(kind, "Working") + "…"
+                         "trash": "Moving to Trash", "restore": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
         self.busyChanged.emit()
         threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest), daemon=True).start()
 
@@ -1797,6 +1906,8 @@ class Backend(QObject):
                     else:
                         shutil.copy2(s_abs, target, follow_symlinks=False)
                     done_paths.append(target)
+                elif kind == "extract":
+                    done_paths.append(extract_archive(s, dest))
                 elif kind == "link":
                     s_abs = os.path.abspath(s)
                     target = unique_path(os.path.join(dest, os.path.basename(s_abs)))
@@ -1846,7 +1957,11 @@ class Backend(QObject):
             extra = f" (+{len(result['errors']) - 1} more)" if len(result["errors"]) > 1 else ""
             self.errorMessage.emit(result["errors"][0] + extra)
         self._load(keep=True)
-        if kind in ("copy", "move", "link") and result["paths"] and \
+        if kind == "extract" and result["paths"]:
+            n = len(result["paths"])
+            self.infoMessage.emit("Extracted to “" + os.path.basename(result["paths"][-1]) + "”" if n == 1
+                                  else f"Extracted {n} archives")
+        if kind in ("copy", "move", "link", "extract") and result["paths"] and \
                 os.path.dirname(result["paths"][-1]) == self._location:
             self.files.selectPath(result["paths"][-1])
         if kind == "restore" and result["paths"]:
@@ -1861,6 +1976,27 @@ class Backend(QObject):
         srcs = [QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u) for u in urls]
         srcs = [p for p in srcs if p and os.path.exists(p)]
         self._start_op("move" if move else "copy", srcs, self._location)
+
+    @Slot(str)
+    def extractSelected(self, mode):
+        paths = [p for p in self.files.selectedPaths() if archive_stem(os.path.basename(p))]
+        if not paths:
+            self.errorMessage.emit("Select a zip, rar, 7z or tar archive")
+            return
+        self._start_op("extract", paths, "folder" if mode == "folder" else "here")
+
+    @Slot(str, str)
+    def extractPath(self, path, mode):
+        if archive_stem(os.path.basename(path)):
+            self._start_op("extract", [path], "folder" if mode == "folder" else "here")
+
+    @Slot("QVariantList", result=int)
+    def archiveCount(self, paths):
+        return sum(1 for p in paths if archive_stem(os.path.basename(str(p))))
+
+    @Slot(str, result=str)
+    def archiveStem(self, path):
+        return archive_stem(os.path.basename(path)) or ""
 
     @Slot()
     def trashSelected(self):
@@ -2070,7 +2206,7 @@ class Backend(QObject):
         return {"name": name, "path": path, "url": "", "isDir": True, "size": 0, "sizeText": "",
                 "modified": 0, "modifiedText": "", "relTime": "", "iconName": icon, "isImage": False,
                 "isVideo": False, "mime": "inode/directory", "mimeComment": comment, "origPath": "",
-                "hidden": False}
+                "hidden": False, "isArchive": False}
 
     def _remote_root_for(self, loc):
         for root in self._remote_roots:
