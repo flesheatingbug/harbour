@@ -211,6 +211,13 @@ ApplicationWindow {
         function onErrorMessage(msg) { win.toast(msg, true) }
         function onInfoMessage(msg) { win.toast(msg, false) }
         function onRenameRequested(path) { win.startRename(path) }
+        function onAdminNeeded(paths) {
+            var names = paths.map(p => "“" + p.substring(p.lastIndexOf("/") + 1) + "”").join(", ")
+            win.confirm("Delete with administrator rights?",
+                        names + " contains files owned by another user (usually root), so only an administrator can remove it. "
+                        + "KDE will ask for your password. This only applies to items in the Trash.",
+                        "Delete as Administrator", () => fm.adminDelete(paths))
+        }
         function onFolderSizeReady(path, text) {
             if (propsDialog.opened && propsDialog.info.fullPath === path) propsDialog.sizeText = text
         }

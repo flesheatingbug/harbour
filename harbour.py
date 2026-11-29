@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -727,6 +727,76 @@ def refresh_icon_cache():
             break
 
 
+class NeedsAdmin(Exception):
+    """Part of the item belongs to another user (usually root)."""
+    def __init__(self, path, owner):
+        super().__init__(f"part of it belongs to {owner}")
+        self.path, self.owner = path, owner
+
+
+def _owner_name(uid):
+    try:
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except Exception:
+        return str(uid)
+
+
+def force_remove(path):
+    """Delete a file or folder tree the way the user expects: read-only folders of their own
+    are made writable first (plain rmtree stops at the first one). Raises NeedsAdmin when
+    something inside belongs to another user, since only root can remove that."""
+    if os.path.islink(path) or not os.path.isdir(path):
+        try:
+            os.remove(path)
+        except PermissionError:
+            parent = os.path.dirname(path)
+            os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+            os.remove(path)
+        return
+    uid = os.getuid()
+    foreign = None
+
+    def fix(p):
+        nonlocal foreign
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return
+        if st.st_uid != uid and foreign is None:
+            foreign = (p, st.st_uid)
+        if st.st_uid == uid and not stat.S_ISLNK(st.st_mode) and (st.st_mode & stat.S_IRWXU) != stat.S_IRWXU:
+            try:
+                os.chmod(p, st.st_mode | stat.S_IRWXU)
+            except OSError:
+                pass
+
+    fix(path)
+    for root, dirs, _files in os.walk(path, topdown=True, onerror=lambda e: None):
+        for d in dirs:                       # unlock each folder before os.walk tries to enter it
+            fix(os.path.join(root, d))
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        if foreign:
+            raise NeedsAdmin(foreign[0], _owner_name(foreign[1]))
+        raise
+
+
+def clean_trash_info():
+    """Remove .trashinfo records whose item is gone (left behind by interrupted deletes)."""
+    idir, fdir = os.path.join(TRASH_DIR, "info"), os.path.join(TRASH_DIR, "files")
+    try:
+        for de in os.scandir(idir):
+            if de.name.endswith(".trashinfo") and not os.path.lexists(os.path.join(fdir, de.name[:-10])):
+                try:
+                    os.remove(de.path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def in_trash(path):
     return os.path.abspath(path).startswith(os.path.join(TRASH_DIR, "files") + os.sep)
 
@@ -1077,6 +1147,7 @@ class Backend(QObject):
     errorMessage = Signal(str)
     infoMessage = Signal(str)
     folderSizeReady = Signal(str, str)
+    adminNeeded = Signal("QVariantList")
     renameRequested = Signal(str)
     cfgChanged = Signal()
     pinnedChanged = Signal()
@@ -2167,7 +2238,7 @@ class Backend(QObject):
         threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest), daemon=True).start()
 
     def _op_worker(self, kind, srcs, dest):
-        errors, done_paths = [], []
+        errors, done_paths, admin = [], [], []
         total = len(srcs)
         for i, s in enumerate(srcs):
             try:
@@ -2205,10 +2276,12 @@ class Backend(QObject):
                     if not ok:
                         raise OSError("Could not move to Trash")
                 elif kind == "delete":
-                    if os.path.isdir(s) and not os.path.islink(s):
-                        shutil.rmtree(s)
-                    else:
-                        os.remove(s)
+                    try:
+                        force_remove(s)
+                    except NeedsAdmin as na:
+                        if in_trash(s):
+                            admin.append(s)
+                        raise OSError(f"permission denied — {na}")
                     if s.startswith(os.path.join(TRASH_DIR, "files") + "/"):
                         info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
                         if os.path.exists(info):
@@ -2239,7 +2312,9 @@ class Backend(QObject):
                 msg = getattr(ex, "strerror", None) or str(ex)
                 errors.append(f"{os.path.basename(s)}: {msg}")
             self._opProgress.emit(kind, (i + 1) / total)
-        self._opDone.emit(kind, {"errors": errors, "paths": done_paths})
+        if kind == "delete" and dest == "empty-trash":
+            clean_trash_info()
+        self._opDone.emit(kind, {"errors": errors, "paths": done_paths, "admin": admin})
 
     def _on_op_progress(self, kind, frac):
         self._progress = frac
@@ -2248,7 +2323,9 @@ class Backend(QObject):
     def _on_op_done(self, kind, result):
         self._busy = False
         self.busyChanged.emit()
-        if result["errors"]:
+        if result.get("admin"):
+            self.adminNeeded.emit(result["admin"])
+        elif result["errors"]:
             extra = f" (+{len(result['errors']) - 1} more)" if len(result["errors"]) > 1 else ""
             self.errorMessage.emit(result["errors"][0] + extra)
         self._load(keep=True)
@@ -2313,6 +2390,43 @@ class Backend(QObject):
     def restoreSelected(self):
         self._start_op("restore", self.files.selectedPaths())
 
+    @Slot("QVariantList")
+    def adminDelete(self, paths):
+        """Remove Trash items that belong to another user, via pkexec (KDE asks for the password).
+        Restricted to items inside the Trash."""
+        fdir = os.path.join(TRASH_DIR, "files")
+        targets = [os.path.abspath(str(p)) for p in paths]
+        targets = [p for p in targets if p.startswith(fdir + os.sep) and os.path.dirname(p) == fdir]
+        if not targets:
+            return
+        if not shutil.which("pkexec"):
+            self.copyText(" ".join("sudo rm -rf -- " + shlex.quote(p) for p in targets))
+            self.errorMessage.emit("pkexec isn't installed — a sudo command to remove it was copied to your clipboard")
+            return
+        proc = QProcess(self)
+        self._procs.append(proc)
+
+        def done(code, _status):
+            if proc in self._procs:
+                self._procs.remove(proc)
+            for p in targets:
+                info = os.path.join(TRASH_DIR, "info", os.path.basename(p) + ".trashinfo")
+                if not os.path.lexists(p) and os.path.exists(info):
+                    try:
+                        os.remove(info)
+                    except OSError:
+                        pass
+            if code == 0:
+                self.infoMessage.emit("Deleted")
+            elif code in (126, 127):
+                self.infoMessage.emit("Cancelled")
+            else:
+                err = qba_str(proc.readAllStandardError()).strip()
+                self.errorMessage.emit((err.splitlines() or ["Couldn't delete"])[-1][:200])
+            self._load(keep=False)
+        proc.finished.connect(done)
+        proc.start("pkexec", ["rm", "-rf", "--"] + targets)
+
     @Slot()
     def emptyTrash(self):
         fdir = os.path.join(TRASH_DIR, "files")
@@ -2320,7 +2434,11 @@ class Backend(QObject):
             paths = [de.path for de in os.scandir(fdir)]
         except OSError:
             paths = []
-        self._start_op("delete", paths)
+        if not paths:
+            clean_trash_info()
+            self._load(keep=False)
+            return
+        self._start_op("delete", paths, "empty-trash")
 
     @Slot(str, str, result=bool)
     def rename(self, path, new_name):
