@@ -11,7 +11,7 @@ BIN="$HOME/.local/bin"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 
 if [ "$1" = "--uninstall" ]; then
-    rm -rf "$DEST" "$BIN/$APP" "$APPS/$APP.desktop"
+    rm -rf "$DEST" "$BIN/$APP" "$APPS/$APP.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/$APP.svg"
     echo "Harbour removed (settings kept in ~/.config/$APP)."
     exit 0
 fi
@@ -32,6 +32,10 @@ fi
 mkdir -p "$DEST/qml" "$BIN" "$APPS"
 install -m 755 "$SRC/harbour.py" "$DEST/harbour.py"
 install -m 644 "$SRC"/qml/*.qml "$SRC"/qml/*.js "$DEST/qml/"
+install -m 644 "$SRC/harbour.svg" "$DEST/harbour.svg"
+ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+mkdir -p "$ICONS" && install -m 644 "$SRC/harbour.svg" "$ICONS/harbour.svg"
+gtk-update-icon-cache -q "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 
 cat > "$BIN/$APP" <<EOF
 #!/usr/bin/env bash

@@ -174,7 +174,7 @@ ApplicationWindow {
                             x: 24
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 14
-                            FolderGlyph { size: 38; anchors.verticalCenter: parent.verticalCenter }
+                            Image { source: fm.appIcon; sourceSize: Qt.size(76, 76); width: 38; height: 38; anchors.verticalCenter: parent.verticalCenter }
                             Text { text: "Harbour"; color: win.t.text; font.pixelSize: 19; anchors.verticalCenter: parent.verticalCenter }
                         }
                     }
@@ -587,12 +587,11 @@ ApplicationWindow {
                                 header: homeHeader
                                 footer: Item { width: 1; height: 12 }
 
-                                MouseArea {
-                                    parent: grid
-                                    anchors.fill: parent
-                                    z: -1
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: (m) => { if (m.button === Qt.RightButton) win.openBgMenu(); else files.clearSelection() }
+                                RubberBand {
+                                    view: grid
+                                    isGrid: true
+                                    onEmptyClicked: files.clearSelection()
+                                    onEmptyRightClicked: win.openBgMenu()
                                 }
 
                                 delegate: Item {
@@ -716,12 +715,12 @@ ApplicationWindow {
                                 readonly property real colType: Math.min(200, width * 0.2)
                                 readonly property real colSize: 90
 
-                                MouseArea {
-                                    parent: list
-                                    anchors.fill: parent
-                                    z: -1
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: (m) => { if (m.button === Qt.RightButton) win.openBgMenu(); else files.clearSelection() }
+                                RubberBand {
+                                    view: list
+                                    isGrid: false
+                                    rowHeight: 40
+                                    onEmptyClicked: files.clearSelection()
+                                    onEmptyRightClicked: win.openBgMenu()
                                 }
 
                                 header: Rectangle {

@@ -1,8 +1,26 @@
-# Harbour
+<p align="center">
+  <img src="docs/icon.png" width="112" alt="Harbour icon">
+</p>
 
-A modern file manager for KDE Plasma 6 (CachyOS / Arch), written in Python + PySide6 + QML.
+<h1 align="center">Harbour</h1>
 
-**[⬇ Download the latest version](https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip)** · [All releases](https://github.com/flesheatingbug/harbour/releases)
+<p align="center">
+  A modern file manager for KDE Plasma 6 (CachyOS / Arch), written in Python + PySide6 + QML.
+</p>
+
+<p align="center">
+  <a href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip"><b>⬇ Download the latest version</b></a>
+  ·
+  <a href="https://github.com/flesheatingbug/harbour/releases">All releases</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-main.png" alt="Harbour main window" width="900">
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-settings.png" alt="Harbour settings: themes and accent colours" width="640">
+</p>
 
 ## Download & install
 
@@ -28,7 +46,8 @@ Uninstall: `./install.sh --uninstall`
 - **Drag & drop**: drag files onto folders, the breadcrumb bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
 - **Pinned folders**: drag any folder onto "Pinned" in the sidebar (or right-click › Pin to Sidebar)
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
-- **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” (rar needs `unrar` or `7zip`)
+- **Select with the mouse**: drag a box over files to select them (hold Ctrl to add to the selection), Ctrl+click and Shift+click too
+- **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)
 - **Per-folder views**: grid/list, icon size and sorting are remembered for each folder (toggle in Settings › Behaviour or the filter menu; "Use This View for All Folders" resets them)
 - **Network**: finds SMB and SFTP servers on your LAN (Avahi), lists their shares and opens them through KDE's kio-fuse. "Connect to Server" takes addresses like `smb://nas/media`, `\\server\share` or `sftp://user@host/`, with an optional username/password, and can save them
 - **Updates** from GitHub releases: Settings › Updates checks `flesheatingbug/harbour` (changeable), downloads and installs with a backup, then restarts

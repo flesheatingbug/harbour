@@ -34,7 +34,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.5.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -900,6 +900,28 @@ class FileModel(QAbstractListModel):
             self.click(row, False, True)
         else:
             self.click(row, False, False)
+
+    @Slot(bool)
+    def beginBand(self, additive):
+        self._band_base = set(self._sel) if additive else set()
+
+    @Slot("QVariantList")
+    def bandSelect(self, rows):
+        base = getattr(self, "_band_base", set())
+        sel = set(base)
+        last = -1
+        for r in rows:
+            r = int(r)
+            if 0 <= r < len(self._items):
+                sel.add(self._items[r]["path"])
+                last = max(last, r)
+        if sel == self._sel:
+            return
+        self._sel = sel
+        self._current = last if last >= 0 else (self._current if base else -1)
+        if last >= 0 and self._anchor < 0:
+            self._anchor = min(int(r) for r in rows)
+        self._refresh_rows()
 
     @Slot(str)
     def selectPath(self, path):
@@ -2607,6 +2629,10 @@ class Backend(QObject):
         return self._upd_progress
     updateProgress = Property(float, _get_upd_progress, notify=updateChanged)
 
+    def _get_app_icon(self):
+        return QUrl.fromLocalFile(os.path.join(self._get_app_dir(), APP_ID + ".svg")).toString()
+    appIcon = Property(str, _get_app_icon, constant=True)
+
     def _get_app_dir(self):
         return os.path.dirname(os.path.abspath(__file__))
     appDir = Property(str, _get_app_dir, constant=True)
@@ -2752,9 +2778,27 @@ class Backend(QObject):
                             shutil.copytree(sp, dp, dirs_exist_ok=True)
                         else:
                             shutil.copy2(sp, dp)
+            self._post_update(app_dir)
             self._updResult.emit(dict(info, state="installed"))
         except Exception as ex:
             self._updResult.emit(dict(info, state="error", message=f"Update failed: {ex}"))
+
+    def _post_update(self, app_dir):
+        """Keep the menu icon and launcher in sync after an in-app update."""
+        try:
+            svg = os.path.join(app_dir, APP_ID + ".svg")
+            if os.path.isfile(svg):
+                icons = os.path.join(DATA_HOME, "icons", "hicolor", "scalable", "apps")
+                os.makedirs(icons, exist_ok=True)
+                shutil.copy2(svg, os.path.join(icons, APP_ID + ".svg"))
+            desk = os.path.join(DATA_HOME, "applications", APP_ID + ".desktop")
+            if os.path.isfile(desk):
+                txt = open(desk, encoding="utf-8").read()
+                new = re.sub(r"^Icon=.*$", "Icon=" + APP_ID, txt, flags=re.M)
+                if new != txt:
+                    open(desk, "w", encoding="utf-8").write(new)
+        except OSError:
+            pass
 
     @Slot()
     def restartApp(self):
@@ -2809,7 +2853,8 @@ def main():
     QGuiApplication.setDesktopFileName(APP_ID)
     QQuickWindow.setDefaultAlphaBuffer(True)
     app = QGuiApplication(sys.argv)
-    app.setWindowIcon(QIcon.fromTheme("system-file-manager"))
+    icon_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), APP_ID + ".svg")
+    app.setWindowIcon(QIcon(icon_file) if os.path.exists(icon_file) else QIcon.fromTheme("system-file-manager"))
     QQuickStyle.setStyle("Basic")
     apply_kde_icon_theme()
 

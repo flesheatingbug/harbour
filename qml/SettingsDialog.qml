@@ -328,7 +328,7 @@ GDialog {
                                 spacing: 12
                                 RowLayout {
                                     spacing: 14
-                                    FolderGlyph { size: 46 }
+                                    Image { source: fm.appIcon; sourceSize: Qt.size(92, 92); Layout.preferredWidth: 46; Layout.preferredHeight: 46 }
                                     Column {
                                         Layout.fillWidth: true
                                         spacing: 4
@@ -452,7 +452,7 @@ GDialog {
                         RowLayout {
                             spacing: 18
                             Layout.topMargin: 8
-                            FolderGlyph { size: 72 }
+                            Image { source: fm.appIcon; sourceSize: Qt.size(144, 144); Layout.preferredWidth: 72; Layout.preferredHeight: 72 }
                             Column {
                                 spacing: 4
                                 Text { text: "Harbour"; color: dlg.t.text; font.pixelSize: 22; font.weight: Font.DemiBold }

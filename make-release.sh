@@ -11,7 +11,7 @@ OUT="dist/harbour.zip"   # fixed name so releases/latest/download/harbour.zip al
 rm -f "$OUT"
 TMP=$(mktemp -d)
 mkdir "$TMP/harbour"
-cp -r harbour.py qml install.sh harbour.desktop README.md make-release.sh "$TMP/harbour/"
+cp -r harbour.py harbour.svg qml docs install.sh harbour.desktop README.md make-release.sh "$TMP/harbour/"
 find "$TMP/harbour" -name '__pycache__' -prune -exec rm -r {} +
 (cd "$TMP" && zip -rq "$OLDPWD/$OUT" harbour)
 rm -r "$TMP"
