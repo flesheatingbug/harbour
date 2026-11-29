@@ -28,14 +28,14 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileInfo,
                             QFileSystemWatcher, QMimeData, QMimeDatabase,
                             QModelIndex, QObject, QProcess, QStorageInfo, Qt,
                             QTimer, QUrl, Property, Signal, Slot)
-from PySide6.QtCore import QFile
+from PySide6.QtCore import QFile, QProcessEnvironment
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageReader
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -408,6 +408,32 @@ def http_get(url, timeout=20):
     req = urllib.request.Request(url, headers={"User-Agent": f"Harbour/{APP_VERSION}",
                                                "Accept": "application/vnd.github+json"})
     return urllib.request.urlopen(req, timeout=timeout)
+
+
+def final_url(url, timeout=15):
+    """Follow redirects with a HEAD request and return where we end up (no GitHub API quota used)."""
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": f"Harbour/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.geturl()
+
+
+def url_exists(url):
+    try:
+        final_url(url)
+        return True
+    except Exception:
+        return False
+
+
+def rate_limit_message(ex):
+    try:
+        if ex.code in (403, 429) and ex.headers.get("X-RateLimit-Remaining") == "0":
+            reset = int(ex.headers.get("X-RateLimit-Reset", "0"))
+            when = datetime.datetime.fromtimestamp(reset).strftime("%H:%M") if reset else "later"
+            return f"GitHub's hourly limit was reached — try again after {when}"
+    except Exception:
+        pass
+    return None
 
 
 def scan_block_devices():
@@ -2764,60 +2790,58 @@ class Backend(QObject):
         threading.Thread(target=self._update_check_worker, args=(repo,), daemon=True).start()
 
     def _update_check_worker(self, repo):
-        """Newest of: the latest GitHub release, or the code on the default branch."""
-        candidates, errors = [], []
-        # 1) latest release
+        """Find the newest version without the rate-limited GitHub API:
+        releases/latest redirects to the newest tag, and the raw file on main has APP_VERSION."""
+        candidates = []
+        # 1) newest release
         try:
-            with http_get(f"https://api.github.com/repos/{repo}/releases/latest") as r:
-                data = json.load(r)
-            tag = data.get("tag_name") or data.get("name") or ""
-            asset = next((a.get("browser_download_url") for a in data.get("assets") or []
-                          if str(a.get("name", "")).endswith(".zip")), None)
-            candidates.append({"version": tag.lstrip("vV"), "notes": (data.get("body") or "").strip(),
-                               "url": data.get("html_url", ""), "zip": asset or data.get("zipball_url", ""),
-                               "published": (data.get("published_at") or "")[:10], "source": "release"})
+            where = final_url(f"https://github.com/{repo}/releases/latest")
+            m = re.search(r"/releases/tag/([^/?#]+)$", where)
+            if m:
+                tag = unquote(m.group(1))
+                asset = f"https://github.com/{repo}/releases/download/{tag}/{APP_ID}.zip"
+                if not url_exists(asset):
+                    asset = f"https://github.com/{repo}/archive/refs/tags/{tag}.zip"
+                candidates.append({"version": tag.lstrip("vV"), "notes": "", "published": "",
+                                   "url": f"https://github.com/{repo}/releases/tag/{tag}",
+                                   "zip": asset, "source": "release", "tag": tag})
         except urllib.error.HTTPError as ex:
-            if ex.code != 404:
-                errors.append(f"GitHub returned an error ({ex.code})")
+            if ex.code == 404:
+                self._updResult.emit({"state": "error", "message": f"Couldn't find github.com/{repo} — is the repository public?"})
+            else:
+                self._updResult.emit({"state": "error", "message": rate_limit_message(ex) or f"GitHub returned an error ({ex.code})"})
+            return
         except Exception as ex:
-            errors.append(f"Couldn't reach GitHub: {getattr(ex, 'reason', None) or ex}")
-        # 2) latest code on the default branch
-        if not errors:
+            self._updResult.emit({"state": "error", "message": f"Couldn't reach GitHub: {getattr(ex, 'reason', None) or ex}"})
+            return
+        # 2) newest code on the main branch (may lag a few minutes behind a push)
+        for branch in ("main", "master"):
             try:
-                with http_get(f"https://api.github.com/repos/{repo}") as r:
-                    branch = json.load(r).get("default_branch") or "main"
-                # the contents API isn't CDN-cached like raw.githubusercontent.com
-                with http_get(f"https://api.github.com/repos/{repo}/contents/{APP_ID}.py?ref={branch}") as r:
-                    meta = json.load(r)
-                head = base64.b64decode(meta.get("content", "")).decode("utf-8", "ignore")[:8192]
+                with http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/{APP_ID}.py") as r:
+                    head = r.read(8192).decode("utf-8", "ignore")
                 m = re.search(r'^APP_VERSION = "([^"]+)"', head, re.M)
                 if m:
-                    notes, date, url = "", "", f"https://github.com/{repo}/commits/{branch}"
-                    try:
-                        with http_get(f"https://api.github.com/repos/{repo}/commits/{branch}") as r:
-                            c = json.load(r)
-                        notes = (c.get("commit", {}).get("message") or "").split("\n\nCo-Authored-By")[0].strip()
-                        date = (c.get("commit", {}).get("committer", {}).get("date") or "")[:10]
-                        url = c.get("html_url") or url
-                    except Exception:
-                        pass
-                    candidates.append({"version": m.group(1), "notes": notes, "url": url, "published": date,
+                    candidates.append({"version": m.group(1), "notes": "", "published": "",
+                                       "url": f"https://github.com/{repo}/commits/{branch}",
                                        "zip": f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}",
                                        "source": "branch"})
-            except urllib.error.HTTPError as ex:
-                if ex.code == 404:
-                    errors.append(f"Couldn't find github.com/{repo} (is the repository public?)")
-                else:
-                    errors.append(f"GitHub returned an error ({ex.code})")
-            except Exception as ex:
-                errors.append(f"Couldn't reach GitHub: {getattr(ex, 'reason', None) or ex}")
+                break
+            except Exception:
+                continue
         if not candidates:
-            self._updResult.emit({"state": "error", "message": errors[0] if errors else
-                                  f"No version information found on github.com/{repo}"})
+            self._updResult.emit({"state": "error", "message": f"No version information found on github.com/{repo}"})
             return
-        # prefer the higher version; on a tie prefer the release
         best = max(candidates, key=lambda c: (ver_tuple(c["version"]), c["source"] == "release"))
-        best["state"] = "available" if ver_tuple(best["version"]) > ver_tuple(APP_VERSION) else "uptodate"
+        newer = ver_tuple(best["version"]) > ver_tuple(APP_VERSION)
+        if newer and best["source"] == "release":
+            try:   # release notes are a nice-to-have; one API call, ignored if it fails
+                with http_get(f"https://api.github.com/repos/{repo}/releases/tags/{best['tag']}", timeout=8) as r:
+                    rel = json.load(r)
+                best["notes"] = (rel.get("body") or "").strip()
+                best["published"] = (rel.get("published_at") or "")[:10]
+            except Exception:
+                pass
+        best["state"] = "available" if newer else "uptodate"
         self._updResult.emit(best)
 
     def _on_upd_result(self, info):
@@ -2927,25 +2951,35 @@ class Backend(QObject):
 
     @Slot(str)
     def openUrl(self, url):
-        """Open a web link in the default browser."""
+        """Open a web link in the default browser, reporting real errors instead of failing silently."""
         url = url.strip()
         if not url:
             return
         if not re.match(r"^[a-z]+:", url):
             url = "https://" + url
-        env = dict(os.environ)
-        for launcher in (["kde-open"], ["kde-open5"], ["xdg-open"], ["gio", "open"]):
-            if shutil.which(launcher[0]):
-                try:
-                    subprocess.Popen(launcher + [url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True, env=env)
-                    self.infoMessage.emit("Opening in your browser…")
-                    return
-                except OSError:
-                    continue
-        if not QDesktopServices.openUrl(QUrl(url)):
-            self.copyText(url)
-            self.errorMessage.emit("Couldn't open a browser — the link was copied instead")
+        QGuiApplication.clipboard().setText(url)
+        launcher = next((l for l in (["xdg-open"], ["kde-open"], ["gio", "open"]) if shutil.which(l[0])), None)
+        if not launcher:
+            if not QDesktopServices.openUrl(QUrl(url)):
+                self.errorMessage.emit("Couldn't open a browser — the link is on your clipboard")
+            return
+        p = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        for var in ("QT_QUICK_CONTROLS_STYLE", "QML2_IMPORT_PATH", "QML_IMPORT_PATH"):
+            env.remove(var)
+        p.setProcessEnvironment(env)
+        self._procs.append(p)
+
+        def done(code, _status):
+            err = qba_str(p.readAllStandardError()).strip()
+            if p in self._procs:
+                self._procs.remove(p)
+            if code != 0:
+                last = err.splitlines()[-1] if err else f"{launcher[0]} exited with code {code}"
+                self.errorMessage.emit(f"Couldn't open the browser: {last[:160]} — link copied to clipboard")
+        p.finished.connect(done)
+        p.start(launcher[0], launcher[1:] + [url])
+        self.infoMessage.emit("Opening in your browser — the link is also on your clipboard")
 
 
 def apply_kde_icon_theme():
@@ -2963,7 +2997,6 @@ def apply_kde_icon_theme():
 
 
 def main():
-    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     QGuiApplication.setApplicationName("Harbour")
     QGuiApplication.setOrganizationName(APP_ID)
     QGuiApplication.setDesktopFileName(APP_ID)
