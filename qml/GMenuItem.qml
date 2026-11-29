@@ -4,17 +4,38 @@ import QtQuick.Controls
 MenuItem {
     id: mi
     readonly property var t: fm.theme
-    implicitWidth: 240
+    // small icon: an SVG path (glyph) or a theme icon name (themeIcon, used for apps)
+    property string glyph: subMenu && subMenu.glyph !== undefined ? subMenu.glyph : ""
+    property string themeIcon: ""
+    property bool danger: false
+    implicitWidth: 250
     implicitHeight: visible ? 34 : 0
     height: visible ? implicitHeight : 0
     contentItem: Text {
-        leftPadding: 6
+        leftPadding: 30
         rightPadding: mi.checkable ? 34 : 18
         text: mi.text
-        color: mi.enabled ? mi.t.text : mi.t.dim
+        color: !mi.enabled ? mi.t.dim : (mi.danger ? mi.t.danger : mi.t.text)
         font.pixelSize: 14
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+    }
+    Glyph {
+        visible: mi.glyph !== "" && mi.themeIcon === ""
+        d: mi.glyph
+        size: 17
+        stroke: 1.6
+        x: 12
+        anchors.verticalCenter: parent.verticalCenter
+        color: !mi.enabled ? mi.t.dim : (mi.danger ? mi.t.danger : mi.t.icon)
+    }
+    Image {
+        visible: mi.themeIcon !== ""
+        source: visible ? "image://icon/" + mi.themeIcon : ""
+        sourceSize: Qt.size(36, 36)
+        width: 18; height: 18
+        x: 11
+        anchors.verticalCenter: parent.verticalCenter
     }
     indicator: Text {
         visible: mi.checkable && mi.checked

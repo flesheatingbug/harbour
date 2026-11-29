@@ -46,3 +46,23 @@ function urlList(urls) {
     for (var i = 0; i < urls.length; i++) r.push(urls[i].toString())
     return r
 }
+
+// menu icons
+var cut = "M4 7a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0z M4 17a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0z M8.6 8.4L19.5 17.5 M8.6 15.6L19.5 6.5"
+var copy = "M8.5 8.5h11v11h-11z M5 15.5V4.5h11"
+var paste = "M8.5 3.5h7v3h-7z M7 5H5v15.5h14V5h-2 M9 11.5h6 M9 15h6"
+var rename = "M4 20h4L18.5 9.5l-4-4L4 16z M12.5 7.5l4 4"
+var newFolder = "M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2H19a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z M12 10.5v6 M9 13.5h6"
+var newFile = "M6.5 3.5h7l4 4v13h-11z M13.5 3.5v4h4 M12 11v6 M9 14h6"
+var selectAll = "M4 4h16v16H4z M8 12.5l3 3 5-6"
+var folderOpen = "M3.5 18.5V6.5A1.5 1.5 0 0 1 5 5h4.5l2 2H18a1.5 1.5 0 0 1 1.5 1.5V10 M3.5 18.5h14.5l3-8.5H6.5z"
+var link = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"
+var deleteForever = "M4.5 7h15 M9.5 7V4.5h5V7 M6.5 7l.9 12.5h9.2L17.5 7 M10 11l4 4 M14 11l-4 4"
+var undo = "M4.5 12a7.5 7.5 0 1 0 2.2-5.3 M4.5 4.5v4h4"
+var extract = "M4 9h16v11H4z M3 4.5h18V9H3z M12 11.5v6 M9.5 15l2.5 2.5 2.5-2.5"
+var sort = "M7 4v16 M4 17l3 3 3-3 M13 6h7 M13 11h5 M13 16h3"
+var openWith = "M14 4h6v6 M20 4l-9 9 M18 14v5.5H4.5V6H10"
+var view = "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"
+var x = "M6.5 6.5l11 11 M17.5 6.5l-11 11"
+var arrowUp2 = "M12 19V5 M6 11l6-6 6 6"
+var arrowDown2 = "M12 5v14 M6 13l6 6 6-6"

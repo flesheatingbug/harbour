@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.6.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -706,7 +706,7 @@ class IconProvider(QQuickImageProvider):
 
 ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
-         "tagColors", "origPath", "hidden", "isArchive"]
+         "tagColors", "origPath", "hidden", "isArchive", "thumb"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
 
 
@@ -1001,8 +1001,14 @@ class Backend(QObject):
         self._img_formats = {qba_str(f).lower() for f in QImageReader.supportedImageFormats()}
         self.state = self._load_state()
         self._theme = build_theme(self.state["cfg"]["theme"], self.state["cfg"]["accent"])
+        self._dirty = set()
         self._save_timer = QTimer(singleShot=True, interval=500)
         self._save_timer.timeout.connect(self._save_state)
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        self._state_watcher = QFileSystemWatcher([str(CONFIG_DIR)])
+        self._state_sync_timer = QTimer(singleShot=True, interval=250)
+        self._state_sync_timer.timeout.connect(self._sync_state)
+        self._state_watcher.directoryChanged.connect(lambda _: self._state_sync_timer.start())
         self._procs = []
         self._upd_state, self._upd_info, self._upd_progress, self._upd_silent = "idle", {}, 0.0, False
         self.files = FileModel(self)
@@ -1026,6 +1032,7 @@ class Backend(QObject):
 
         self.watcher = QFileSystemWatcher()
         self.watcher.directoryChanged.connect(lambda _: self._reload_timer.start())
+        self.watcher.fileChanged.connect(lambda _: self._reload_timer.start())
         self._reload_timer = QTimer(singleShot=True, interval=350)
         self._reload_timer.timeout.connect(lambda: self._load(keep=True))
 
@@ -1066,6 +1073,7 @@ class Backend(QObject):
                 shutil.copy2(old, CONFIG_DIR / "state.json")
             except OSError:
                 pass
+        self._state_mtime = self._state_mtime_now()
         try:
             with open(CONFIG_DIR / "state.json", encoding="utf-8") as f:
                 s = json.load(f)
@@ -1084,15 +1092,55 @@ class Backend(QObject):
             cfg["updateRepo"] = DEFAULT_REPO
         return s
 
+    def _state_mtime_now(self):
+        try:
+            return os.stat(CONFIG_DIR / "state.json").st_mtime_ns
+        except OSError:
+            return 0
+
     def _save_state(self):
         try:
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            tmp = CONFIG_DIR / "state.json.tmp"
+            tmp = CONFIG_DIR / f"state.json.{os.getpid()}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.state, f, indent=1)
             os.replace(tmp, CONFIG_DIR / "state.json")
+            self._state_mtime = self._state_mtime_now()
+            self._dirty = set()
         except OSError:
             pass
+
+    def _sync_state(self):
+        """Another Harbour window saved — pick up its pins, stars, tags and settings
+        instead of overwriting them later with this window's older copy."""
+        if self._state_mtime_now() in (0, self._state_mtime):
+            return
+        new = self._load_state()
+        # keep only the changes this window hasn't written yet
+        for tok in self._dirty:
+            kind, _, key = tok.partition(":")
+            if kind == "cfg" and key in self.state["cfg"]:
+                new["cfg"][key] = self.state["cfg"][key]
+            elif kind == "fv":
+                if key in self.state["folderViews"]:
+                    new["folderViews"][key] = self.state["folderViews"][key]
+                else:
+                    new["folderViews"].pop(key, None)
+            elif kind == "sort":
+                new["sortKey"], new["sortDesc"] = self.state.get("sortKey", "name"), self.state.get("sortDesc", False)
+        old_pins, old_tags = self.state.get("pinned"), self.state.get("tags")
+        self.state = new
+        cfg = new["cfg"]
+        self._theme = build_theme(cfg["theme"], cfg["accent"])
+        self.files.folders_first = cfg["foldersFirst"]
+        self.files.show_hidden = new.get("showHidden", False)
+        self.cfgChanged.emit()
+        if new.get("pinned") != old_pins:
+            self.pinnedChanged.emit()
+        if new.get("tags") != old_tags:
+            self.tagsChanged.emit()
+        self.files.refresh_decorations()
+        self._apply_view(resort=True)
 
     # ---------------- entries
     def _folder_icon(self, path):
@@ -1128,7 +1176,7 @@ class Backend(QObject):
             mt = self.mdb.mimeTypeForFile(path, QMimeDatabase.MatchMode.MatchExtension)
             mime, icon, comment = mt.name(), self._mime_icon(mt), mt.comment()
         suffix = os.path.splitext(name)[1][1:].lower()
-        return {
+        entry = {
             "name": name, "path": path, "url": QUrl.fromLocalFile(path).toString(), "isDir": isdir,
             "size": 0 if isdir else st.st_size,
             "sizeText": "" if isdir else human_size(st.st_size),
@@ -1139,6 +1187,9 @@ class Backend(QObject):
             "origPath": "", "hidden": name.startswith("."),
             "isArchive": (not isdir) and archive_stem(name) is not None,
         }
+        # versioned URL so an edited image gets a fresh thumbnail instead of the cached one
+        entry["thumb"] = entry["url"] + "?v=" + str(st.st_mtime_ns) if entry["isImage"] else ""
+        return entry
 
     def _list_dir(self, path):
         out = []
@@ -1345,12 +1396,12 @@ class Backend(QObject):
         self._location = loc
         if loc.startswith("/"):
             self.state["cfg"]["lastLocation"] = loc
+            self._dirty.add("cfg:lastLocation")
             self._save_timer.start()
         self._search_query = ""
         self._search_gen += 1
         self._searching = False
-        if self.watcher.directories():
-            self.watcher.removePaths(self.watcher.directories())
+        self._clear_watches()
         if loc.startswith("/"):
             self.watcher.addPath(loc)
         elif loc == "trash:":
@@ -1394,9 +1445,28 @@ class Backend(QObject):
             for e in entries:
                 e["hidden"] = False
         self.files.set_entries(entries, keep_selection=keep)
+        self._watch_images(entries if loc.startswith("/") else [])
         if loc == HOME or keep:
             self._scan_quick_access()
         self._update_details()
+
+    def _clear_watches(self):
+        paths = list(self.watcher.directories()) + list(self.watcher.files())
+        if paths:
+            self.watcher.removePaths(paths)
+
+    def _watch_images(self, entries):
+        """Watch image files (not just the folder) so in-place edits refresh their thumbnails."""
+        want = {e["path"] for e in entries if e.get("isImage")}
+        if len(want) > 400:
+            want = set(sorted(want)[:400])
+        have = set(self.watcher.files())
+        gone = list(have - want)
+        new = list(want - have)
+        if gone:
+            self.watcher.removePaths(gone)
+        if new:
+            self.watcher.addPaths(new)
 
     @Slot()
     def back(self):
@@ -1524,6 +1594,7 @@ class Backend(QObject):
 
     @Slot(str)
     def setSortKey(self, k):
+        self._sync_state()
         if self.files.sort_key == k:
             key, desc = k, not self.files.sort_desc
         else:
@@ -1532,6 +1603,7 @@ class Backend(QObject):
             self._folder_view(True).update({"sortKey": key, "sortDesc": desc})
         else:
             self.state["sortKey"], self.state["sortDesc"] = key, desc
+            self._dirty.add("sort")
         self._save_timer.start()
         self._apply_view(resort=True)
 
@@ -1539,6 +1611,8 @@ class Backend(QObject):
     def _folder_view(self, create=False):
         fv = self.state["folderViews"]
         loc = self._location
+        if create:
+            self._dirty.add("fv:" + loc)
         if create and loc not in fv:
             fv[loc] = {}
             while len(fv) > 3000:
@@ -1566,6 +1640,7 @@ class Backend(QObject):
 
     @Slot(str, "QVariant")
     def setView(self, key, value):
+        self._sync_state()
         if key not in ("viewMode", "zoom"):
             return
         if key == "zoom":
@@ -1579,12 +1654,15 @@ class Backend(QObject):
 
     @Slot()
     def resetFolderView(self):
+        self._sync_state()
         if self.state["folderViews"].pop(self._location, None) is not None:
+            self._dirty.add("fv:" + self._location)
             self._save_timer.start()
         self._apply_view(resort=True)
 
     @Slot()
     def useViewAsDefault(self):
+        self._sync_state()
         v = self._view
         self.state["cfg"]["viewMode"], self.state["cfg"]["zoom"] = v["viewMode"], v["zoom"]
         self.state["sortKey"], self.state["sortDesc"] = v["sortKey"], v["sortDesc"]
@@ -1602,6 +1680,7 @@ class Backend(QObject):
 
     @Slot(bool)
     def setShowHidden(self, v):
+        self._sync_state()
         self.files.show_hidden = v
         self.state["showHidden"] = v
         self._save_state()
@@ -1692,7 +1771,7 @@ class Backend(QObject):
             except OSError:
                 pass
             out.append({"key": key, "name": label, "path": p, "icon": icon, "rel": rel_time(latest),
-                        "image": QUrl.fromLocalFile(img).toString() if img else ""})
+                        "image": QUrl.fromLocalFile(img).toString() + "?v=" + str(int(img_t * 1000)) if img else ""})
         self._quick = out
         self.quickAccessChanged.emit()
 
@@ -1791,6 +1870,7 @@ class Backend(QObject):
 
     @Slot()
     def toggleStarSelected(self):
+        self._sync_state()
         paths = self.files.selectedPaths() or ([self._location] if self._location.startswith("/") else [])
         if not paths:
             return
@@ -1808,6 +1888,7 @@ class Backend(QObject):
 
     @Slot(str, str)
     def toggleTag(self, path, tag):
+        self._sync_state()
         targets = self.files.selectedPaths()
         if path not in targets:
             targets = [path]
@@ -1837,6 +1918,7 @@ class Backend(QObject):
 
     @Slot(str, result=str)
     def addTag(self, name):
+        self._sync_state()
         name = name.strip().replace(",", " ")
         if not name:
             return ""
@@ -1849,6 +1931,7 @@ class Backend(QObject):
 
     @Slot(str)
     def removeTag(self, name):
+        self._sync_state()
         self.state["tags"] = [t for t in self.state["tags"] if t["name"] != name]
         for p in list(self.state["tagged"]):
             ts = [t for t in self.state["tagged"][p] if t != name]
@@ -2075,6 +2158,7 @@ class Backend(QObject):
 
     @Slot(str, str, result=bool)
     def rename(self, path, new_name):
+        self._sync_state()
         new_name = new_name.strip()
         if not new_name or "/" in new_name or new_name in (".", ".."):
             self.errorMessage.emit("Invalid name")
@@ -2257,7 +2341,7 @@ class Backend(QObject):
         return {"name": name, "path": path, "url": "", "isDir": True, "size": 0, "sizeText": "",
                 "modified": 0, "modifiedText": "", "relTime": "", "iconName": icon, "isImage": False,
                 "isVideo": False, "mime": "inode/directory", "mimeComment": comment, "origPath": "",
-                "hidden": False, "isArchive": False}
+                "hidden": False, "isArchive": False, "thumb": ""}
 
     def _remote_root_for(self, loc):
         for root in self._remote_roots:
@@ -2385,6 +2469,7 @@ class Backend(QObject):
 
     @Slot(str)
     def forgetServer(self, url):
+        self._sync_state()
         if url in self.state["netPlaces"]:
             self.state["netPlaces"].remove(url)
             self._save_state()
@@ -2397,6 +2482,7 @@ class Backend(QObject):
 
     @Slot(str)
     def saveServer(self, url):
+        self._sync_state()
         url = strip_password(url)
         if url and url not in self.state["netPlaces"]:
             self.state["netPlaces"].append(url)
@@ -2433,6 +2519,7 @@ class Backend(QObject):
 
     @Slot(str, "QVariant")
     def setCfg(self, key, value):
+        self._sync_state()
         cfg = self.state["cfg"]
         if key not in DEFAULT_CFG:
             return
@@ -2449,6 +2536,7 @@ class Backend(QObject):
         if cfg.get(key) == value:
             return
         cfg[key] = value
+        self._dirty.add("cfg:" + key)
         if key in ("theme", "accent"):
             self._theme = build_theme(cfg["theme"], cfg["accent"])
         if key == "foldersFirst":
@@ -2466,6 +2554,7 @@ class Backend(QObject):
 
     @Slot(int, int, bool)
     def saveWindow(self, w, h, maximized):
+        self._sync_state()
         cfg = self.state["cfg"]
         cfg["maximized"] = bool(maximized)
         if not maximized:
@@ -2474,6 +2563,7 @@ class Backend(QObject):
 
     @Slot()
     def resetSettings(self):
+        self._sync_state()
         keep = {k: self.state["cfg"].get(k) for k in ("winW", "winH", "maximized", "lastLocation")}
         self.state["cfg"] = dict(DEFAULT_CFG, **keep)
         self._theme = build_theme(DEFAULT_CFG["theme"], DEFAULT_CFG["accent"])
@@ -2494,6 +2584,7 @@ class Backend(QObject):
 
     @Slot("QVariantList")
     def pinPaths(self, items):
+        self._sync_state()
         added = 0
         for u in items:
             p = QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u)
@@ -2509,6 +2600,7 @@ class Backend(QObject):
 
     @Slot(str)
     def unpin(self, path):
+        self._sync_state()
         if path in self.state["pinned"]:
             self.state["pinned"].remove(path)
             self._save_state()
@@ -2516,6 +2608,7 @@ class Backend(QObject):
 
     @Slot(str, int)
     def movePin(self, path, delta):
+        self._sync_state()
         lst = self.state["pinned"]
         if path in lst:
             i = lst.index(path)
@@ -2572,6 +2665,7 @@ class Backend(QObject):
 
     @Slot("QVariantList", str)
     def tagPaths(self, urls, tag):
+        self._sync_state()
         paths = self._paths_from(urls)
         for p in paths:
             cur = list(self._file_tags(p))
@@ -2623,8 +2717,7 @@ class Backend(QObject):
     def unmountDevice(self, dev, mountpoint, power_off):
         if mountpoint and mountpoint != "/" and (self._location == mountpoint or self._location.startswith(mountpoint + "/")):
             self.navigate(HOME)
-        if self.watcher.directories():
-            self.watcher.removePaths(self.watcher.directories())
+        self._clear_watches()
 
         def ok(_out):
             if power_off:

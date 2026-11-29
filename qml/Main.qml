@@ -592,6 +592,8 @@ ApplicationWindow {
                                     isGrid: true
                                     onEmptyClicked: files.clearSelection()
                                     onEmptyRightClicked: win.openBgMenu()
+                                    onRowClicked: (i, m) => { var e = files.get(i); win.onItemClicked(i, m, e.isDir === true, e.path) }
+                                    onRowDoubleClicked: (i) => { if (win.c.singleClick !== true) fm.activate(i) }
                                 }
 
                                 delegate: Item {
@@ -615,7 +617,7 @@ ApplicationWindow {
                                         y: 12
                                         size: grid.iconSize
                                         iconName: model.iconName
-                                        url: model.url
+                                        url: model.thumb || model.url
                                         isDir: model.isDir
                                         isImage: model.isImage
                                         builtin: win.c.builtinFolders === true
@@ -683,6 +685,15 @@ ApplicationWindow {
                                         drag.threshold: 12
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                                         onPressed: (m) => {
+                                            if (m.button === Qt.LeftButton) {
+                                                // like Dolphin: only the icon and the name grab the file;
+                                                // anywhere else in the tile starts a selection box
+                                                var p = cellMa.mapToItem(cell, m.x, m.y)
+                                                var half = Math.max(cellIcon.width, cellName.contentWidth) / 2 + 6
+                                                var hot = Math.abs(p.x - cell.width / 2) <= half
+                                                          && p.y >= cellIcon.y - 4 && p.y <= cellName.y + cellName.contentHeight + 4
+                                                if (!hot) { m.accepted = false; return }
+                                            }
                                             if (m.button === Qt.LeftButton && !model.selected && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
                                                 files.click(index, false, false)
                                             dragProxy.uris = files.selectedUris()
@@ -721,6 +732,8 @@ ApplicationWindow {
                                     rowHeight: 40
                                     onEmptyClicked: files.clearSelection()
                                     onEmptyRightClicked: win.openBgMenu()
+                                    onRowClicked: (i, m) => { var e = files.get(i); win.onItemClicked(i, m, e.isDir === true, e.path) }
+                                    onRowDoubleClicked: (i) => { if (win.c.singleClick !== true) fm.activate(i) }
                                 }
 
                                 header: Rectangle {
@@ -774,13 +787,14 @@ ApplicationWindow {
                                                 size: 26
                                                 wide: false
                                                 iconName: model.iconName
-                                                url: model.url
+                                                url: model.thumb || model.url
                                                 isDir: model.isDir
                                                 isImage: model.isImage
                                                 builtin: win.c.builtinFolders === true
                                                 opacity: model.hidden ? 0.55 : 1
                                             }
                                             Text {
+                                                id: rowName
                                                 x: 44
                                                 width: parent.width - 60
                                                 anchors.verticalCenter: parent.verticalCenter
@@ -817,6 +831,8 @@ ApplicationWindow {
                                         drag.threshold: 12
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                                         onPressed: (m) => {
+                                            // only the icon + name grab the file; the rest of the row starts a selection box
+                                            if (m.button === Qt.LeftButton && m.x > 44 + rowName.contentWidth + 10) { m.accepted = false; return }
                                             if (m.button === Qt.LeftButton && !model.selected && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
                                                 files.click(index, false, false)
                                             rowDragProxy.uris = files.selectedUris()
@@ -1015,7 +1031,7 @@ ApplicationWindow {
                                     visible: detailsPane.d.isImage === true
                                     anchors.fill: parent
                                     radius: 12
-                                    source: detailsPane.d.isImage === true ? detailsPane.d.url : ""
+                                    source: detailsPane.d.isImage === true ? (detailsPane.d.thumb || detailsPane.d.url) : ""
                                     sourceSize: Qt.size(700, 480)
                                 }
                             }
@@ -1302,55 +1318,62 @@ ApplicationWindow {
 
     GMenu {
         id: itemMenu
-        GMenuItem { text: win.menuPaths.length > 1 ? "Open " + win.menuPaths.length + " items" : "Open"; onTriggered: fm.openSelected() }
+        GMenuItem { glyph: Ic.folderOpen; text: win.menuPaths.length > 1 ? "Open " + win.menuPaths.length + " items" : "Open"; onTriggered: fm.openSelected() }
         GMenu {
             id: owSub
-            title: "Open with"
+            title: "Open With"
+            glyph: Ic.openWith
             enabled: win.menuPaths.length === 1
             Instantiator {
                 model: win.owApps
                 delegate: GMenuItem {
                     required property var modelData
                     text: modelData.name
+                    themeIcon: modelData.icon
                     onTriggered: fm.openWith(modelData.id, win.menuPath)
                 }
                 onObjectAdded: (index, object) => owSub.insertItem(index, object)
                 onObjectRemoved: (index, object) => owSub.removeItem(object)
             }
         }
-        GMenuItem { text: "Open Terminal Here"; visible: win.menuEntry.isDir === true; onTriggered: fm.openTerminal(win.menuPath) }
+        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: win.menuEntry.isDir === true; onTriggered: fm.openTerminal(win.menuPath) }
+        GMenuItem { glyph: Ic.folderOpen; text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
         GSep { visible: win.menuArchives > 0 }
         GMenuItem {
             visible: win.menuArchives > 0
+            glyph: Ic.extract
             text: win.menuArchives > 1 ? "Extract " + win.menuArchives + " Archives Here" : "Extract Here"
             onTriggered: fm.extractSelected("here")
         }
         GMenuItem {
             visible: win.menuArchives > 0
+            glyph: Ic.newFolder
             text: win.menuArchives > 1 ? "Extract Each to Its Own Folder" : "Extract to “" + fm.archiveStem(win.menuPath) + "/”"
             onTriggered: fm.extractSelected("folder")
         }
         GMenuItem {
             visible: win.menuArchives > 0
+            glyph: Ic.trash
             text: win.menuArchives > 1 ? "Extract Here and Delete Archives" : "Extract Here and Delete Archive"
             onTriggered: fm.extractSelected("here+trash")
         }
-        GMenuItem { text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
         GSep {}
-        GMenuItem { text: "Cut"; onTriggered: fm.copySelected(true) }
-        GMenuItem { text: "Copy"; onTriggered: fm.copySelected(false) }
-        GMenuItem { text: "Copy Path"; onTriggered: fm.copyText(win.menuPaths.join("\n")) }
+        GMenuItem { glyph: Ic.cut; text: "Cut"; onTriggered: fm.copySelected(true) }
+        GMenuItem { glyph: Ic.copy; text: "Copy"; onTriggered: fm.copySelected(false) }
+        GMenuItem { glyph: Ic.link; text: "Copy Path"; onTriggered: fm.copyText(win.menuPaths.join("\n")) }
         GSep {}
-        GMenuItem { text: "Rename…"; enabled: win.menuPaths.length === 1; onTriggered: win.startRename(win.menuPath) }
-        GMenuItem { text: win.menuEntry.starred === true ? "Remove from Starred" : "Add to Starred"; onTriggered: fm.toggleStarSelected() }
+        GMenuItem { glyph: Ic.rename; text: "Rename…"; enabled: win.menuPaths.length === 1; onTriggered: win.startRename(win.menuPath) }
+        GMenuItem { glyph: Ic.star; text: win.menuEntry.starred === true ? "Remove from Starred" : "Add to Starred"; onTriggered: fm.toggleStarSelected() }
         GMenuItem {
             visible: win.menuEntry.isDir === true
+            glyph: Ic.pin
             text: fm.pinned.length >= 0 && fm.isPinned(win.menuPath) ? "Unpin from Sidebar" : "Pin to Sidebar"
             onTriggered: fm.isPinned(win.menuPath) ? fm.unpin(win.menuPath) : fm.pinPaths(win.menuPaths)
         }
         GMenu {
             id: tagSub
             title: "Tags"
+            glyph: Ic.tag
             Instantiator {
                 model: fm.tags
                 delegate: GMenuItem {
@@ -1365,49 +1388,84 @@ ApplicationWindow {
             }
         }
         GSep {}
-        GMenuItem { text: "Move to Trash"; onTriggered: fm.trashSelected() }
+        GMenuItem { glyph: Ic.trash; text: "Move to Trash"; onTriggered: fm.trashSelected() }
         GMenuItem {
+            glyph: Ic.deleteForever
+            danger: true
             text: "Delete Permanently…"
             onTriggered: win.confirm("Delete permanently?", (win.menuPaths.length === 1 ? "“" + win.menuEntry.name + "”" : win.menuPaths.length + " items") + " will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected())
         }
         GSep {}
-        GMenuItem { text: "Properties"; onTriggered: win.showProperties(win.menuPath) }
+        GMenuItem { glyph: Ic.info; text: "Properties"; onTriggered: win.showProperties(win.menuPath) }
     }
 
     GMenu {
         id: trashMenu
-        GMenuItem { text: "Restore"; onTriggered: fm.restoreSelected() }
+        GMenuItem { glyph: Ic.undo; text: "Restore"; onTriggered: fm.restoreSelected() }
         GMenuItem {
+            glyph: Ic.deleteForever
+            danger: true
             text: "Delete Permanently…"
             onTriggered: win.confirm("Delete permanently?", win.menuPaths.length + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected())
         }
         GSep {}
-        GMenuItem { text: "Properties"; onTriggered: win.showProperties(win.menuPath) }
+        GMenuItem { glyph: Ic.info; text: "Properties"; onTriggered: win.showProperties(win.menuPath) }
+    }
+
+    // shared "Sort By" / "View" entries for the empty-space menu and the title-bar filter menu
+    component SortMenu: GMenu {
+        title: "Sort By"
+        glyph: Ic.sort
+        GMenuItem { text: "Name"; checkable: true; checked: fm.sortKey === "name"; onTriggered: fm.setSortKey("name") }
+        GMenuItem { text: "Date Modified"; checkable: true; checked: fm.sortKey === "modified"; onTriggered: fm.setSortKey("modified") }
+        GMenuItem { text: "Size"; checkable: true; checked: fm.sortKey === "size"; onTriggered: fm.setSortKey("size") }
+        GMenuItem { text: "Type"; checkable: true; checked: fm.sortKey === "type"; onTriggered: fm.setSortKey("type") }
+        GSep {}
+        GMenuItem { text: "Ascending"; checkable: true; checked: !fm.sortDescending; onTriggered: if (fm.sortDescending) fm.setSortKey(fm.sortKey) }
+        GMenuItem { text: "Descending"; checkable: true; checked: fm.sortDescending; onTriggered: if (!fm.sortDescending) fm.setSortKey(fm.sortKey) }
+        GSep {}
+        GMenuItem { text: "Folders on Top"; checkable: true; checked: fm.cfg.foldersFirst === true; onTriggered: fm.setCfg("foldersFirst", !fm.cfg.foldersFirst) }
+    }
+    component ViewMenu: GMenu {
+        title: "View"
+        glyph: Ic.view
+        GMenuItem { glyph: Ic.grid; text: "Grid"; checkable: true; checked: fm.view.viewMode !== "list"; onTriggered: fm.setView("viewMode", "grid") }
+        GMenuItem { glyph: Ic.list; text: "List"; checkable: true; checked: fm.view.viewMode === "list"; onTriggered: fm.setView("viewMode", "list") }
+        GSep {}
+        GMenuItem { text: "Small Icons"; checkable: true; checked: fm.view.zoom <= 56; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 48) } }
+        GMenuItem { text: "Medium Icons"; checkable: true; checked: fm.view.zoom > 56 && fm.view.zoom <= 84; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 72) } }
+        GMenuItem { text: "Large Icons"; checkable: true; checked: fm.view.zoom > 84 && fm.view.zoom <= 116; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 100) } }
+        GMenuItem { text: "Huge Icons"; checkable: true; checked: fm.view.zoom > 116; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 136) } }
     }
 
     GMenu {
         id: bgMenu
-        GMenuItem { text: "New Folder"; onTriggered: fm.newFolder() }
-        GMenuItem { text: "New Text File"; onTriggered: fm.newFile() }
+        GMenuItem { glyph: Ic.newFolder; text: "New Folder"; onTriggered: fm.newFolder() }
+        GMenuItem { glyph: Ic.newFile; text: "New Text File"; onTriggered: fm.newFile() }
         GSep {}
-        GMenuItem { text: "Paste"; enabled: fm.canPaste; onTriggered: fm.paste() }
-        GMenuItem { text: "Select All"; onTriggered: files.selectAll() }
-        GMenuItem { text: "Refresh"; onTriggered: fm.refresh() }
+        GMenuItem { glyph: Ic.paste; text: "Paste"; enabled: fm.canPaste; onTriggered: fm.paste() }
+        GMenuItem { glyph: Ic.selectAll; text: "Select All"; onTriggered: files.selectAll() }
         GSep {}
-        GMenuItem { text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
-        GMenuItem { text: fm.pinned.length >= 0 && fm.isPinned(fm.location) ? "Unpin from Sidebar" : "Pin to Sidebar"; onTriggered: fm.isPinned(fm.location) ? fm.unpin(fm.location) : fm.pinPaths([fm.location]) }
-        GMenuItem { text: "Open Terminal Here"; onTriggered: fm.openTerminal(fm.location) }
-        GMenuItem { text: "Open in Dolphin"; onTriggered: fm.openInDolphin(fm.location) }
-        GMenuItem { text: "Copy Location"; onTriggered: fm.copyText(fm.location) }
+        SortMenu {}
+        ViewMenu {}
+        GMenuItem { glyph: Ic.hiddenEye; text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
+        GMenuItem { glyph: Ic.refresh; text: "Refresh"; onTriggered: fm.refresh() }
         GSep {}
-        GMenuItem { text: "Properties"; onTriggered: win.showProperties(fm.location) }
+        GMenuItem { glyph: Ic.pin; text: fm.pinned.length >= 0 && fm.isPinned(fm.location) ? "Unpin from Sidebar" : "Pin to Sidebar"; onTriggered: fm.isPinned(fm.location) ? fm.unpin(fm.location) : fm.pinPaths([fm.location]) }
+        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; onTriggered: fm.openTerminal(fm.location) }
+        GMenuItem { glyph: Ic.folderOpen; text: "Open in Dolphin"; onTriggered: fm.openInDolphin(fm.location) }
+        GMenuItem { glyph: Ic.link; text: "Copy Location"; onTriggered: fm.copyText(fm.location) }
+        GSep {}
+        GMenuItem { glyph: Ic.info; text: "Properties"; onTriggered: win.showProperties(fm.location) }
     }
 
     GMenu {
         id: bgTrashMenu
-        GMenuItem { text: "Empty Trash…"; enabled: files.count > 0
+        GMenuItem { glyph: Ic.deleteForever; danger: true; text: "Empty Trash…"; enabled: files.count > 0
                     onTriggered: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash()) }
-        GMenuItem { text: "Refresh"; onTriggered: fm.refresh() }
+        GSep {}
+        SortMenu {}
+        GMenuItem { glyph: Ic.refresh; text: "Refresh"; onTriggered: fm.refresh() }
     }
 
     GMenu {
@@ -1417,58 +1475,47 @@ ApplicationWindow {
             delegate: GMenuItem {
                 required property var modelData
                 text: modelData.name
+                themeIcon: modelData.icon
                 onTriggered: fm.openWith(modelData.id, win.menuPath)
             }
             onObjectAdded: (index, object) => owMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => owMenu.removeItem(object)
         }
         GSep {}
-        GMenuItem { text: "Default Application"; onTriggered: fm.openPath(win.menuPath) }
+        GMenuItem { glyph: Ic.openWith; text: "Default Application"; onTriggered: fm.openPath(win.menuPath) }
     }
 
     GMenu {
         id: shareMenu
-        GMenuItem { text: "Copy Path"; onTriggered: fm.copyText(win.menuPath) }
-        GMenuItem { text: "Copy File"; onTriggered: { files.selectPath(win.menuPath); fm.copySelected(false) } }
-        GMenuItem { text: "Send with KDE Connect…"; visible: fm.hasKdeConnect; onTriggered: fm.shareKdeConnect(win.menuPath) }
+        GMenuItem { glyph: Ic.link; text: "Copy Path"; onTriggered: fm.copyText(win.menuPath) }
+        GMenuItem { glyph: Ic.copy; text: "Copy File"; onTriggered: { files.selectPath(win.menuPath); fm.copySelected(false) } }
+        GMenuItem { glyph: Ic.share; text: "Send with KDE Connect…"; visible: fm.hasKdeConnect; onTriggered: fm.shareKdeConnect(win.menuPath) }
     }
 
     GMenu {
         id: dropMenu
         property var urls: []
         property string dest: ""
-        GMenuItem { text: "Move Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "move") }
-        GMenuItem { text: "Copy Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "copy") }
-        GMenuItem { text: "Link Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "link") }
+        GMenuItem { glyph: Ic.cut; text: "Move Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "move") }
+        GMenuItem { glyph: Ic.copy; text: "Copy Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "copy") }
+        GMenuItem { glyph: Ic.link; text: "Link Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "link") }
         GSep {}
-        GMenuItem { text: "Cancel" }
-    }
-
-    GMenu {
-        id: deviceMenu
-        GMenuItem { text: "Open"; visible: win.menuDevice.mounted === true; onTriggered: fm.navigate(win.menuDevice.path) }
-        GMenuItem { text: "Mount"; visible: win.menuDevice.mounted !== true; onTriggered: fm.mountDevice(win.menuDevice.device) }
-        GMenuItem { text: "Mount and Open"; visible: win.menuDevice.mounted !== true; onTriggered: fm.mountDevice(win.menuDevice.device) }
-        GMenuItem { text: "Open Terminal Here"; visible: win.menuDevice.mounted === true; onTriggered: fm.openTerminal(win.menuDevice.path) }
-        GMenuItem { text: "Pin to Sidebar"; visible: win.menuDevice.mounted === true; onTriggered: fm.pinPaths([win.menuDevice.path]) }
-        GSep { visible: win.menuDevice.canUnmount === true }
-        GMenuItem { text: "Unmount"; visible: win.menuDevice.canUnmount === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, false) }
-        GMenuItem { text: "Safely Remove"; visible: win.menuDevice.canUnmount === true && win.menuDevice.removable === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, true) }
-        GSep { visible: win.menuDevice.mounted === true }
-        GMenuItem { text: "Properties"; visible: win.menuDevice.mounted === true; onTriggered: win.showProperties(win.menuDevice.path) }
+        GMenuItem { glyph: Ic.x; text: "Cancel" }
     }
 
     GMenu {
         id: netMenu
-        GMenuItem { text: "Open"; onTriggered: fm.navigate(win.menuPath) }
+        GMenuItem { glyph: Ic.folderOpen; text: "Open"; onTriggered: fm.navigate(win.menuPath) }
         GMenuItem {
+            glyph: Ic.network
             text: "Connect as…"
             visible: win.menuPath.indexOf("network:") !== 0
             onTriggered: win.openConnect(win.menuPath)
         }
-        GMenuItem { text: "Copy Address"; onTriggered: fm.copyText(win.menuPath.replace(/^network:/, "")) }
+        GMenuItem { glyph: Ic.link; text: "Copy Address"; onTriggered: fm.copyText(win.menuPath.replace(/^network:/, "")) }
         GSep {}
         GMenuItem {
+            glyph: Ic.pin
             text: fm.isSavedServer(win.menuPath) ? "Forget Server" : "Save Server"
             visible: win.menuPath.indexOf("network:") !== 0
             onTriggered: fm.isSavedServer(win.menuPath) ? fm.forgetServer(win.menuPath) : fm.saveServer(win.menuPath)
@@ -1477,27 +1524,42 @@ ApplicationWindow {
 
     GMenu {
         id: netBgMenu
-        GMenuItem { text: "Connect to Server…"; onTriggered: win.openConnect("") }
-        GMenuItem { text: "Look Again"; onTriggered: fm.refresh() }
-        GMenuItem { text: "Browse in Dolphin"; onTriggered: fm.openInDolphin("remote:/") }
+        GMenuItem { glyph: Ic.plus; text: "Connect to Server…"; onTriggered: win.openConnect("") }
+        GMenuItem { glyph: Ic.refresh; text: "Look Again"; onTriggered: fm.refresh() }
+        GMenuItem { glyph: Ic.folderOpen; text: "Browse in Dolphin"; onTriggered: fm.openInDolphin("remote:/") }
+    }
+
+    GMenu {
+        id: deviceMenu
+        GMenuItem { glyph: Ic.folderOpen; text: "Open"; visible: win.menuDevice.mounted === true; onTriggered: fm.navigate(win.menuDevice.path) }
+        GMenuItem { glyph: Ic.download; text: "Mount and Open"; visible: win.menuDevice.mounted !== true; onTriggered: fm.mountDevice(win.menuDevice.device) }
+        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: win.menuDevice.mounted === true; onTriggered: fm.openTerminal(win.menuDevice.path) }
+        GMenuItem { glyph: Ic.pin; text: "Pin to Sidebar"; visible: win.menuDevice.mounted === true; onTriggered: fm.pinPaths([win.menuDevice.path]) }
+        GSep { visible: win.menuDevice.canUnmount === true }
+        GMenuItem { glyph: Ic.eject; text: "Unmount"; visible: win.menuDevice.canUnmount === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, false) }
+        GMenuItem { glyph: Ic.eject; text: "Safely Remove"; visible: win.menuDevice.canUnmount === true && win.menuDevice.removable === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, true) }
+        GSep { visible: win.menuDevice.mounted === true }
+        GMenuItem { glyph: Ic.info; text: "Properties"; visible: win.menuDevice.mounted === true; onTriggered: win.showProperties(win.menuDevice.path) }
     }
 
     GMenu {
         id: pinMenu
         property string path: ""
-        GMenuItem { text: "Open"; onTriggered: fm.navigate(pinMenu.path) }
-        GMenuItem { text: "Open Terminal Here"; onTriggered: fm.openTerminal(pinMenu.path) }
+        GMenuItem { glyph: Ic.folderOpen; text: "Open"; onTriggered: fm.navigate(pinMenu.path) }
+        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; onTriggered: fm.openTerminal(pinMenu.path) }
         GSep {}
-        GMenuItem { text: "Move Up"; onTriggered: fm.movePin(pinMenu.path, -1) }
-        GMenuItem { text: "Move Down"; onTriggered: fm.movePin(pinMenu.path, 1) }
-        GMenuItem { text: "Unpin"; onTriggered: fm.unpin(pinMenu.path) }
+        GMenuItem { glyph: Ic.arrowUp2; text: "Move Up"; onTriggered: fm.movePin(pinMenu.path, -1) }
+        GMenuItem { glyph: Ic.arrowDown2; text: "Move Down"; onTriggered: fm.movePin(pinMenu.path, 1) }
+        GMenuItem { glyph: Ic.x; text: "Unpin"; onTriggered: fm.unpin(pinMenu.path) }
     }
 
     GMenu {
         id: tagSideMenu
         property string tagName: ""
-        GMenuItem { text: "Show “" + tagSideMenu.tagName + "”"; onTriggered: fm.navigate("tag:" + tagSideMenu.tagName) }
+        GMenuItem { glyph: Ic.tag; text: "Show “" + tagSideMenu.tagName + "”"; onTriggered: fm.navigate("tag:" + tagSideMenu.tagName) }
         GMenuItem {
+            glyph: Ic.deleteForever
+            danger: true
             text: "Remove Tag…"
             onTriggered: win.confirm("Remove tag?", "The tag “" + tagSideMenu.tagName + "” will be removed from all files.", "Remove", () => fm.removeTag(tagSideMenu.tagName))
         }
@@ -1505,18 +1567,11 @@ ApplicationWindow {
 
     GMenu {
         id: viewMenu
+        SortMenu {}
+        ViewMenu {}
         GMenu {
-            title: "Sort by"
-            GMenuItem { text: "Name"; checkable: true; checked: fm.sortKey === "name"; onTriggered: fm.setSortKey("name") }
-            GMenuItem { text: "Date modified"; checkable: true; checked: fm.sortKey === "modified"; onTriggered: fm.setSortKey("modified") }
-            GMenuItem { text: "Size"; checkable: true; checked: fm.sortKey === "size"; onTriggered: fm.setSortKey("size") }
-            GMenuItem { text: "Type"; checkable: true; checked: fm.sortKey === "type"; onTriggered: fm.setSortKey("type") }
-            GSep {}
-            GMenuItem { text: "Descending"; checkable: true; checked: fm.sortDescending; onTriggered: fm.setSortKey(fm.sortKey) }
-            GMenuItem { text: "Folders on Top"; checkable: true; checked: win.c.foldersFirst === true; onTriggered: fm.setCfg("foldersFirst", !win.c.foldersFirst) }
-        }
-        GMenu {
-            title: "Show only"
+            title: "Show Only"
+            glyph: Ic.filter
             GMenuItem { text: "Everything"; checkable: true; checked: fm.typeFilter === "all"; onTriggered: fm.setTypeFilter("all") }
             GMenuItem { text: "Folders"; checkable: true; checked: fm.typeFilter === "folders"; onTriggered: fm.setTypeFilter("folders") }
             GMenuItem { text: "Images"; checkable: true; checked: fm.typeFilter === "images"; onTriggered: fm.setTypeFilter("images") }
@@ -1526,14 +1581,14 @@ ApplicationWindow {
             GMenuItem { text: "Archives"; checkable: true; checked: fm.typeFilter === "archives"; onTriggered: fm.setTypeFilter("archives") }
         }
         GSep {}
-        GMenuItem { text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
-        GMenuItem { text: "Details Pane"; checkable: true; checked: win.c.showDetails === true; onTriggered: fm.setCfg("showDetails", !win.c.showDetails) }
+        GMenuItem { glyph: Ic.hiddenEye; text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
+        GMenuItem { glyph: Ic.info; text: "Details Pane"; checkable: true; checked: win.c.showDetails === true; onTriggered: fm.setCfg("showDetails", !win.c.showDetails) }
         GSep {}
-        GMenuItem { text: "Remember View for Each Folder"; checkable: true; checked: win.c.perFolderView === true; onTriggered: fm.setCfg("perFolderView", !win.c.perFolderView) }
-        GMenuItem { text: "Reset This Folder's View"; visible: win.c.perFolderView === true; enabled: fm.view.custom === true; onTriggered: fm.resetFolderView() }
-        GMenuItem { text: "Use This View for All Folders"; onTriggered: win.confirm("Use this view everywhere?", "Every folder will use this layout, icon size and sorting. Views you saved for individual folders will be cleared.", "Apply", () => fm.useViewAsDefault()) }
+        GMenuItem { glyph: Ic.view; text: "Remember View for Each Folder"; checkable: true; checked: win.c.perFolderView === true; onTriggered: fm.setCfg("perFolderView", !win.c.perFolderView) }
+        GMenuItem { glyph: Ic.undo; text: "Reset This Folder's View"; visible: win.c.perFolderView === true; enabled: fm.view.custom === true; onTriggered: fm.resetFolderView() }
+        GMenuItem { glyph: Ic.check; text: "Use This View for All Folders"; onTriggered: win.confirm("Use this view everywhere?", "Every folder will use this layout, icon size and sorting. Views you saved for individual folders will be cleared.", "Apply", () => fm.useViewAsDefault()) }
         GSep {}
-        GMenuItem { text: "Settings…"; onTriggered: settingsDialog.openPage(0) }
+        GMenuItem { glyph: Ic.gear; text: "Settings…"; onTriggered: settingsDialog.openPage(0) }
     }
 
     // ------------------------------------------------------------ dialogs

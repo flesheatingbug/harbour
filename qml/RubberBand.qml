@@ -9,6 +9,13 @@ MouseArea {
     property real rowHeight: 40
     signal emptyClicked()
     signal emptyRightClicked()
+    signal rowClicked(int index, var mouse)        // click on an item's blank area (not its icon/name)
+    signal rowDoubleClicked(int index)
+
+    function indexAtPoint(x, y) {
+        var p = mapToItem(view.contentItem, x, y)
+        return view.indexAt(p.x, p.y)
+    }
 
     parent: view
     anchors.fill: parent
@@ -71,8 +78,14 @@ MouseArea {
     }
     onClicked: (m) => {
         if (justBanded) { justBanded = false; return }
+        var i = indexAtPoint(m.x, m.y)
+        if (i >= 0 && m.button === Qt.LeftButton) { rowClicked(i, m); return }
         if (m.button === Qt.RightButton) emptyRightClicked()
         else if (!(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) emptyClicked()
+    }
+    onDoubleClicked: (m) => {
+        var i = indexAtPoint(m.x, m.y)
+        if (i >= 0 && m.button === Qt.LeftButton) rowDoubleClicked(i)
     }
 
     // scroll while dragging near the top/bottom edge

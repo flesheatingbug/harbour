@@ -47,7 +47,7 @@ Uninstall: `./install.sh --uninstall`
 - **Pinned folders**: drag any folder onto "Pinned" in the sidebar (or right-click › Pin to Sidebar)
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
 - **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)
-- **Select with the mouse**: drag a box over files to select them (hold Ctrl to add to the selection), Ctrl+click and Shift+click too
+- **Select with the mouse**: like Dolphin, drag from anywhere except an item's icon or name to draw a selection box (hold Ctrl to add to the selection); Ctrl+click and Shift+click too
 - **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)
 - **Per-folder views**: grid/list, icon size and sorting are remembered for each folder (toggle in Settings › Behaviour or the filter menu; "Use This View for All Folders" resets them)
 - **Network**: finds SMB and SFTP servers on your LAN (Avahi), lists their shares and opens them through KDE's kio-fuse. "Connect to Server" takes addresses like `smb://nas/media`, `\\server\share` or `sftp://user@host/`, with an optional username/password, and can save them
