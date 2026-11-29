@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 VERSION=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' harbour.py)
 [ -n "$VERSION" ] || { echo "Couldn't read APP_VERSION"; exit 1; }
 mkdir -p dist
-OUT="dist/harbour-$VERSION.zip"
+OUT="dist/harbour.zip"   # fixed name so releases/latest/download/harbour.zip always works
 rm -f "$OUT"
 TMP=$(mktemp -d)
 mkdir "$TMP/harbour"

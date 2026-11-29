@@ -2,13 +2,20 @@
 
 A modern file manager for KDE Plasma 6 (CachyOS / Arch), written in Python + PySide6 + QML.
 
-## Install
+**[⬇ Download the latest version](https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip)** · [All releases](https://github.com/flesheatingbug/harbour/releases)
+
+## Download & install
 
 ```bash
 sudo pacman -S pyside6
 sudo pacman -S --needed kio-fuse kio-extras smbclient avahi   # for Network browsing
-./install.sh              # or ./install.sh --default to replace Dolphin as default
+curl -LO https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip
+unzip harbour.zip && cd harbour && ./install.sh
 ```
+
+Once installed, Harbour updates itself from Settings › Updates.
+
+Options: `./install.sh --default` also makes Harbour your default file manager.
 
 Run straight from the folder without installing: `python3 harbour.py [path]`
 
