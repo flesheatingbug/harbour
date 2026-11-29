@@ -34,7 +34,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -2616,27 +2616,59 @@ class Backend(QObject):
         threading.Thread(target=self._update_check_worker, args=(repo,), daemon=True).start()
 
     def _update_check_worker(self, repo):
+        """Newest of: the latest GitHub release, or the code on the default branch."""
+        candidates, errors = [], []
+        # 1) latest release
         try:
             with http_get(f"https://api.github.com/repos/{repo}/releases/latest") as r:
                 data = json.load(r)
+            tag = data.get("tag_name") or data.get("name") or ""
+            asset = next((a.get("browser_download_url") for a in data.get("assets") or []
+                          if str(a.get("name", "")).endswith(".zip")), None)
+            candidates.append({"version": tag.lstrip("vV"), "notes": (data.get("body") or "").strip(),
+                               "url": data.get("html_url", ""), "zip": asset or data.get("zipball_url", ""),
+                               "published": (data.get("published_at") or "")[:10], "source": "release"})
         except urllib.error.HTTPError as ex:
-            if ex.code == 404:
-                self._updResult.emit({"state": "none", "message": f"No releases published yet on github.com/{repo}"})
-            else:
-                self._updResult.emit({"state": "error", "message": f"GitHub returned an error ({ex.code})"})
-            return
+            if ex.code != 404:
+                errors.append(f"GitHub returned an error ({ex.code})")
         except Exception as ex:
-            reason = getattr(ex, "reason", None) or ex
-            self._updResult.emit({"state": "error", "message": f"Couldn't reach GitHub: {reason}"})
+            errors.append(f"Couldn't reach GitHub: {getattr(ex, 'reason', None) or ex}")
+        # 2) latest code on the default branch
+        if not errors:
+            try:
+                with http_get(f"https://api.github.com/repos/{repo}") as r:
+                    branch = json.load(r).get("default_branch") or "main"
+                with http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/{APP_ID}.py") as r:
+                    head = r.read(8192).decode("utf-8", "ignore")
+                m = re.search(r'^APP_VERSION = "([^"]+)"', head, re.M)
+                if m:
+                    notes, date, url = "", "", f"https://github.com/{repo}/commits/{branch}"
+                    try:
+                        with http_get(f"https://api.github.com/repos/{repo}/commits/{branch}") as r:
+                            c = json.load(r)
+                        notes = (c.get("commit", {}).get("message") or "").split("\n\nCo-Authored-By")[0].strip()
+                        date = (c.get("commit", {}).get("committer", {}).get("date") or "")[:10]
+                        url = c.get("html_url") or url
+                    except Exception:
+                        pass
+                    candidates.append({"version": m.group(1), "notes": notes, "url": url, "published": date,
+                                       "zip": f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}",
+                                       "source": "branch"})
+            except urllib.error.HTTPError as ex:
+                if ex.code == 404:
+                    errors.append(f"Couldn't find github.com/{repo} (is the repository public?)")
+                else:
+                    errors.append(f"GitHub returned an error ({ex.code})")
+            except Exception as ex:
+                errors.append(f"Couldn't reach GitHub: {getattr(ex, 'reason', None) or ex}")
+        if not candidates:
+            self._updResult.emit({"state": "error", "message": errors[0] if errors else
+                                  f"No version information found on github.com/{repo}"})
             return
-        tag = data.get("tag_name") or data.get("name") or ""
-        asset = next((a.get("browser_download_url") for a in data.get("assets") or []
-                      if str(a.get("name", "")).endswith(".zip")), None)
-        info = {"version": tag.lstrip("vV"), "notes": (data.get("body") or "").strip(),
-                "url": data.get("html_url", ""), "zip": asset or data.get("zipball_url", ""),
-                "published": (data.get("published_at") or "")[:10]}
-        info["state"] = "available" if ver_tuple(tag) > ver_tuple(APP_VERSION) else "uptodate"
-        self._updResult.emit(info)
+        # prefer the higher version; on a tie prefer the release
+        best = max(candidates, key=lambda c: (ver_tuple(c["version"]), c["source"] == "release"))
+        best["state"] = "available" if ver_tuple(best["version"]) > ver_tuple(APP_VERSION) else "uptodate"
+        self._updResult.emit(best)
 
     def _on_upd_result(self, info):
         info = dict(info)

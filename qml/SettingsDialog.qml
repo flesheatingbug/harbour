@@ -439,7 +439,7 @@ GDialog {
                             wrapMode: Text.WordWrap
                             color: dlg.t.dim
                             font.pixelSize: 12
-                            text: "Updates come from the newest release on this repository (a .zip asset if the release has one, otherwise the source archive). They're installed into " + fm.appDir + ", and the previous version is kept in .backup there. Git checkouts are updated with git pull."
+                            text: "Updates come from this GitHub repository: the newest release, or the latest code on its main branch if that's newer. They're installed into " + fm.appDir + ", and the previous version is kept in .backup there."
                         }
                     }
 

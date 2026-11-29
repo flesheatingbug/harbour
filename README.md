@@ -65,6 +65,6 @@ Uninstall: `./install.sh --uninstall`
 1. Bump `APP_VERSION` in `harbour.py`
 2. `./make-release.sh --publish` (needs `github-cli`, logged in with `gh auth login`)
 
-Every installed copy will then offer the new version in Settings › Updates (and a notice on startup).
+Every installed copy will then offer the new version in Settings › Updates (and a notice on startup). Pushing a higher `APP_VERSION` to `main` also counts as an update, so releases are optional.
 
 Settings live in `~/.config/harbour/`.
