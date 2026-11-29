@@ -251,6 +251,13 @@ GDialog {
                             checked: dlg.c.perFolderView === true
                             onToggled: (on) => fm.setCfg("perFolderView", on)
                         }
+                        GSwitch {
+                            visible: dlg.c.perFolderView === true
+                            text: "Subfolders inherit their parent's view"
+                            desc: "A folder you haven't changed uses the view of the nearest folder above it that you did change"
+                            checked: dlg.c.inheritView === true
+                            onToggled: (on) => fm.setCfg("inheritView", on)
+                        }
                         ChoiceRow {
                             text: "Default view"
                             desc: dlg.c.perFolderView === true ? "Used for folders you haven't customised" : ""

@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -90,6 +90,7 @@ DEFAULT_CFG = {
     "sbRecent": True, "sbStarred": True, "sbNetwork": True, "sbPinned": True, "sbCloud": True,
     "sbTags": True, "sbUnmounted": True,
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
+    "inheritView": True,
 }
 REMOTE_SCHEMES = ("smb", "sftp", "ftp", "ftps", "webdav", "webdavs", "nfs", "fish", "mtp", "afc")
 REMOTE_RE = re.compile(r"^(%s)://" % "|".join(REMOTE_SCHEMES), re.I)
@@ -1673,6 +1674,22 @@ class Backend(QObject):
         eff = {"viewMode": cfg["viewMode"], "zoom": cfg["zoom"],
                "sortKey": self.state.get("sortKey", "name"), "sortDesc": self.state.get("sortDesc", False)}
         fv = self._folder_view() if cfg["perFolderView"] else None
+        eff["inheritedFrom"] = ""
+        if cfg["perFolderView"] and cfg["inheritView"] and self._location.startswith("/"):
+            # subfolders without their own view take it from the nearest customised folder above,
+            # layered from the top down so a parent's icon size and a grandparent's sorting both apply
+            views = self.state["folderViews"]
+            chain, p = [], os.path.dirname(self._location.rstrip("/")) or "/"
+            while True:
+                if p in views and views[p]:
+                    chain.append(p)
+                if p == "/":
+                    break
+                p = os.path.dirname(p) or "/"
+            for p in reversed(chain):
+                eff.update(views[p])
+            if chain:
+                eff["inheritedFrom"] = chain[0]
         if fv:
             eff.update(fv)
         eff["custom"] = bool(fv)
@@ -2593,8 +2610,8 @@ class Backend(QObject):
             self.files.resort()
         if key == "sbUnmounted":
             self._scan_devices()
-        if key in ("viewMode", "zoom", "perFolderView"):
-            self._apply_view(resort=key == "perFolderView")
+        if key in ("viewMode", "zoom", "perFolderView", "inheritView"):
+            self._apply_view(resort=key in ("perFolderView", "inheritView"))
         if key == "updateRepo":
             self._upd_state, self._upd_info = "idle", {}
             self.updateChanged.emit()

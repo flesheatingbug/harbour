@@ -1627,7 +1627,13 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.info; text: "Details Pane"; checkable: true; checked: win.c.showDetails === true; onTriggered: fm.setCfg("showDetails", !win.c.showDetails) }
         GSep {}
         GMenuItem { glyph: Ic.view; text: "Remember View for Each Folder"; checkable: true; checked: win.c.perFolderView === true; onTriggered: fm.setCfg("perFolderView", !win.c.perFolderView) }
-        GMenuItem { glyph: Ic.undo; text: "Reset This Folder's View"; visible: win.c.perFolderView === true; enabled: fm.view.custom === true; onTriggered: fm.resetFolderView() }
+        GMenuItem {
+            glyph: Ic.undo
+            visible: win.c.perFolderView === true
+            enabled: fm.view.custom === true
+            text: fm.view.inheritedFrom ? "Use the View of “" + fm.view.inheritedFrom.split("/").pop() + "”" : "Reset This Folder's View"
+            onTriggered: fm.resetFolderView()
+        }
         GMenuItem { glyph: Ic.check; text: "Use This View for All Folders"; onTriggered: win.confirm("Use this view everywhere?", "Every folder will use this layout, icon size and sorting. Views you saved for individual folders will be cleared.", "Apply", () => fm.useViewAsDefault()) }
         GSep {}
         GMenuItem { glyph: Ic.gear; text: "Settings…"; onTriggered: settingsDialog.openPage(0) }
