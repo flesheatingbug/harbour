@@ -46,6 +46,7 @@ Uninstall: `./install.sh --uninstall`
 - **Drag & drop**: drag files onto folders, the breadcrumb bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
 - **Pinned folders**: drag any folder onto "Pinned" in the sidebar (or right-click › Pin to Sidebar)
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
+- **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
 - **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)
 - **Select with the mouse**: like Dolphin, drag from anywhere except an item's icon or name to draw a selection box (hold Ctrl to add to the selection); Ctrl+click and Shift+click too
 - **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)

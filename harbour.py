@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -946,6 +946,29 @@ class FileModel(QAbstractListModel):
             self.click(row, False, True)
         else:
             self.click(row, False, False)
+
+    @Slot(str, result=int)
+    def findPrefix(self, text):
+        """Type-to-jump: select the first item whose name starts with what was typed.
+        Pressing the same letter repeatedly ("fff") cycles through the items starting with it."""
+        t = text.casefold()
+        if not t or not self._items:
+            return -1
+        names = [e["name"].casefold() for e in self._items]
+        if len(t) > 1 and len(set(t)) == 1:
+            exact = [i for i, n in enumerate(names) if n.startswith(t)]
+            if not exact:   # nothing literally starts with "fff": cycle the "f" items instead
+                start = self._current + 1
+                for i in list(range(start, len(names))) + list(range(0, start)):
+                    if names[i].startswith(t[0]):
+                        self.click(i, False, False)
+                        return i
+                return -1
+        for i, n in enumerate(names):
+            if n.startswith(t):
+                self.click(i, False, False)
+                return i
+        return -1
 
     @Slot(bool)
     def beginBand(self, additive):

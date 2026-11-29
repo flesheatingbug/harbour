@@ -43,6 +43,7 @@ ApplicationWindow {
     property int menuArchives: 0
 
     Component.onCompleted: {
+        keyCatcher.forceActiveFocus()
         width = fm.cfg.winW
         height = fm.cfg.winH
         if (fm.cfg.maximized) showMaximized()
@@ -113,7 +114,9 @@ ApplicationWindow {
             fm.dropUrlsTo(urls, dest, c.dropAction)
         }
     }
+    function focusFiles() { if (!crumbEdit.visible) keyCatcher.forceActiveFocus() }
     function onItemClicked(index, m, isDir, path) {
+        focusFiles()
         if (m.button === Qt.RightButton) { files.ensureSelected(index); openItemMenu(); return }
         if (m.button === Qt.MiddleButton) { if (isDir) fm.navigate(path); return }
         var ctrl = !!(m.modifiers & Qt.ControlModifier), shift = !!(m.modifiers & Qt.ShiftModifier)
@@ -133,6 +136,8 @@ ApplicationWindow {
             if (fm.searchQuery === "" && searchField.text !== "") searchField.text = ""
             crumbEdit.visible = false
             grid.positionViewAtBeginning(); list.positionViewAtBeginning()
+            keyCatcher.buffer = ""
+            if (fm.searchQuery === "" && !searchField.activeFocus) keyCatcher.forceActiveFocus()
         }
     }
 
@@ -346,49 +351,52 @@ ApplicationWindow {
                     DragHandler { target: null; grabPermissions: PointerHandler.TakeOverForbidden; onActiveChanged: if (active && win.c.customTitlebar) win.startSystemMove() }
                     TapHandler { onDoubleTapped: if (win.c.customTitlebar) win.toggleMax() }
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 10
-                        spacing: 6
-
-                        Item { Layout.fillWidth: true }
-
-                        Rectangle {
-                            id: searchBox
-                            Layout.preferredWidth: Math.min(440, parent.width * 0.45)
-                            Layout.preferredHeight: 42
-                            radius: 10
-                            color: win.t.field
-                            border.color: searchField.activeFocus ? win.t.accent : win.t.fieldBorder
-                            Glyph { d: Ic.search; size: 21; x: 14; anchors.verticalCenter: parent.verticalCenter }
-                            TextField {
-                                id: searchField
-                                anchors.fill: parent
-                                anchors.leftMargin: 44
-                                anchors.rightMargin: 34
-                                placeholderText: "Search in " + (fm.searchQuery !== "" ? "folder" : fm.title) + "..."
-                                placeholderTextColor: win.t.dim
-                                color: win.t.text
-                                selectionColor: win.t.accent
-                                selectedTextColor: "white"
-                                font.pixelSize: 15
-                                background: null
-                                verticalAlignment: TextInput.AlignVCenter
-                                onTextChanged: searchTimer.restart()
-                                Keys.onEscapePressed: { text = ""; focus = false }
-                            }
-                            Timer { id: searchTimer; interval: 300; onTriggered: fm.search(searchField.text) }
-                            Glyph {
-                                visible: searchField.text !== ""
-                                d: Ic.close; size: 16; color: win.t.sub
-                                anchors.right: parent.right; anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
-                                MouseArea { anchors.fill: parent; anchors.margins: -6; onClicked: searchField.text = "" }
-                            }
+                    id: titleBar
+                    // search box: centred on the whole window, wider, but never under the buttons
+                    Rectangle {
+                        id: searchBox
+                        readonly property real offset: sidebar.width + (win.framed ? 1 : 0)
+                        readonly property real room: titleButtons.x - 32
+                        width: Math.max(220, Math.min(600, room))
+                        height: 42
+                        x: Math.max(16, Math.min(titleButtons.x - 16 - width, win.width / 2 - offset - width / 2))
+                        anchors.verticalCenter: parent.verticalCenter
+                        radius: 10
+                        color: win.t.field
+                        border.color: searchField.activeFocus ? win.t.accent : win.t.fieldBorder
+                        Glyph { d: Ic.search; size: 21; x: 14; anchors.verticalCenter: parent.verticalCenter }
+                        TextField {
+                            id: searchField
+                            anchors.fill: parent
+                            anchors.leftMargin: 44
+                            anchors.rightMargin: 34
+                            placeholderText: "Search in " + (fm.searchQuery !== "" ? "folder" : fm.title) + "..."
+                            placeholderTextColor: win.t.dim
+                            color: win.t.text
+                            selectionColor: win.t.accent
+                            selectedTextColor: "white"
+                            font.pixelSize: 15
+                            background: null
+                            verticalAlignment: TextInput.AlignVCenter
+                            onTextChanged: searchTimer.restart()
+                            Keys.onEscapePressed: { text = ""; keyCatcher.forceActiveFocus() }
                         }
+                        Timer { id: searchTimer; interval: 300; onTriggered: fm.search(searchField.text) }
+                        Glyph {
+                            visible: searchField.text !== ""
+                            d: Ic.close; size: 16; color: win.t.sub
+                            anchors.right: parent.right; anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            MouseArea { anchors.fill: parent; anchors.margins: -6; onClicked: searchField.text = "" }
+                        }
+                    }
 
-                        Rectangle { implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+                    RowLayout {
+                        id: titleButtons
+                        anchors.right: parent.right
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 6
 
                         IconBtn {
                             glyph: win.gridMode ? Ic.grid : Ic.list
@@ -516,8 +524,8 @@ ApplicationWindow {
                                     font.pixelSize: 15
                                     background: null
                                     verticalAlignment: TextInput.AlignVCenter
-                                    onAccepted: { visible = false; fm.navigate(text) }
-                                    Keys.onEscapePressed: visible = false
+                                    onAccepted: { visible = false; keyCatcher.forceActiveFocus(); fm.navigate(text) }
+                                    Keys.onEscapePressed: { visible = false; keyCatcher.forceActiveFocus() }
                                     onActiveFocusChanged: if (!activeFocus) visible = false
                                 }
                             }
@@ -590,8 +598,9 @@ ApplicationWindow {
                                 RubberBand {
                                     view: grid
                                     isGrid: true
-                                    onEmptyClicked: files.clearSelection()
+                                    onEmptyClicked: { files.clearSelection(); win.focusFiles() }
                                     onEmptyRightClicked: win.openBgMenu()
+                                    onStartedPress: win.focusFiles()
                                     onRowClicked: (i, m) => { var e = files.get(i); win.onItemClicked(i, m, e.isDir === true, e.path) }
                                     onRowDoubleClicked: (i) => { if (win.c.singleClick !== true) fm.activate(i) }
                                 }
@@ -730,8 +739,9 @@ ApplicationWindow {
                                     view: list
                                     isGrid: false
                                     rowHeight: 40
-                                    onEmptyClicked: files.clearSelection()
+                                    onEmptyClicked: { files.clearSelection(); win.focusFiles() }
                                     onEmptyRightClicked: win.openBgMenu()
+                                    onStartedPress: win.focusFiles()
                                     onRowClicked: (i, m) => { var e = files.get(i); win.onItemClicked(i, m, e.isDir === true, e.path) }
                                     onRowDoubleClicked: (i) => { if (win.c.singleClick !== true) fm.activate(i) }
                                 }
@@ -1206,6 +1216,38 @@ ApplicationWindow {
                 cursorShape: modelData.c
                 onPressed: win.startSystemResize(modelData.e)
             }
+        }
+
+        // ------------------------------------------------------------ type-to-jump
+        Item {
+            id: keyCatcher
+            focus: true
+            property string buffer: ""
+            property bool miss: false
+            Keys.onPressed: (e) => {
+                if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
+                var ch = e.text
+                if (!ch || ch.length !== 1 || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127) return
+                if (ch === " " && buffer === "") return
+                buffer += ch
+                typeTimer.restart()
+                miss = files.findPrefix(buffer) < 0
+                e.accepted = true
+            }
+            Timer { id: typeTimer; interval: 1000; onTriggered: keyCatcher.buffer = "" }
+        }
+        Rectangle {
+            visible: keyCatcher.buffer !== ""
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: (win.c.showDetails === true ? 360 : 20)
+            anchors.bottomMargin: 60
+            width: hintText.implicitWidth + 28
+            height: 34
+            radius: 17
+            color: win.t.toast
+            border.color: keyCatcher.miss ? win.t.danger : win.t.accent
+            Text { id: hintText; anchors.centerIn: parent; text: keyCatcher.buffer; color: win.t.text; font.pixelSize: 15 }
         }
 
         // ------------------------------------------------------------ toast

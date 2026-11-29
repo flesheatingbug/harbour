@@ -13,6 +13,7 @@ MouseArea {
     signal emptyRightClicked()
     signal rowClicked(int index, var mouse)        // click on an item's blank area (not its icon/name)
     signal rowDoubleClicked(int index)
+    signal startedPress()
 
     function indexAtPoint(x, y) {
         var p = mapToItem(view.contentItem, x, y)
@@ -58,6 +59,7 @@ MouseArea {
     }
 
     onPressed: (m) => {
+        startedPress()
         if (m.button !== Qt.LeftButton) return
         start = mapToItem(view.contentItem, m.x, m.y)
         cur = start
