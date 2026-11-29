@@ -1,0 +1,1729 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Window
+import "Icons.js" as Ic
+
+ApplicationWindow {
+    id: win
+    width: 1400
+    height: 840
+    minimumWidth: 900
+    minimumHeight: 560
+    visible: true
+    title: fm.title + " — Harbour"
+    color: "transparent"
+    flags: c.customTitlebar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
+    font.pixelSize: 14
+
+    readonly property var t: fm.theme
+    readonly property var c: fm.cfg
+
+    readonly property bool maxed: visibility === Window.Maximized || visibility === Window.FullScreen
+    readonly property bool framed: c.customTitlebar === true && !maxed
+    readonly property real cornerRadius: framed && c.roundedCorners === true ? 12 : 0
+    readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
+                                   && activeFocusItem.cursorPosition !== undefined
+    readonly property bool gridMode: fm.view.viewMode !== "list"
+    readonly property int gridCols: grid.cellWidth > 0 ? Math.max(1, Math.floor(grid.width / grid.cellWidth)) : 1
+
+    // live values while dragging sliders / sidebar edge (saved on release)
+    property int zoomLive: -1
+    property int sidebarLive: -1
+    readonly property int zoom: zoomLive > 0 ? zoomLive : (fm.view.zoom || c.zoom)
+    readonly property int sidebarWidth: sidebarLive > 0 ? sidebarLive : c.sidebarWidth
+
+    // context-menu state
+    property string menuPath: ""
+    property var menuPaths: []
+    property var menuEntry: ({})
+    property var owApps: []
+    property var menuTags: []
+    property var menuDevice: ({})
+
+    Component.onCompleted: {
+        width = fm.cfg.winW
+        height = fm.cfg.winH
+        if (fm.cfg.maximized) showMaximized()
+    }
+    onClosing: saveWindowState()
+    function saveWindowState() { fm.saveWindow(width, height, maxed) }
+
+    function toggleMax() { maxed ? showNormal() : showMaximized() }
+    function toast(msg, isError) { toastText.text = msg; toastBox.error = !!isError; toastBox.opacity = 1; toastTimer.restart() }
+
+    function openItemMenu() {
+        menuPaths = files.selectedPaths()
+        if (menuPaths.length === 0) return
+        menuEntry = files.get(files.currentRow)
+        menuPath = menuEntry.path || menuPaths[0]
+        owApps = menuPaths.length === 1 ? fm.appsFor(menuPath) : []
+        menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
+        if (menuPath.charAt(0) !== "/") netMenu.popup()
+        else if (fm.isTrash) trashMenu.popup(); else itemMenu.popup()
+    }
+    function openConnect(addr) {
+        connectAddr.text = addr || ""
+        connectUser.text = ""
+        connectPass.text = ""
+        connectDialog.open()
+        connectAddr.forceActiveFocus()
+    }
+    function openBgMenu() {
+        files.clearSelection()
+        if (fm.location.indexOf("network:") === 0) netBgMenu.popup()
+        else if (fm.isTrash) bgTrashMenu.popup()
+        else if (fm.isRealDir) bgMenu.popup()
+    }
+    function startRename(path) {
+        if (!path) return
+        renameDialog.path = path
+        var n = path.substring(path.lastIndexOf("/") + 1)
+        renameField.text = n
+        renameDialog.open()
+        renameField.forceActiveFocus()
+        var dot = n.lastIndexOf(".")
+        renameField.select(0, dot > 0 ? dot : n.length)
+    }
+    function confirm(title, msg, yesText, fn) {
+        confirmDialog.title = title; confirmDialog.message = msg
+        confirmDialog.yesText = yesText; confirmDialog.action = fn
+        confirmDialog.open()
+    }
+    function showProperties(path) {
+        propsDialog.info = fm.properties(path)
+        propsDialog.open()
+    }
+    function editLocation() {
+        crumbEdit.text = fm.isRealDir ? fm.location : ""
+        crumbEdit.visible = true
+        crumbEdit.forceActiveFocus()
+        crumbEdit.selectAll()
+    }
+    // files dropped onto a folder (or the current view)
+    function handleDrop(urls, dest) {
+        if (!dest || urls.length === 0 || fm.isNoopDrop(urls, dest)) return
+        if (c.dropAction === "ask") {
+            dropMenu.urls = urls
+            dropMenu.dest = dest
+            dropMenu.popup()
+        } else {
+            fm.dropUrlsTo(urls, dest, c.dropAction)
+        }
+    }
+    function onItemClicked(index, m, isDir, path) {
+        if (m.button === Qt.RightButton) { files.ensureSelected(index); openItemMenu(); return }
+        if (m.button === Qt.MiddleButton) { if (isDir) fm.navigate(path); return }
+        var ctrl = !!(m.modifiers & Qt.ControlModifier), shift = !!(m.modifiers & Qt.ShiftModifier)
+        files.click(index, ctrl, shift)
+        if (c.singleClick === true && !ctrl && !shift) fm.activate(index)
+    }
+
+    Connections {
+        target: fm
+        function onErrorMessage(msg) { win.toast(msg, true) }
+        function onInfoMessage(msg) { win.toast(msg, false) }
+        function onRenameRequested(path) { win.startRename(path) }
+        function onFolderSizeReady(path, text) {
+            if (propsDialog.opened && propsDialog.info.fullPath === path) propsDialog.sizeText = text
+        }
+        function onLocationChanged() {
+            if (fm.searchQuery === "" && searchField.text !== "") searchField.text = ""
+            crumbEdit.visible = false
+            grid.positionViewAtBeginning(); list.positionViewAtBeginning()
+        }
+    }
+
+    // ------------------------------------------------------------ window frame
+
+    Rectangle {
+        id: frame
+        anchors.fill: parent
+        radius: win.cornerRadius
+        color: win.t.bg
+        border.color: win.framed ? win.t.border : "transparent"
+        border.width: 1
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: win.framed ? 1 : 0
+            spacing: 0
+
+            // ==================================================== SIDEBAR
+            Rectangle {
+                id: sidebar
+                Layout.preferredWidth: win.sidebarWidth
+                Layout.fillHeight: true
+                color: win.t.sidebar
+                topLeftRadius: Math.max(0, win.cornerRadius - 1)
+                bottomLeftRadius: Math.max(0, win.cornerRadius - 1)
+                Rectangle { width: 1; anchors.right: parent.right; height: parent.height; color: win.t.line }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    spacing: 0
+
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 72
+                        DragHandler { target: null; grabPermissions: PointerHandler.TakeOverForbidden; onActiveChanged: if (active && win.c.customTitlebar) win.startSystemMove() }
+                        TapHandler { onDoubleTapped: if (win.c.customTitlebar) win.toggleMax() }
+                        Row {
+                            x: 24
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 14
+                            FolderGlyph { size: 38; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "Harbour"; color: win.t.text; font.pixelSize: 19; anchors.verticalCenter: parent.verticalCenter }
+                        }
+                    }
+
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        contentHeight: sideCol.implicitHeight + 16
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+
+                        ColumnLayout {
+                            id: sideCol
+                            x: 12
+                            width: sidebar.width - 24
+                            spacing: 3
+
+                            SideItem {
+                                label: "Home"; glyph: Ic.home; acceptDrops: true
+                                active: fm.location === fm.homePath && fm.searchQuery === ""
+                                onClicked: fm.navigate(fm.homePath)
+                                onFilesDropped: (urls) => win.handleDrop(urls, fm.homePath)
+                            }
+                            SideItem { visible: win.c.sbRecent === true; label: "Recent"; glyph: Ic.clock; active: fm.location === "recent:"; onClicked: fm.navigate("recent:") }
+                            SideItem { visible: win.c.sbStarred === true; label: "Starred"; glyph: Ic.star; active: fm.location === "starred:"; onClicked: fm.navigate("starred:") }
+                            SideItem { visible: win.c.sbNetwork === true; label: "Network"; glyph: Ic.network; active: fm.location.indexOf("network:") === 0 || fm.remoteUrl !== ""; onClicked: fm.navigate("network:") }
+                            SideItem {
+                                label: "Trash"; glyph: Ic.trash; acceptDrops: true
+                                active: fm.location === "trash:"
+                                onClicked: fm.navigate("trash:")
+                                onFilesDropped: (urls) => fm.trashPaths(urls)
+                                onRightClicked: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash())
+                            }
+
+                            // ---- pinned folders (drop folders here)
+                            Rectangle {
+                                visible: win.c.sbPinned === true
+                                Layout.fillWidth: true
+                                Layout.topMargin: 10
+                                implicitHeight: 34
+                                radius: 8
+                                color: pinDrop.containsDrag ? win.t.accentSoft : "transparent"
+                                border.color: pinDrop.containsDrag ? win.t.accent : "transparent"
+                                Text { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "Pinned"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                Text {
+                                    visible: fm.pinned.length === 0 || pinDrop.containsDrag
+                                    anchors.right: parent.right; anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: pinDrop.containsDrag ? "Drop to pin" : "Drag folders here"
+                                    color: win.t.dim; font.pixelSize: 12
+                                }
+                                DropArea {
+                                    id: pinDrop
+                                    anchors.fill: parent
+                                    keys: ["text/uri-list"]
+                                    onDropped: (drop) => { fm.pinPaths(Ic.urlList(drop.urls)); drop.accept(Qt.LinkAction) }
+                                }
+                            }
+                            Repeater {
+                                model: win.c.sbPinned === true ? fm.pinned : []
+                                delegate: SideItem {
+                                    required property var modelData
+                                    label: modelData.name
+                                    themeIcon: modelData.icon
+                                    folderIcon: win.c.builtinFolders === true
+                                    acceptDrops: true
+                                    active: fm.location === modelData.path
+                                    actionGlyph: Ic.close
+                                    onActionClicked: fm.unpin(modelData.path)
+                                    onClicked: fm.navigate(modelData.path)
+                                    onFilesDropped: (urls) => win.handleDrop(urls, modelData.path)
+                                    onRightClicked: { pinMenu.path = modelData.path; pinMenu.popup() }
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.leftMargin: 8; Layout.rightMargin: 8; Layout.preferredHeight: 1; color: win.t.line }
+
+                            Text {
+                                visible: fm.devices.length > 0
+                                text: "Devices"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold
+                                Layout.leftMargin: 14; Layout.topMargin: 12; Layout.bottomMargin: 4
+                            }
+                            Repeater {
+                                model: fm.devices
+                                delegate: SideItem {
+                                    required property var modelData
+                                    label: modelData.name
+                                    themeIcon: modelData.icon
+                                    sub: modelData.freeText || ""
+                                    usage: modelData.mounted === true && modelData.freeText ? modelData.used : -1
+                                    muted: modelData.mounted !== true
+                                    acceptDrops: modelData.mounted === true
+                                    active: modelData.mounted === true && fm.location === modelData.path
+                                    actionGlyph: modelData.canUnmount === true ? Ic.eject : ""
+                                    onActionClicked: fm.unmountDevice(modelData.device, modelData.path, modelData.removable === true)
+                                    onClicked: modelData.mounted === true ? fm.navigate(modelData.path) : fm.mountDevice(modelData.device)
+                                    onFilesDropped: (urls) => win.handleDrop(urls, modelData.path)
+                                    onRightClicked: { win.menuDevice = modelData; deviceMenu.popup() }
+                                }
+                            }
+
+                            Text {
+                                visible: win.c.sbCloud === true && fm.cloud.length > 0
+                                text: "Cloud"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold
+                                Layout.leftMargin: 14; Layout.topMargin: 12; Layout.bottomMargin: 4
+                            }
+                            Repeater {
+                                model: win.c.sbCloud === true ? fm.cloud : []
+                                delegate: SideItem {
+                                    required property var modelData
+                                    label: modelData.name
+                                    themeIcon: modelData.icon
+                                    acceptDrops: true
+                                    active: fm.location === modelData.path
+                                    onClicked: fm.navigate(modelData.path)
+                                    onFilesDropped: (urls) => win.handleDrop(urls, modelData.path)
+                                }
+                            }
+
+                            Text {
+                                visible: win.c.sbTags === true && fm.tags.length > 0
+                                text: "Tags"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold
+                                Layout.leftMargin: 14; Layout.topMargin: 12; Layout.bottomMargin: 4
+                            }
+                            Repeater {
+                                model: win.c.sbTags === true ? fm.tags : []
+                                delegate: SideItem {
+                                    required property var modelData
+                                    label: modelData.name
+                                    dot: modelData.color
+                                    implicitHeight: 36
+                                    acceptDrops: true
+                                    active: fm.location === "tag:" + modelData.name
+                                    onClicked: fm.navigate("tag:" + modelData.name)
+                                    onFilesDropped: (urls) => fm.tagPaths(urls, modelData.name)
+                                    onRightClicked: { tagSideMenu.tagName = modelData.name; tagSideMenu.popup() }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MouseArea { // sidebar resize
+                    width: 6
+                    anchors.right: parent.right
+                    anchors.rightMargin: -3
+                    height: parent.height
+                    cursorShape: Qt.SizeHorCursor
+                    property real sx: 0
+                    onPressed: (m) => { sx = m.x; win.sidebarLive = win.sidebarWidth }
+                    onPositionChanged: (m) => {
+                        if (pressed) win.sidebarLive = Math.max(190, Math.min(400, win.sidebarLive + m.x - sx))
+                    }
+                    onReleased: { fm.setCfg("sidebarWidth", win.sidebarLive); win.sidebarLive = -1 }
+                }
+            }
+
+            // ==================================================== MAIN COLUMN
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+
+                // ---------------- title bar
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 72
+                    DragHandler { target: null; grabPermissions: PointerHandler.TakeOverForbidden; onActiveChanged: if (active && win.c.customTitlebar) win.startSystemMove() }
+                    TapHandler { onDoubleTapped: if (win.c.customTitlebar) win.toggleMax() }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 10
+                        spacing: 6
+
+                        Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            id: searchBox
+                            Layout.preferredWidth: Math.min(440, parent.width * 0.45)
+                            Layout.preferredHeight: 42
+                            radius: 10
+                            color: win.t.field
+                            border.color: searchField.activeFocus ? win.t.accent : win.t.fieldBorder
+                            Glyph { d: Ic.search; size: 21; x: 14; anchors.verticalCenter: parent.verticalCenter }
+                            TextField {
+                                id: searchField
+                                anchors.fill: parent
+                                anchors.leftMargin: 44
+                                anchors.rightMargin: 34
+                                placeholderText: "Search in " + (fm.searchQuery !== "" ? "folder" : fm.title) + "..."
+                                placeholderTextColor: win.t.dim
+                                color: win.t.text
+                                selectionColor: win.t.accent
+                                selectedTextColor: "white"
+                                font.pixelSize: 15
+                                background: null
+                                verticalAlignment: TextInput.AlignVCenter
+                                onTextChanged: searchTimer.restart()
+                                Keys.onEscapePressed: { text = ""; focus = false }
+                            }
+                            Timer { id: searchTimer; interval: 300; onTriggered: fm.search(searchField.text) }
+                            Glyph {
+                                visible: searchField.text !== ""
+                                d: Ic.close; size: 16; color: win.t.sub
+                                anchors.right: parent.right; anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                MouseArea { anchors.fill: parent; anchors.margins: -6; onClicked: searchField.text = "" }
+                            }
+                        }
+
+                        Rectangle { implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+
+                        IconBtn {
+                            glyph: win.gridMode ? Ic.grid : Ic.list
+                            filled: win.gridMode
+                            active: true
+                            underline: true
+                            tip: win.gridMode ? "Switch to list view (Ctrl+2)" : "Switch to grid view (Ctrl+1)"
+                            onClicked: fm.setView("viewMode", win.gridMode ? "list" : "grid")
+                        }
+                        IconBtn {
+                            glyph: Ic.filter
+                            active: fm.typeFilter !== "all" || fm.showHidden
+                            tip: "Sort, filter and view"
+                            onClicked: viewMenu.popup()
+                        }
+                        IconBtn {
+                            glyph: Ic.gear
+                            badge: fm.updateState === "available" || fm.updateState === "installed"
+                            tip: "Settings (Ctrl+,)"
+                            onClicked: settingsDialog.openPage(fm.updateState === "available" || fm.updateState === "installed" ? 3 : 0)
+                        }
+
+                        Rectangle { visible: win.c.customTitlebar === true; implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+
+                        IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.min; implicitWidth: 44; tip: "Minimize"; onClicked: win.showMinimized() }
+                        IconBtn { visible: win.c.customTitlebar === true; glyph: win.maxed ? Ic.restore : Ic.max; glyphSize: 18; implicitWidth: 44; tip: win.maxed ? "Restore" : "Maximize"; onClicked: win.toggleMax() }
+                        IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.close; implicitWidth: 44; danger: true; tip: "Close"; onClicked: win.close() }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 0
+
+                    // ---------------- content
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 0
+
+                        // nav row
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 52
+                            Layout.leftMargin: 14
+                            Layout.rightMargin: 16
+                            spacing: 4
+                            IconBtn { glyph: Ic.back; enabled: fm.canBack; tip: "Back (Alt+Left)"; onClicked: fm.back() }
+                            IconBtn { glyph: Ic.fwd; enabled: fm.canForward; tip: "Forward (Alt+Right)"; onClicked: fm.forward() }
+                            Rectangle { implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 4; Layout.rightMargin: 4 }
+                            IconBtn { glyph: Ic.up; enabled: fm.canUp; tip: "Up (Alt+Up)"; onClicked: fm.up() }
+
+                            Rectangle {
+                                id: crumbBar
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 42
+                                Layout.leftMargin: 10
+                                radius: 8
+                                color: win.t.field
+                                border.color: crumbEdit.visible ? win.t.accent : win.t.fieldBorder
+                                clip: true
+
+                                MouseArea { anchors.fill: parent; onClicked: win.editLocation() }
+
+                                Row {
+                                    visible: !crumbEdit.visible
+                                    x: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    Repeater {
+                                        model: fm.breadcrumbs
+                                        delegate: Row {
+                                            required property var modelData
+                                            required property int index
+                                            spacing: 2
+                                            Glyph {
+                                                visible: index > 0
+                                                d: Ic.chevRight; size: 16; color: win.t.dim
+                                                anchors.verticalCenter: parent.verticalCenter
+                                            }
+                                            Rectangle {
+                                                height: 32
+                                                width: crumbRow.implicitWidth + 16
+                                                radius: 6
+                                                color: crumbDrop.containsDrag ? win.t.accentSoft : (cma.containsMouse ? win.t.hover : "transparent")
+                                                Row {
+                                                    id: crumbRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 10
+                                                    Glyph {
+                                                        visible: index === 0
+                                                        d: modelData.icon === "user-home" ? Ic.home
+                                                         : modelData.icon === "document-open-recent" ? Ic.clock
+                                                         : modelData.icon === "starred" ? Ic.star
+                                                         : modelData.icon === "user-trash" ? Ic.trash
+                                                         : modelData.icon === "network-workgroup" ? Ic.network
+                                                         : modelData.icon === "tag" ? Ic.tag : Ic.drive
+                                                        size: 20
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                    }
+                                                    Text { text: modelData.name; color: win.t.text; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
+                                                }
+                                                MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; onClicked: fm.navigate(modelData.path) }
+                                                DropArea {
+                                                    id: crumbDrop
+                                                    anchors.fill: parent
+                                                    enabled: modelData.path.charAt(0) === "/"
+                                                    keys: ["text/uri-list"]
+                                                    onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), modelData.path); drop.accept(Qt.CopyAction) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                TextField {
+                                    id: crumbEdit
+                                    visible: false
+                                    anchors.fill: parent
+                                    leftPadding: 14
+                                    color: win.t.text
+                                    selectionColor: win.t.accent
+                                    selectedTextColor: "white"
+                                    font.pixelSize: 15
+                                    background: null
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    onAccepted: { visible = false; fm.navigate(text) }
+                                    Keys.onEscapePressed: visible = false
+                                    onActiveFocusChanged: if (!activeFocus) visible = false
+                                }
+                            }
+
+                            GButton {
+                                visible: fm.isTrash
+                                text: "Empty Trash"
+                                glyph: Ic.trash
+                                Layout.leftMargin: 8
+                                enabled: files.count > 0
+                                onClicked: win.confirm("Empty Trash?", "All " + files.count + " items in the Trash will be permanently deleted. This can't be undone.", "Empty Trash", () => fm.emptyTrash())
+                            }
+                            GButton {
+                                visible: fm.location.indexOf("network:") === 0 || fm.remoteUrl !== ""
+                                text: "Connect to Server"
+                                glyph: Ic.plus
+                                Layout.leftMargin: 8
+                                onClicked: win.openConnect(fm.location.indexOf("network:smb://") === 0 ? fm.location.substring(8) + "/" : "")
+                            }
+                            IconBtn {
+                                visible: fm.location.indexOf("network:") === 0
+                                glyph: Ic.refresh
+                                tip: "Look again"
+                                onClicked: fm.refresh()
+                            }
+                        }
+
+                        // ---------------- view area
+                        Item {
+                            id: viewArea
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+
+                            // drop into the current folder (below the item delegates)
+                            DropArea {
+                                id: viewDrop
+                                anchors.fill: parent
+                                enabled: fm.isRealDir && fm.searchQuery === ""
+                                keys: ["text/uri-list"]
+                                onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), fm.location); drop.accept(Qt.CopyAction) }
+                            }
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                radius: 10
+                                color: "transparent"
+                                border.width: 2
+                                border.color: win.t.accentBorder
+                                visible: viewDrop.containsDrag
+                            }
+
+                            GridView {
+                                id: grid
+                                visible: win.gridMode
+                                anchors.fill: parent
+                                anchors.leftMargin: 18
+                                anchors.rightMargin: 12
+                                model: win.gridMode ? files : null
+                                readonly property int iconSize: win.zoom
+                                readonly property int baseCell: iconSize + 74
+                                cellWidth: Math.floor(width / Math.max(1, Math.floor(width / baseCell)))
+                                cellHeight: iconSize + 76
+                                boundsBehavior: Flickable.StopAtBounds
+                                cacheBuffer: 600
+                                ScrollBar.vertical: ScrollBar { width: 8; policy: ScrollBar.AsNeeded }
+                                header: homeHeader
+                                footer: Item { width: 1; height: 12 }
+
+                                MouseArea {
+                                    parent: grid
+                                    anchors.fill: parent
+                                    z: -1
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: (m) => { if (m.button === Qt.RightButton) win.openBgMenu(); else files.clearSelection() }
+                                }
+
+                                delegate: Item {
+                                    id: cell
+                                    width: grid.cellWidth
+                                    height: grid.cellHeight
+                                    property var tagColorsList: model.tagColors
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        anchors.margins: 4
+                                        radius: 10
+                                        color: cellDrop.containsDrag ? win.t.accentSoft
+                                             : model.selected ? win.t.accentSoft : (cellMa.containsMouse ? win.t.hover : "transparent")
+                                        border.color: cellDrop.containsDrag ? win.t.accent : (model.selected ? win.t.accentBorder : "transparent")
+                                        border.width: cellDrop.containsDrag ? 2 : 1
+                                    }
+                                    FileIcon {
+                                        id: cellIcon
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 12
+                                        size: grid.iconSize
+                                        iconName: model.iconName
+                                        url: model.url
+                                        isDir: model.isDir
+                                        isImage: model.isImage
+                                        builtin: win.c.builtinFolders === true
+                                        opacity: model.hidden ? 0.55 : 1
+                                    }
+                                    Glyph {
+                                        visible: model.starred
+                                        d: Ic.star; filled: true; size: 16; color: win.t.star
+                                        x: 12; y: 10
+                                    }
+                                    Row {
+                                        spacing: 3
+                                        anchors.right: parent.right; anchors.rightMargin: 12; y: 12
+                                        Repeater {
+                                            model: cell.tagColorsList
+                                            delegate: Rectangle { required property var modelData; width: 9; height: 9; radius: 4.5; color: modelData }
+                                        }
+                                    }
+                                    Text {
+                                        id: cellName
+                                        anchors.top: cellIcon.bottom
+                                        anchors.topMargin: 10
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: parent.width - 16
+                                        text: model.name
+                                        color: win.t.text
+                                        font.pixelSize: 15
+                                        font.weight: Font.Medium
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                        maximumLineCount: model.isDir ? 2 : 1
+                                        elide: Text.ElideRight
+                                    }
+                                    Text {
+                                        visible: !model.isDir && cellName.lineCount < 2
+                                        anchors.top: cellName.bottom
+                                        anchors.topMargin: 4
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        text: model.sizeText
+                                        color: win.t.sub
+                                        font.pixelSize: 13
+                                    }
+
+                                    // drag source
+                                    Item {
+                                        id: dragProxy
+                                        property string uris: ""
+                                        width: 1; height: 1
+                                        Drag.dragType: Drag.Automatic
+                                        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+                                        Drag.mimeData: ({ "text/uri-list": dragProxy.uris })
+                                        Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
+                                        Drag.hotSpot.x: 24
+                                        Drag.hotSpot.y: 24
+                                        Drag.active: cellMa.drag.active
+                                        Drag.onDragFinished: (action) => { dragProxy.x = 0; dragProxy.y = 0 }
+                                    }
+                                    MouseArea {
+                                        id: cellMa
+                                        anchors.fill: parent
+                                        anchors.margins: 4
+                                        hoverEnabled: true
+                                        preventStealing: true
+                                        drag.target: fm.isTrash || model.path.charAt(0) !== "/" ? null : dragProxy
+                                        drag.threshold: 12
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                        onPressed: (m) => {
+                                            if (m.button === Qt.LeftButton && !model.selected && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                                                files.click(index, false, false)
+                                            dragProxy.uris = files.selectedUris()
+                                        }
+                                        onReleased: { dragProxy.x = 0; dragProxy.y = 0 }
+                                        onClicked: (m) => win.onItemClicked(index, m, model.isDir, model.path)
+                                        onDoubleClicked: (m) => { if (m.button === Qt.LeftButton && win.c.singleClick !== true) fm.activate(index) }
+                                    }
+                                    DropArea {
+                                        id: cellDrop
+                                        anchors.fill: parent
+                                        enabled: model.isDir && !model.selected && !fm.isTrash && model.path.charAt(0) === "/"
+                                        keys: ["text/uri-list"]
+                                        onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), model.path); drop.accept(Qt.CopyAction) }
+                                    }
+                                }
+                            }
+
+                            ListView {
+                                id: list
+                                visible: !win.gridMode
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 12
+                                model: win.gridMode ? null : files
+                                boundsBehavior: Flickable.StopAtBounds
+                                headerPositioning: ListView.OverlayHeader
+                                ScrollBar.vertical: ScrollBar { width: 8; policy: ScrollBar.AsNeeded }
+                                readonly property real colDate: 170
+                                readonly property real colType: Math.min(200, width * 0.2)
+                                readonly property real colSize: 90
+
+                                MouseArea {
+                                    parent: list
+                                    anchors.fill: parent
+                                    z: -1
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    onClicked: (m) => { if (m.button === Qt.RightButton) win.openBgMenu(); else files.clearSelection() }
+                                }
+
+                                header: Rectangle {
+                                    z: 3
+                                    width: list.width
+                                    height: 36
+                                    color: win.t.bg
+                                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.t.line }
+                                    Row {
+                                        anchors.fill: parent
+                                        Repeater {
+                                            model: [
+                                                { key: "name", label: "Name", w: list.width - list.colDate - list.colType - list.colSize - 10 },
+                                                { key: "modified", label: "Modified", w: list.colDate },
+                                                { key: "type", label: "Type", w: list.colType },
+                                                { key: "size", label: "Size", w: list.colSize }
+                                            ]
+                                            delegate: Item {
+                                                required property var modelData
+                                                width: modelData.w
+                                                height: 36
+                                                Text {
+                                                    x: modelData.key === "name" ? 44 : 6
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    text: modelData.label + (fm.sortKey === modelData.key ? (fm.sortDescending ? "  ↓" : "  ↑") : "")
+                                                    color: fm.sortKey === modelData.key ? win.t.text : win.t.sub
+                                                    font.pixelSize: 13
+                                                    font.weight: Font.DemiBold
+                                                }
+                                                MouseArea { anchors.fill: parent; onClicked: fm.setSortKey(modelData.key) }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                delegate: Rectangle {
+                                    id: row
+                                    width: list.width
+                                    height: 40
+                                    radius: 7
+                                    color: rowDrop.containsDrag || model.selected ? win.t.accentSoft : (rowMa.containsMouse ? win.t.hover : "transparent")
+                                    border.color: rowDrop.containsDrag ? win.t.accent : "transparent"
+                                    Row {
+                                        anchors.fill: parent
+                                        Item {
+                                            width: list.width - list.colDate - list.colType - list.colSize - 10
+                                            height: parent.height
+                                            FileIcon {
+                                                x: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                size: 26
+                                                wide: false
+                                                iconName: model.iconName
+                                                url: model.url
+                                                isDir: model.isDir
+                                                isImage: model.isImage
+                                                builtin: win.c.builtinFolders === true
+                                                opacity: model.hidden ? 0.55 : 1
+                                            }
+                                            Text {
+                                                x: 44
+                                                width: parent.width - 60
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: model.name
+                                                color: win.t.text
+                                                font.pixelSize: 14
+                                                elide: Text.ElideMiddle
+                                            }
+                                            Glyph { visible: model.starred; d: Ic.star; filled: true; size: 14; color: win.t.star; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter }
+                                        }
+                                        Text { width: list.colDate; leftPadding: 6; anchors.verticalCenter: parent.verticalCenter; text: model.modifiedText; color: win.t.sub; font.pixelSize: 13; elide: Text.ElideRight }
+                                        Text { width: list.colType; leftPadding: 6; anchors.verticalCenter: parent.verticalCenter; text: model.mimeComment; color: win.t.sub; font.pixelSize: 13; elide: Text.ElideRight }
+                                        Text { width: list.colSize; leftPadding: 6; anchors.verticalCenter: parent.verticalCenter; text: model.sizeText; color: win.t.sub; font.pixelSize: 13 }
+                                    }
+                                    Item {
+                                        id: rowDragProxy
+                                        property string uris: ""
+                                        width: 1; height: 1
+                                        Drag.dragType: Drag.Automatic
+                                        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+                                        Drag.mimeData: ({ "text/uri-list": rowDragProxy.uris })
+                                        Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
+                                        Drag.hotSpot.x: 24
+                                        Drag.hotSpot.y: 24
+                                        Drag.active: rowMa.drag.active
+                                        Drag.onDragFinished: (action) => { rowDragProxy.x = 0; rowDragProxy.y = 0 }
+                                    }
+                                    MouseArea {
+                                        id: rowMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        preventStealing: true
+                                        drag.target: fm.isTrash || model.path.charAt(0) !== "/" ? null : rowDragProxy
+                                        drag.threshold: 12
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                        onPressed: (m) => {
+                                            if (m.button === Qt.LeftButton && !model.selected && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                                                files.click(index, false, false)
+                                            rowDragProxy.uris = files.selectedUris()
+                                        }
+                                        onReleased: { rowDragProxy.x = 0; rowDragProxy.y = 0 }
+                                        onClicked: (m) => win.onItemClicked(index, m, model.isDir, model.path)
+                                        onDoubleClicked: (m) => { if (m.button === Qt.LeftButton && win.c.singleClick !== true) fm.activate(index) }
+                                    }
+                                    DropArea {
+                                        id: rowDrop
+                                        anchors.fill: parent
+                                        enabled: model.isDir && !model.selected && !fm.isTrash && model.path.charAt(0) === "/"
+                                        keys: ["text/uri-list"]
+                                        onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), model.path); drop.accept(Qt.CopyAction) }
+                                    }
+                                }
+                            }
+
+                            Column {
+                                anchors.centerIn: parent
+                                anchors.verticalCenterOffset: fm.isHome && win.gridMode && win.c.showQuickAccess === true ? 120 : 0
+                                spacing: 12
+                                visible: files.count === 0
+                                Glyph {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    d: fm.searching ? Ic.search
+                                     : fm.isTrash ? Ic.trash
+                                     : fm.location === "starred:" ? Ic.star
+                                     : fm.location.indexOf("network:") === 0 ? Ic.network : Ic.max
+                                    size: 56; stroke: 1.2; color: win.t.dim
+                                }
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: fm.searching ? (fm.location.indexOf("network:") === 0 ? "Looking for computers on your network…" : "Searching…") : fm.emptyText
+                                    color: win.t.sub
+                                    font.pixelSize: 15
+                                }
+                            }
+                        }
+
+                        // ---------------- status bar
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 46
+                            Rectangle { width: parent.width; height: 1; color: win.t.line }
+                            Row {
+                                x: 18
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 14
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: win.t.text
+                                    font.pixelSize: 14
+                                    text: files.selectedCount > 0
+                                          ? files.selectedCount + " of " + files.count + " selected" + (files.selectedSizeText !== "" ? "  •  " + files.selectedSizeText : "")
+                                          : files.count + (files.count === 1 ? " item" : " items") + (fm.searching ? "  •  searching…" : "")
+                                }
+                                Row {
+                                    visible: fm.busy
+                                    spacing: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    Text { text: fm.opText; color: win.t.sub; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                                    Rectangle {
+                                        width: 140; height: 5; radius: 2.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: win.t.track
+                                        Rectangle { width: parent.width * fm.progress; height: parent.height; radius: 2.5; color: win.t.accent }
+                                    }
+                                }
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                anchors.rightMargin: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 10
+                                Text { text: "—"; color: win.t.sub; anchors.verticalCenter: parent.verticalCenter; visible: win.gridMode }
+                                Slider {
+                                    id: zoomSlider
+                                    visible: win.gridMode
+                                    width: 150
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    from: 40; to: 160; stepSize: 4
+                                    value: win.zoom
+                                    onMoved: win.zoomLive = Math.round(value)
+                                    onPressedChanged: if (!pressed && win.zoomLive > 0) { fm.setView("zoom", win.zoomLive); win.zoomLive = -1 }
+                                    background: Rectangle {
+                                        x: zoomSlider.leftPadding
+                                        y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - height / 2
+                                        width: zoomSlider.availableWidth; height: 4; radius: 2
+                                        color: win.t.track
+                                        Rectangle { width: zoomSlider.visualPosition * parent.width; height: parent.height; radius: 2; color: win.t.accent }
+                                    }
+                                    handle: Rectangle {
+                                        x: zoomSlider.leftPadding + zoomSlider.visualPosition * (zoomSlider.availableWidth - width)
+                                        y: zoomSlider.topPadding + zoomSlider.availableHeight / 2 - height / 2
+                                        width: 16; height: 16; radius: 8
+                                        color: win.t.accent
+                                        border.color: "white"; border.width: 2
+                                    }
+                                }
+                                IconBtn {
+                                    glyph: win.gridMode ? Ic.list : Ic.grid
+                                    filled: !win.gridMode
+                                    glyphSize: 18
+                                    tip: win.gridMode ? "List view" : "Grid view"
+                                    onClicked: fm.setView("viewMode", win.gridMode ? "list" : "grid")
+                                }
+                                IconBtn {
+                                    glyph: Ic.info
+                                    glyphSize: 18
+                                    active: win.c.showDetails === true
+                                    tip: "Details pane (F11)"
+                                    onClicked: fm.setCfg("showDetails", !win.c.showDetails)
+                                }
+                            }
+                        }
+                    }
+
+                    // ==================================================== DETAILS PANE
+                    Rectangle {
+                        id: detailsPane
+                        visible: win.c.showDetails === true
+                        Layout.preferredWidth: 340
+                        Layout.fillHeight: true
+                        color: win.t.panel
+                        bottomRightRadius: Math.max(0, win.cornerRadius - 1)
+                        Rectangle { width: 1; height: parent.height; color: win.t.line }
+                        property var d: fm.details
+                        readonly property bool has: d !== undefined && d !== null && d.path !== undefined
+                        readonly property bool local: has && d.isRemote !== true
+
+                        Text {
+                            visible: !detailsPane.has
+                            anchors.centerIn: parent
+                            text: "Select a file to see details"
+                            color: win.t.sub
+                            font.pixelSize: 14
+                        }
+
+                        ColumnLayout {
+                            visible: detailsPane.has
+                            anchors.fill: parent
+                            anchors.margins: 18
+                            anchors.topMargin: 14
+                            spacing: 0
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 206
+                                radius: 12
+                                color: win.t.card
+                                FileIcon {
+                                    visible: !(detailsPane.d.isImage === true)
+                                    anchors.centerIn: parent
+                                    size: 128
+                                    iconName: detailsPane.d.iconName || "text-x-generic"
+                                    isDir: detailsPane.d.isDir === true
+                                    isImage: false
+                                    builtin: win.c.builtinFolders === true
+                                }
+                                RoundImage {
+                                    visible: detailsPane.d.isImage === true
+                                    anchors.fill: parent
+                                    radius: 12
+                                    source: detailsPane.d.isImage === true ? detailsPane.d.url : ""
+                                    sourceSize: Qt.size(700, 480)
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 22
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: detailsPane.d.name || ""
+                                    color: win.t.text
+                                    font.pixelSize: 22
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideMiddle
+                                }
+                                Glyph {
+                                    d: Ic.star
+                                    filled: detailsPane.d.starred === true
+                                    size: 22
+                                    color: detailsPane.d.starred === true ? win.t.star : win.t.sub
+                                    visible: !fm.isTrash
+                                    MouseArea {
+                                        anchors.fill: parent; anchors.margins: -6
+                                        onClicked: {
+                                            if (!detailsPane.d.isCurrentFolder) files.selectPath(detailsPane.d.path)
+                                            fm.toggleStarSelected()
+                                        }
+                                    }
+                                }
+                            }
+                            Text {
+                                Layout.topMargin: 6
+                                text: detailsPane.d.typeLine || ""
+                                color: win.t.sub
+                                font.pixelSize: 15
+                            }
+                            Rectangle { Layout.fillWidth: true; Layout.topMargin: 18; Layout.bottomMargin: 14; Layout.preferredHeight: 1; color: win.t.line }
+
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: 2
+                                columnSpacing: 18
+                                rowSpacing: 14
+                                Text { text: fm.isTrash ? "From" : "Location"; color: win.t.sub; font.pixelSize: 15; Layout.preferredWidth: 110 }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: detailsPane.d.location || ""
+                                    color: locMa.containsMouse ? win.t.accentText : win.t.text
+                                    font.pixelSize: 15
+                                    elide: Text.ElideMiddle
+                                    MouseArea { id: locMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: if (!fm.isTrash && detailsPane.d.locationPath) fm.showInFolder(detailsPane.d.path) }
+                                }
+                                Text { visible: detailsPane.local; text: fm.isTrash ? "Deleted" : "Modified"; color: win.t.sub; font.pixelSize: 15 }
+                                Text { visible: detailsPane.local; text: detailsPane.d.modifiedText || ""; color: win.t.text; font.pixelSize: 15; Layout.fillWidth: true; elide: Text.ElideRight }
+                                Text { visible: detailsPane.local; text: "Created"; color: win.t.sub; font.pixelSize: 15 }
+                                Text { visible: detailsPane.local; text: detailsPane.d.createdText || "—"; color: win.t.text; font.pixelSize: 15; Layout.fillWidth: true; elide: Text.ElideRight }
+                                Text { visible: (detailsPane.d.dimensions || "") !== ""; text: "Dimensions"; color: win.t.sub; font.pixelSize: 15 }
+                                Text { visible: (detailsPane.d.dimensions || "") !== ""; text: detailsPane.d.dimensions || ""; color: win.t.text; font.pixelSize: 15 }
+                                Text { visible: detailsPane.d.isDir === true; text: "Contains"; color: win.t.sub; font.pixelSize: 15 }
+                                Text { visible: detailsPane.d.isDir === true; text: detailsPane.d.contains || ""; color: win.t.text; font.pixelSize: 15 }
+                                Text { visible: !fm.isTrash && detailsPane.local; text: "Tags"; color: win.t.sub; font.pixelSize: 15; Layout.alignment: Qt.AlignTop; Layout.topMargin: 6 }
+                                Flow {
+                                    visible: !fm.isTrash && detailsPane.local
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Repeater {
+                                        model: detailsPane.d.tags || []
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            height: 30
+                                            width: chipText.implicitWidth + 26
+                                            radius: 15
+                                            color: "transparent"
+                                            border.color: modelData.color
+                                            Rectangle { anchors.fill: parent; radius: 15; color: modelData.color; opacity: 0.35 }
+                                            Text { id: chipText; anchors.centerIn: parent; text: modelData.name; color: win.t.text; font.pixelSize: 14 }
+                                            MouseArea { anchors.fill: parent; onClicked: fm.navigate("tag:" + modelData.name) }
+                                        }
+                                    }
+                                    Rectangle {
+                                        width: 30; height: 30; radius: 15
+                                        color: addTagMa.containsMouse ? win.t.press : win.t.hover
+                                        Glyph { anchors.centerIn: parent; d: Ic.plus; size: 16 }
+                                        MouseArea { id: addTagMa; anchors.fill: parent; hoverEnabled: true; onClicked: { tagPopup.path = detailsPane.d.path; tagPopup.open() } }
+                                    }
+                                }
+                            }
+
+                            Item { Layout.fillHeight: true; Layout.minimumHeight: 12 }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                GButton {
+                                    Layout.fillWidth: true
+                                    visible: !fm.isTrash
+                                    accent: true
+                                    glyph: detailsPane.d.isCurrentFolder ? Ic.terminal : (detailsPane.d.isDir ? Ic.max : Ic.image)
+                                    text: detailsPane.d.isCurrentFolder ? "Open Terminal Here" : "Open"
+                                    onClicked: detailsPane.d.isCurrentFolder ? fm.openTerminal(detailsPane.d.path) : fm.openPath(detailsPane.d.path)
+                                }
+                                GButton {
+                                    id: owButton
+                                    Layout.fillWidth: true
+                                    visible: !fm.isTrash && detailsPane.local
+                                    text: "Open with"
+                                    chevron: true
+                                    onClicked: {
+                                        win.menuPath = detailsPane.d.path
+                                        win.owApps = fm.appsFor(detailsPane.d.path)
+                                        owMenu.popup(owButton, 0, owButton.height + 4)
+                                    }
+                                }
+                                GButton {
+                                    id: shareButton
+                                    Layout.fillWidth: true
+                                    visible: !fm.isTrash && detailsPane.local
+                                    text: "Share"
+                                    glyph: Ic.share
+                                    onClicked: { win.menuPath = detailsPane.d.path; shareMenu.popup(shareButton, 0, shareButton.height + 4) }
+                                }
+                                GButton {
+                                    Layout.fillWidth: true
+                                    visible: fm.isTrash
+                                    accent: true
+                                    text: "Restore"
+                                    glyph: Ic.refresh
+                                    enabled: files.selectedCount > 0
+                                    onClicked: fm.restoreSelected()
+                                }
+                                GButton {
+                                    Layout.fillWidth: true
+                                    visible: detailsPane.local
+                                    text: "Properties"
+                                    glyph: Ic.info
+                                    onClicked: win.showProperties(detailsPane.d.path)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ resize edges (frameless)
+        Repeater {
+            model: win.framed ? [
+                { e: Qt.LeftEdge, x: 0, y: 8, w: 6, h: -16, c: Qt.SizeHorCursor },
+                { e: Qt.RightEdge, x: -6, y: 8, w: 6, h: -16, c: Qt.SizeHorCursor },
+                { e: Qt.TopEdge, x: 8, y: 0, w: -16, h: 5, c: Qt.SizeVerCursor },
+                { e: Qt.BottomEdge, x: 8, y: -6, w: -16, h: 6, c: Qt.SizeVerCursor },
+                { e: Qt.LeftEdge | Qt.TopEdge, x: 0, y: 0, w: 10, h: 10, c: Qt.SizeFDiagCursor },
+                { e: Qt.RightEdge | Qt.BottomEdge, x: -10, y: -10, w: 10, h: 10, c: Qt.SizeFDiagCursor },
+                { e: Qt.RightEdge | Qt.TopEdge, x: -10, y: 0, w: 10, h: 10, c: Qt.SizeBDiagCursor },
+                { e: Qt.LeftEdge | Qt.BottomEdge, x: 0, y: -10, w: 10, h: 10, c: Qt.SizeBDiagCursor }
+            ] : []
+            delegate: MouseArea {
+                required property var modelData
+                x: modelData.x < 0 ? frame.width + modelData.x : modelData.x
+                y: modelData.y < 0 ? frame.height + modelData.y : modelData.y
+                width: modelData.w <= 0 ? frame.width + modelData.w : modelData.w
+                height: modelData.h <= 0 ? frame.height + modelData.h : modelData.h
+                cursorShape: modelData.c
+                onPressed: win.startSystemResize(modelData.e)
+            }
+        }
+
+        // ------------------------------------------------------------ toast
+        Rectangle {
+            id: toastBox
+            property bool error: false
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 64
+            width: toastText.implicitWidth + 36
+            height: 40
+            radius: 20
+            color: error ? "#5a2329" : win.t.toast
+            border.color: error ? win.t.danger : win.t.border
+            opacity: 0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+            Text { id: toastText; anchors.centerIn: parent; color: toastBox.error ? "white" : win.t.text; font.pixelSize: 14 }
+            Timer { id: toastTimer; interval: 3500; onTriggered: toastBox.opacity = 0 }
+        }
+    }
+
+    // ------------------------------------------------------------ home header (quick access)
+    Component {
+        id: homeHeader
+        Item {
+            readonly property bool show: fm.isHome && win.c.showQuickAccess === true
+            width: grid.width
+            height: show ? qaCol.implicitHeight + 8 : 0
+            visible: show
+            Column {
+                id: qaCol
+                width: parent.width - 6
+                spacing: 14
+                Text { text: "Quick access"; color: win.t.text; font.pixelSize: 20; font.weight: Font.DemiBold; topPadding: 2 }
+                Row {
+                    id: qaRow
+                    spacing: 18
+                    width: parent.width
+                    readonly property int n: Math.max(1, fm.quickAccess.length)
+                    readonly property real cardW: Math.min(230, (width - spacing * (n - 1)) / n)
+                    Repeater {
+                        model: fm.quickAccess
+                        delegate: Rectangle {
+                            id: card
+                            required property var modelData
+                            width: qaRow.cardW
+                            height: 148
+                            radius: 10
+                            clip: true
+                            readonly property var tint: win.t.tints[modelData.key] || [win.t.card, win.t.card]
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: card.tint[0] }
+                                GradientStop { position: 1; color: card.tint[1] }
+                            }
+                            border.color: cardDrop.containsDrag ? win.t.accent : (cardMa.containsMouse ? win.t.press : win.t.border)
+                            border.width: cardDrop.containsDrag ? 2 : 1
+                            RoundImage {
+                                visible: card.modelData.image !== ""
+                                width: parent.width; height: 78
+                                radius: 10
+                                source: card.modelData.image
+                                sourceSize: Qt.size(480, 200)
+                            }
+                            Item {
+                                visible: card.modelData.image === ""
+                                x: 20; y: 18; width: 48; height: 48
+                                Rectangle {
+                                    visible: card.modelData.key === "VIDEOS"
+                                    anchors.centerIn: parent
+                                    width: 44; height: 44; radius: 22
+                                    color: "#6d5cf5"
+                                    Glyph { anchors.centerIn: parent; anchors.horizontalCenterOffset: 1; d: Ic.play; filled: true; size: 26; color: "white" }
+                                }
+                                Glyph {
+                                    visible: card.modelData.key !== "VIDEOS"
+                                    anchors.centerIn: parent
+                                    size: 46
+                                    stroke: 2.2
+                                    d: card.modelData.key === "MUSIC" ? Ic.music
+                                     : card.modelData.key === "DOWNLOAD" ? Ic.download
+                                     : card.modelData.key === "DOCUMENTS" ? Ic.doc : Ic.image
+                                    color: card.modelData.key === "DOWNLOAD" ? "#22b8a0" : "#4a90f5"
+                                }
+                            }
+                            Column {
+                                x: 18
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 16
+                                spacing: 6
+                                Text { text: card.modelData.name; color: win.t.text; font.pixelSize: 16; font.weight: Font.DemiBold }
+                                Text { text: card.modelData.rel; color: win.t.sub; font.pixelSize: 14 }
+                            }
+                            MouseArea { id: cardMa; anchors.fill: parent; hoverEnabled: true; onClicked: fm.navigate(card.modelData.path) }
+                            DropArea {
+                                id: cardDrop
+                                anchors.fill: parent
+                                keys: ["text/uri-list"]
+                                onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), card.modelData.path); drop.accept(Qt.CopyAction) }
+                            }
+                        }
+                    }
+                }
+                Text { text: "Your files"; color: win.t.text; font.pixelSize: 20; font.weight: Font.DemiBold; topPadding: 20; bottomPadding: 2 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ menus
+
+    GMenu {
+        id: itemMenu
+        GMenuItem { text: win.menuPaths.length > 1 ? "Open " + win.menuPaths.length + " items" : "Open"; onTriggered: fm.openSelected() }
+        GMenu {
+            id: owSub
+            title: "Open with"
+            enabled: win.menuPaths.length === 1
+            Instantiator {
+                model: win.owApps
+                delegate: GMenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    onTriggered: fm.openWith(modelData.id, win.menuPath)
+                }
+                onObjectAdded: (index, object) => owSub.insertItem(index, object)
+                onObjectRemoved: (index, object) => owSub.removeItem(object)
+            }
+        }
+        GMenuItem { text: "Open Terminal Here"; visible: win.menuEntry.isDir === true; onTriggered: fm.openTerminal(win.menuPath) }
+        GMenuItem { text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
+        GSep {}
+        GMenuItem { text: "Cut"; onTriggered: fm.copySelected(true) }
+        GMenuItem { text: "Copy"; onTriggered: fm.copySelected(false) }
+        GMenuItem { text: "Copy Path"; onTriggered: fm.copyText(win.menuPaths.join("\n")) }
+        GSep {}
+        GMenuItem { text: "Rename…"; enabled: win.menuPaths.length === 1; onTriggered: win.startRename(win.menuPath) }
+        GMenuItem { text: win.menuEntry.starred === true ? "Remove from Starred" : "Add to Starred"; onTriggered: fm.toggleStarSelected() }
+        GMenuItem {
+            visible: win.menuEntry.isDir === true
+            text: fm.pinned.length >= 0 && fm.isPinned(win.menuPath) ? "Unpin from Sidebar" : "Pin to Sidebar"
+            onTriggered: fm.isPinned(win.menuPath) ? fm.unpin(win.menuPath) : fm.pinPaths(win.menuPaths)
+        }
+        GMenu {
+            id: tagSub
+            title: "Tags"
+            Instantiator {
+                model: fm.tags
+                delegate: GMenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    checkable: true
+                    checked: win.menuTags.indexOf(modelData.name) >= 0
+                    onTriggered: fm.toggleTag(win.menuPath, modelData.name)
+                }
+                onObjectAdded: (index, object) => tagSub.insertItem(index, object)
+                onObjectRemoved: (index, object) => tagSub.removeItem(object)
+            }
+        }
+        GSep {}
+        GMenuItem { text: "Move to Trash"; onTriggered: fm.trashSelected() }
+        GMenuItem {
+            text: "Delete Permanently…"
+            onTriggered: win.confirm("Delete permanently?", (win.menuPaths.length === 1 ? "“" + win.menuEntry.name + "”" : win.menuPaths.length + " items") + " will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected())
+        }
+        GSep {}
+        GMenuItem { text: "Properties"; onTriggered: win.showProperties(win.menuPath) }
+    }
+
+    GMenu {
+        id: trashMenu
+        GMenuItem { text: "Restore"; onTriggered: fm.restoreSelected() }
+        GMenuItem {
+            text: "Delete Permanently…"
+            onTriggered: win.confirm("Delete permanently?", win.menuPaths.length + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected())
+        }
+        GSep {}
+        GMenuItem { text: "Properties"; onTriggered: win.showProperties(win.menuPath) }
+    }
+
+    GMenu {
+        id: bgMenu
+        GMenuItem { text: "New Folder"; onTriggered: fm.newFolder() }
+        GMenuItem { text: "New Text File"; onTriggered: fm.newFile() }
+        GSep {}
+        GMenuItem { text: "Paste"; enabled: fm.canPaste; onTriggered: fm.paste() }
+        GMenuItem { text: "Select All"; onTriggered: files.selectAll() }
+        GMenuItem { text: "Refresh"; onTriggered: fm.refresh() }
+        GSep {}
+        GMenuItem { text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
+        GMenuItem { text: fm.pinned.length >= 0 && fm.isPinned(fm.location) ? "Unpin from Sidebar" : "Pin to Sidebar"; onTriggered: fm.isPinned(fm.location) ? fm.unpin(fm.location) : fm.pinPaths([fm.location]) }
+        GMenuItem { text: "Open Terminal Here"; onTriggered: fm.openTerminal(fm.location) }
+        GMenuItem { text: "Open in Dolphin"; onTriggered: fm.openInDolphin(fm.location) }
+        GMenuItem { text: "Copy Location"; onTriggered: fm.copyText(fm.location) }
+        GSep {}
+        GMenuItem { text: "Properties"; onTriggered: win.showProperties(fm.location) }
+    }
+
+    GMenu {
+        id: bgTrashMenu
+        GMenuItem { text: "Empty Trash…"; enabled: files.count > 0
+                    onTriggered: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash()) }
+        GMenuItem { text: "Refresh"; onTriggered: fm.refresh() }
+    }
+
+    GMenu {
+        id: owMenu
+        Instantiator {
+            model: win.owApps
+            delegate: GMenuItem {
+                required property var modelData
+                text: modelData.name
+                onTriggered: fm.openWith(modelData.id, win.menuPath)
+            }
+            onObjectAdded: (index, object) => owMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => owMenu.removeItem(object)
+        }
+        GSep {}
+        GMenuItem { text: "Default Application"; onTriggered: fm.openPath(win.menuPath) }
+    }
+
+    GMenu {
+        id: shareMenu
+        GMenuItem { text: "Copy Path"; onTriggered: fm.copyText(win.menuPath) }
+        GMenuItem { text: "Copy File"; onTriggered: { files.selectPath(win.menuPath); fm.copySelected(false) } }
+        GMenuItem { text: "Send with KDE Connect…"; visible: fm.hasKdeConnect; onTriggered: fm.shareKdeConnect(win.menuPath) }
+    }
+
+    GMenu {
+        id: dropMenu
+        property var urls: []
+        property string dest: ""
+        GMenuItem { text: "Move Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "move") }
+        GMenuItem { text: "Copy Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "copy") }
+        GMenuItem { text: "Link Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "link") }
+        GSep {}
+        GMenuItem { text: "Cancel" }
+    }
+
+    GMenu {
+        id: deviceMenu
+        GMenuItem { text: "Open"; visible: win.menuDevice.mounted === true; onTriggered: fm.navigate(win.menuDevice.path) }
+        GMenuItem { text: "Mount"; visible: win.menuDevice.mounted !== true; onTriggered: fm.mountDevice(win.menuDevice.device) }
+        GMenuItem { text: "Mount and Open"; visible: win.menuDevice.mounted !== true; onTriggered: fm.mountDevice(win.menuDevice.device) }
+        GMenuItem { text: "Open Terminal Here"; visible: win.menuDevice.mounted === true; onTriggered: fm.openTerminal(win.menuDevice.path) }
+        GMenuItem { text: "Pin to Sidebar"; visible: win.menuDevice.mounted === true; onTriggered: fm.pinPaths([win.menuDevice.path]) }
+        GSep { visible: win.menuDevice.canUnmount === true }
+        GMenuItem { text: "Unmount"; visible: win.menuDevice.canUnmount === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, false) }
+        GMenuItem { text: "Safely Remove"; visible: win.menuDevice.canUnmount === true && win.menuDevice.removable === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, true) }
+        GSep { visible: win.menuDevice.mounted === true }
+        GMenuItem { text: "Properties"; visible: win.menuDevice.mounted === true; onTriggered: win.showProperties(win.menuDevice.path) }
+    }
+
+    GMenu {
+        id: netMenu
+        GMenuItem { text: "Open"; onTriggered: fm.navigate(win.menuPath) }
+        GMenuItem {
+            text: "Connect as…"
+            visible: win.menuPath.indexOf("network:") !== 0
+            onTriggered: win.openConnect(win.menuPath)
+        }
+        GMenuItem { text: "Copy Address"; onTriggered: fm.copyText(win.menuPath.replace(/^network:/, "")) }
+        GSep {}
+        GMenuItem {
+            text: fm.isSavedServer(win.menuPath) ? "Forget Server" : "Save Server"
+            visible: win.menuPath.indexOf("network:") !== 0
+            onTriggered: fm.isSavedServer(win.menuPath) ? fm.forgetServer(win.menuPath) : fm.saveServer(win.menuPath)
+        }
+    }
+
+    GMenu {
+        id: netBgMenu
+        GMenuItem { text: "Connect to Server…"; onTriggered: win.openConnect("") }
+        GMenuItem { text: "Look Again"; onTriggered: fm.refresh() }
+        GMenuItem { text: "Browse in Dolphin"; onTriggered: fm.openInDolphin("remote:/") }
+    }
+
+    GMenu {
+        id: pinMenu
+        property string path: ""
+        GMenuItem { text: "Open"; onTriggered: fm.navigate(pinMenu.path) }
+        GMenuItem { text: "Open Terminal Here"; onTriggered: fm.openTerminal(pinMenu.path) }
+        GSep {}
+        GMenuItem { text: "Move Up"; onTriggered: fm.movePin(pinMenu.path, -1) }
+        GMenuItem { text: "Move Down"; onTriggered: fm.movePin(pinMenu.path, 1) }
+        GMenuItem { text: "Unpin"; onTriggered: fm.unpin(pinMenu.path) }
+    }
+
+    GMenu {
+        id: tagSideMenu
+        property string tagName: ""
+        GMenuItem { text: "Show “" + tagSideMenu.tagName + "”"; onTriggered: fm.navigate("tag:" + tagSideMenu.tagName) }
+        GMenuItem {
+            text: "Remove Tag…"
+            onTriggered: win.confirm("Remove tag?", "The tag “" + tagSideMenu.tagName + "” will be removed from all files.", "Remove", () => fm.removeTag(tagSideMenu.tagName))
+        }
+    }
+
+    GMenu {
+        id: viewMenu
+        GMenu {
+            title: "Sort by"
+            GMenuItem { text: "Name"; checkable: true; checked: fm.sortKey === "name"; onTriggered: fm.setSortKey("name") }
+            GMenuItem { text: "Date modified"; checkable: true; checked: fm.sortKey === "modified"; onTriggered: fm.setSortKey("modified") }
+            GMenuItem { text: "Size"; checkable: true; checked: fm.sortKey === "size"; onTriggered: fm.setSortKey("size") }
+            GMenuItem { text: "Type"; checkable: true; checked: fm.sortKey === "type"; onTriggered: fm.setSortKey("type") }
+            GSep {}
+            GMenuItem { text: "Descending"; checkable: true; checked: fm.sortDescending; onTriggered: fm.setSortKey(fm.sortKey) }
+            GMenuItem { text: "Folders on Top"; checkable: true; checked: win.c.foldersFirst === true; onTriggered: fm.setCfg("foldersFirst", !win.c.foldersFirst) }
+        }
+        GMenu {
+            title: "Show only"
+            GMenuItem { text: "Everything"; checkable: true; checked: fm.typeFilter === "all"; onTriggered: fm.setTypeFilter("all") }
+            GMenuItem { text: "Folders"; checkable: true; checked: fm.typeFilter === "folders"; onTriggered: fm.setTypeFilter("folders") }
+            GMenuItem { text: "Images"; checkable: true; checked: fm.typeFilter === "images"; onTriggered: fm.setTypeFilter("images") }
+            GMenuItem { text: "Documents"; checkable: true; checked: fm.typeFilter === "documents"; onTriggered: fm.setTypeFilter("documents") }
+            GMenuItem { text: "Audio"; checkable: true; checked: fm.typeFilter === "audio"; onTriggered: fm.setTypeFilter("audio") }
+            GMenuItem { text: "Video"; checkable: true; checked: fm.typeFilter === "video"; onTriggered: fm.setTypeFilter("video") }
+            GMenuItem { text: "Archives"; checkable: true; checked: fm.typeFilter === "archives"; onTriggered: fm.setTypeFilter("archives") }
+        }
+        GSep {}
+        GMenuItem { text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
+        GMenuItem { text: "Details Pane"; checkable: true; checked: win.c.showDetails === true; onTriggered: fm.setCfg("showDetails", !win.c.showDetails) }
+        GSep {}
+        GMenuItem { text: "Remember View for Each Folder"; checkable: true; checked: win.c.perFolderView === true; onTriggered: fm.setCfg("perFolderView", !win.c.perFolderView) }
+        GMenuItem { text: "Reset This Folder's View"; visible: win.c.perFolderView === true; enabled: fm.view.custom === true; onTriggered: fm.resetFolderView() }
+        GMenuItem { text: "Use This View for All Folders"; onTriggered: win.confirm("Use this view everywhere?", "Every folder will use this layout, icon size and sorting. Views you saved for individual folders will be cleared.", "Apply", () => fm.useViewAsDefault()) }
+        GSep {}
+        GMenuItem { text: "Settings…"; onTriggered: settingsDialog.openPage(0) }
+    }
+
+    // ------------------------------------------------------------ dialogs
+
+    SettingsDialog { id: settingsDialog }
+
+    GDialog {
+        id: connectDialog
+        width: 460
+        function go() {
+            fm.connectServer(connectAddr.text, connectUser.text, connectPass.text, rememberSw.checked)
+            connectPass.text = ""
+            connectDialog.close()
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Text { text: "Connect to Server"; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: win.t.sub
+                font.pixelSize: 13
+                text: "Examples: smb://nas/media · \\\\server\\share · sftp://user@homeserver/ · ftp://host/"
+            }
+            GField { id: connectAddr; Layout.fillWidth: true; Layout.topMargin: 6; placeholderText: "Server address"; onAccepted: connectDialog.go() }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                GField { id: connectUser; Layout.fillWidth: true; placeholderText: "Username (optional)"; onAccepted: connectDialog.go() }
+                GField { id: connectPass; Layout.fillWidth: true; placeholderText: "Password"; echoMode: TextInput.Password; onAccepted: connectDialog.go() }
+            }
+            GSwitch { id: rememberSw; text: "Save in Network"; desc: "The address is saved, the password isn't"; checked: true; onToggled: (on) => checked = on }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                GButton { text: "Cancel"; onClicked: connectDialog.close() }
+                GButton { text: "Connect"; accent: true; enabled: connectAddr.text.trim() !== ""; onClicked: connectDialog.go() }
+            }
+        }
+    }
+
+    GDialog {
+        id: renameDialog
+        property string path: ""
+        width: 420
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 16
+            Text { text: "Rename"; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            GField {
+                id: renameField
+                Layout.fillWidth: true
+                onAccepted: { if (fm.rename(renameDialog.path, text)) renameDialog.close() }
+                Keys.onEscapePressed: renameDialog.close()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                GButton { text: "Cancel"; onClicked: renameDialog.close() }
+                GButton { text: "Rename"; accent: true; onClicked: { if (fm.rename(renameDialog.path, renameField.text)) renameDialog.close() } }
+            }
+        }
+    }
+
+    GDialog {
+        id: confirmDialog
+        property string title: ""
+        property string message: ""
+        property string yesText: "OK"
+        property var action: null
+        width: 440
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            Text { text: confirmDialog.title; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text { text: confirmDialog.message; color: win.t.sub; font.pixelSize: 14; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.topMargin: 6
+                spacing: 8
+                GButton { text: "Cancel"; onClicked: confirmDialog.close() }
+                GButton {
+                    danger: true
+                    text: confirmDialog.yesText
+                    onClicked: { confirmDialog.close(); if (confirmDialog.action) confirmDialog.action() }
+                }
+            }
+        }
+    }
+
+    GDialog {
+        id: tagPopup
+        property string path: ""
+        width: 320
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 6
+            Text { text: "Tags"; color: win.t.text; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.bottomMargin: 6 }
+            Repeater {
+                model: fm.tags
+                delegate: Rectangle {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 38
+                    radius: 7
+                    readonly property bool on: (fm.details.tags || []).some(x => x.name === modelData.name)
+                    color: tma.containsMouse ? win.t.hover : "transparent"
+                    Rectangle { x: 12; width: 12; height: 12; radius: 6; color: modelData.color; anchors.verticalCenter: parent.verticalCenter }
+                    Text { x: 36; text: modelData.name; color: win.t.text; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph { visible: parent.on; d: Ic.check; size: 18; color: win.t.accentText; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter }
+                    MouseArea { id: tma; anchors.fill: parent; hoverEnabled: true; onClicked: fm.toggleTag(tagPopup.path, modelData.name) }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 10
+                spacing: 8
+                GField {
+                    id: newTagField
+                    Layout.fillWidth: true
+                    placeholderText: "New tag"
+                    onAccepted: addTagBtn.clicked()
+                }
+                GButton {
+                    id: addTagBtn
+                    text: "Add"
+                    accent: true
+                    onClicked: {
+                        var n = fm.addTag(newTagField.text)
+                        if (n !== "") { fm.toggleTag(tagPopup.path, n); newTagField.text = "" }
+                    }
+                }
+            }
+        }
+    }
+
+    GDialog {
+        id: propsDialog
+        property var info: ({})
+        property string sizeText: ""
+        width: 500
+        onInfoChanged: sizeText = info.sizeLong || ""
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 16
+            RowLayout {
+                spacing: 16
+                FileIcon {
+                    size: 56
+                    wide: false
+                    iconName: propsDialog.info.iconName || "text-x-generic"
+                    url: propsDialog.info.url || ""
+                    isDir: propsDialog.info.isDir === true
+                    isImage: propsDialog.info.isImage === true
+                    builtin: win.c.builtinFolders === true
+                }
+                Column {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: propsDialog.info.name || ""; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold; width: 360; elide: Text.ElideMiddle }
+                    Text { text: propsDialog.info.mimeComment || ""; color: win.t.sub; font.pixelSize: 14 }
+                }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: win.t.line }
+            GridLayout {
+                columns: 2
+                columnSpacing: 18
+                rowSpacing: 10
+                Layout.fillWidth: true
+                Text { text: "Location"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.info.fullPath || ""; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                Text { text: "Size"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.sizeText; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                Text { visible: propsDialog.info.isLink === true; text: "Points to"; color: win.t.sub; font.pixelSize: 14 }
+                Text { visible: propsDialog.info.isLink === true; text: propsDialog.info.linkTarget || ""; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                Text { text: "Created"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.info.createdText || "—"; color: win.t.text; font.pixelSize: 14 }
+                Text { text: "Modified"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.info.modifiedText || ""; color: win.t.text; font.pixelSize: 14 }
+                Text { text: "Accessed"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.info.accessedText || ""; color: win.t.text; font.pixelSize: 14 }
+                Text { text: "Owner"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.info.owner || ""; color: win.t.text; font.pixelSize: 14 }
+                Text { text: "Permissions"; color: win.t.sub; font.pixelSize: 14 }
+                Text { text: propsDialog.info.permissions || ""; color: win.t.text; font.family: "monospace"; font.pixelSize: 14 }
+            }
+            GSwitch {
+                visible: propsDialog.info.isDir !== true && propsDialog.info.writable === true
+                text: "Allow executing as program"
+                checked: propsDialog.info.executable === true
+                onToggled: (on) => {
+                    fm.setExecutable(propsDialog.info.fullPath, on)
+                    propsDialog.info = fm.properties(propsDialog.info.fullPath)
+                }
+            }
+            GButton { Layout.alignment: Qt.AlignRight; text: "Close"; accent: true; onClicked: propsDialog.close() }
+        }
+    }
+
+    // ------------------------------------------------------------ shortcuts
+
+    Shortcut { sequences: ["Alt+Left", StandardKey.Back]; onActivated: fm.back() }
+    Shortcut { sequences: ["Alt+Right", StandardKey.Forward]; onActivated: fm.forward() }
+    Shortcut { sequence: "Alt+Up"; onActivated: fm.up() }
+    Shortcut { sequence: "Backspace"; enabled: !win.typing; onActivated: fm.up() }
+    Shortcut { sequence: "Alt+Home"; onActivated: fm.navigate(fm.homePath) }
+    Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: fm.refresh() }
+    Shortcut { sequences: ["Ctrl+L", "F6"]; onActivated: win.editLocation() }
+    Shortcut { sequence: "Ctrl+F"; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
+    Shortcut { sequences: ["Ctrl+H", "Alt+."]; onActivated: fm.setShowHidden(!fm.showHidden) }
+    Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.openPage(0) }
+    Shortcut { sequence: "Ctrl+A"; enabled: !win.typing; onActivated: files.selectAll() }
+    Shortcut { sequence: "Ctrl+C"; enabled: !win.typing; onActivated: fm.copySelected(false) }
+    Shortcut { sequence: "Ctrl+X"; enabled: !win.typing; onActivated: fm.copySelected(true) }
+    Shortcut { sequence: "Ctrl+V"; enabled: !win.typing; onActivated: fm.paste() }
+    Shortcut { sequence: "Delete"; enabled: !win.typing && files.selectedCount > 0
+               onActivated: fm.isTrash ? win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected()) : fm.trashSelected() }
+    Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && files.selectedCount > 0
+               onActivated: win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected()) }
+    Shortcut { sequence: "F2"; enabled: !win.typing && files.selectedCount === 1 && !fm.isTrash; onActivated: win.startRename(files.selectedPaths()[0]) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: !win.typing && files.selectedCount > 0; onActivated: fm.isTrash ? fm.restoreSelected() : fm.openSelected() }
+    Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: { if (fm.searchQuery !== "") searchField.text = ""; else files.clearSelection() } }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: fm.isRealDir; onActivated: fm.newFolder() }
+    Shortcut { sequence: "Ctrl+D"; enabled: !win.typing; onActivated: fm.toggleStarSelected() }
+    Shortcut { sequence: "Alt+Return"; enabled: files.selectedCount > 0; onActivated: win.showProperties(files.selectedPaths()[0]) }
+    Shortcut { sequence: "F11"; onActivated: fm.setCfg("showDetails", !win.c.showDetails) }
+    Shortcut { sequence: "F4"; onActivated: fm.openTerminal(fm.isRealDir ? fm.location : fm.homePath) }
+    Shortcut { sequence: "Ctrl+1"; onActivated: fm.setView("viewMode", "grid") }
+    Shortcut { sequence: "Ctrl+2"; onActivated: fm.setView("viewMode", "list") }
+    Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: fm.setView("zoom", Math.min(160, win.zoom + 8)) }
+    Shortcut { sequence: "Ctrl+-"; onActivated: fm.setView("zoom", Math.max(40, win.zoom - 8)) }
+    Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
+    Shortcut { sequence: "Left"; enabled: !win.typing; onActivated: files.moveCurrent(-1, false) }
+    Shortcut { sequence: "Right"; enabled: !win.typing; onActivated: files.moveCurrent(1, false) }
+    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? -win.gridCols : -1, false) }
+    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? win.gridCols : 1, false) }
+    Shortcut { sequence: "Shift+Left"; enabled: !win.typing; onActivated: files.moveCurrent(-1, true) }
+    Shortcut { sequence: "Shift+Right"; enabled: !win.typing; onActivated: files.moveCurrent(1, true) }
+    Shortcut { sequence: "Shift+Up"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? -win.gridCols : -1, true) }
+    Shortcut { sequence: "Shift+Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? win.gridCols : 1, true) }
+
+    // keep the current item scrolled into view
+    Connections {
+        target: files
+        function onSelectionChanged() {
+            if (files.currentRow < 0) return
+            if (win.gridMode) grid.positionViewAtIndex(files.currentRow, GridView.Contain)
+            else list.positionViewAtIndex(files.currentRow, ListView.Contain)
+        }
+    }
+}

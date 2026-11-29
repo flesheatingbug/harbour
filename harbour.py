@@ -1,0 +1,2641 @@
+#!/usr/bin/env python3
+"""Harbour - a modern file manager for KDE Plasma (PySide6 + QML)."""
+
+import configparser
+import datetime
+import json
+import os
+import re
+import shlex
+import socket
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from urllib.parse import unquote
+
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileInfo,
+                            QFileSystemWatcher, QMimeData, QMimeDatabase,
+                            QModelIndex, QObject, QProcess, QStorageInfo, Qt,
+                            QTimer, QUrl, Property, Signal, Slot)
+from PySide6.QtCore import QFile
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageReader
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
+from PySide6.QtQuickControls2 import QQuickStyle
+
+APP_ID = "harbour"
+APP_VERSION = "1.3.0"
+DEFAULT_REPO = "flesheatingbug/harbour"
+HOME = str(Path.home())
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
+DATA_HOME = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
+TRASH_DIR = os.path.join(DATA_HOME, "Trash")
+
+DEFAULT_TAGS = [
+    {"name": "Work", "color": "#3b82f6"},
+    {"name": "Personal", "color": "#22c55e"},
+    {"name": "Media", "color": "#a855f7"},
+    {"name": "Important", "color": "#f59e0b"},
+]
+TAG_PALETTE = ["#3b82f6", "#22c55e", "#a855f7", "#f59e0b", "#ef4444", "#14b8a6", "#ec4899", "#eab308"]
+
+NETWORK_FS = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "sshfs", "davfs", "fuse.davfs2", "9p"}
+CLOUD_FS = {"fuse.rclone", "rclone"}
+SKIP_FS = {"tmpfs", "devtmpfs", "squashfs", "overlay", "efivarfs", "proc", "sysfs", "autofs",
+           "ramfs", "fuse.portal", "fuse.gvfsd-fuse", "cgroup", "cgroup2", "debugfs", "tracefs",
+           "securityfs", "pstore", "bpf", "configfs", "mqueue", "hugetlbfs", "fusectl", "binfmt_misc",
+           "nsfs", "fuse.kio-fuse", "vfat"}
+THEMES = {
+    "Dark Grey": {"bg": "#202020", "sidebar": "#1a1a1a", "panel": "#1c1c1c", "card": "#2b2b2b",
+                  "field": "#292929", "menu": "#2c2c2c", "dialog": "#252525", "text": "#ececec",
+                  "sub": "#a3a3a3", "dim": "#6e6e6e", "icon": "#d4d4d4", "dark": True},
+    "Graphite": {"bg": "#2a2b2e", "sidebar": "#232427", "panel": "#26272a", "card": "#36373b",
+                 "field": "#333438", "menu": "#37383c", "dialog": "#2f3033", "text": "#eeeeef",
+                 "sub": "#a9aab0", "dim": "#75767c", "icon": "#dadbe0", "dark": True},
+    "Midnight Blue": {"bg": "#1b2230", "sidebar": "#161c28", "panel": "#19202c", "card": "#243048",
+                      "field": "#222a3a", "menu": "#232b3b", "dialog": "#202838", "text": "#e9eef6",
+                      "sub": "#98a3b5", "dim": "#6b7587", "icon": "#dfe6f0", "dark": True},
+    "Nord": {"bg": "#2e3440", "sidebar": "#292e39", "panel": "#2b313c", "card": "#3b4252",
+             "field": "#3b4252", "menu": "#3b4252", "dialog": "#343a46", "text": "#eceff4",
+             "sub": "#aab3c5", "dim": "#7b8496", "icon": "#d8dee9", "dark": True},
+    "OLED Black": {"bg": "#000000", "sidebar": "#070707", "panel": "#0a0a0a", "card": "#161616",
+                   "field": "#141414", "menu": "#171717", "dialog": "#111111", "text": "#f2f2f2",
+                   "sub": "#9b9b9b", "dim": "#666666", "icon": "#dddddd", "dark": True},
+    "Light": {"bg": "#f4f4f5", "sidebar": "#eaeaec", "panel": "#efeff1", "card": "#ffffff",
+              "field": "#ffffff", "menu": "#ffffff", "dialog": "#fafafa", "text": "#1c1c1e",
+              "sub": "#5f6368", "dim": "#9aa0a6", "icon": "#3c4043", "dark": False},
+}
+ACCENTS = ["#2d7ff9", "#0ea5e9", "#14b8a6", "#22c55e", "#a855f7", "#ec4899", "#ef4444",
+           "#f97316", "#eab308", "#64748b"]
+QA_COLORS = {"PICTURES": "#5b8def", "MUSIC": "#3b6cf0", "VIDEOS": "#7c5cf5",
+             "DOWNLOAD": "#14b8a6", "DOCUMENTS": "#3b82f6"}
+
+DEFAULT_CFG = {
+    "theme": "Dark Grey", "accent": "#2d7ff9", "viewMode": "grid", "zoom": 72,
+    "showDetails": True, "builtinFolders": True, "sidebarWidth": 250, "customTitlebar": True,
+    "roundedCorners": True, "winW": 1400, "winH": 840, "maximized": False,
+    "singleClick": False, "dropAction": "ask", "foldersFirst": True, "startIn": "home",
+    "lastLocation": "", "showQuickAccess": True,
+    "sbRecent": True, "sbStarred": True, "sbNetwork": True, "sbPinned": True, "sbCloud": True,
+    "sbTags": True, "sbUnmounted": True,
+    "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
+}
+REMOTE_SCHEMES = ("smb", "sftp", "ftp", "ftps", "webdav", "webdavs", "nfs", "fish", "mtp", "afc")
+REMOTE_RE = re.compile(r"^(%s)://" % "|".join(REMOTE_SCHEMES), re.I)
+
+
+def _rgb(c):
+    c = c.lstrip("#")[-6:]
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def mix(a, b, t):
+    ra, rb = _rgb(a), _rgb(b)
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ra, rb))
+
+
+def build_theme(name, accent):
+    t = dict(THEMES.get(name) or THEMES["Dark Grey"])
+    dark = t["dark"]
+    a = accent if re.fullmatch(r"#[0-9a-fA-F]{6}", accent or "") else "#2d7ff9"
+    if dark:
+        t.update({"line": "#16ffffff", "hover": "#10ffffff", "press": "#1fffffff",
+                  "border": "#1cffffff", "track": "#26ffffff", "fieldBorder": "#1fffffff",
+                  "scrim": "#80000000"})
+    else:
+        t.update({"line": "#16000000", "hover": "#0b000000", "press": "#18000000",
+                  "border": "#1c000000", "track": "#22000000", "fieldBorder": "#26000000",
+                  "scrim": "#59000000"})
+    t.update({
+        "name": name if name in THEMES else "Dark Grey",
+        "accent": a,
+        "accentHover": mix(a, "#ffffff", 0.15),
+        "accentPress": mix(a, "#000000", 0.15),
+        "accentSoft": "#" + ("40" if dark else "2e") + a[1:],
+        "accentBorder": "#" + "99" + a[1:],
+        "accentText": mix(a, "#ffffff", 0.25) if dark else mix(a, "#000000", 0.15),
+        "danger": "#e5484d", "dangerHover": "#f05a5f", "star": "#f5c542",
+        "toast": mix(t["card"], "#ffffff" if dark else "#000000", 0.06),
+    })
+    tints = {}
+    for k, col in QA_COLORS.items():
+        tints[k] = [mix(t["card"], col, 0.30 if dark else 0.16), mix(t["card"], col, 0.14 if dark else 0.07)]
+    t["tints"] = tints
+    return t
+
+
+ARCHIVE_HINTS = ("zip", "tar", "compressed", "archive", "7z", "rar", "xz", "bzip", "gzip", "zstd")
+DOC_HINTS = ("pdf", "document", "spreadsheet", "presentation", "msword", "ms-excel", "ms-powerpoint",
+             "opendocument", "officedocument", "rtf", "epub")
+
+
+# ----------------------------------------------------------------- helpers
+
+def human_size(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if n < 1024 or unit == "PB":
+            if unit == "B":
+                return f"{int(n)} B"
+            return f"{n:.1f} {unit}" if n < 10 else f"{n:.0f} {unit}"
+        n /= 1024
+    return ""
+
+
+def rel_time(ts):
+    if not ts:
+        return ""
+    d = time.time() - ts
+    if d < 60:
+        return "Just now"
+    if d < 3600:
+        m = int(d // 60)
+        return f"{m} min ago"
+    if d < 86400:
+        h = int(d // 3600)
+        return f"{h} hour{'s' if h != 1 else ''} ago"
+    days = int(d // 86400)
+    if days == 1:
+        return "Yesterday"
+    if days < 30:
+        return f"{days} days ago"
+    return datetime.datetime.fromtimestamp(ts).strftime("%d %b %Y")
+
+
+def nice_date(ts):
+    if not ts:
+        return "—"
+    dt = datetime.datetime.fromtimestamp(ts)
+    today = datetime.date.today()
+    if dt.date() == today:
+        return "Today, " + dt.strftime("%H:%M")
+    if dt.date() == today - datetime.timedelta(days=1):
+        return "Yesterday, " + dt.strftime("%H:%M")
+    return dt.strftime("%d %b %Y, %H:%M")
+
+
+def natural_key(s):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", s.casefold())]
+
+
+def unique_path(path):
+    if not os.path.lexists(path):
+        return path
+    base, name = os.path.split(path)
+    stem, ext = os.path.splitext(name)
+    if name.startswith(".") and stem == name:
+        ext = ""
+    i = 1
+    while True:
+        cand = os.path.join(base, f"{stem} ({i}){ext}")
+        if not os.path.lexists(cand):
+            return cand
+        i += 1
+
+
+def qba_str(x):
+    try:
+        return bytes(x.data()).decode(errors="ignore")
+    except Exception:
+        return str(x)
+
+
+def read_user_dirs():
+    dirs = {}
+    f = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / "user-dirs.dirs"
+    try:
+        for line in f.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("XDG_") and "=" in line:
+                k, v = line.split("=", 1)
+                v = v.strip().strip('"').replace("$HOME", HOME)
+                dirs[k[4:-4]] = v.rstrip("/")
+    except OSError:
+        pass
+    defaults = {"DESKTOP": "Desktop", "DOCUMENTS": "Documents", "DOWNLOAD": "Downloads",
+                "MUSIC": "Music", "PICTURES": "Pictures", "VIDEOS": "Videos",
+                "TEMPLATES": "Templates", "PUBLICSHARE": "Public"}
+    for k, d in defaults.items():
+        dirs.setdefault(k, os.path.join(HOME, d))
+    return dirs
+
+
+USER_DIRS = read_user_dirs()
+SPECIAL_ICONS = {
+    HOME: "user-home",
+    USER_DIRS["DESKTOP"]: "user-desktop",
+    USER_DIRS["DOCUMENTS"]: "folder-documents",
+    USER_DIRS["DOWNLOAD"]: "folder-download",
+    USER_DIRS["MUSIC"]: "folder-music",
+    USER_DIRS["PICTURES"]: "folder-pictures",
+    USER_DIRS["VIDEOS"]: "folder-videos",
+    USER_DIRS["TEMPLATES"]: "folder-templates",
+    USER_DIRS["PUBLICSHARE"]: "folder-publicshare",
+}
+
+
+def app_dirs():
+    dirs = [DATA_HOME] + os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    out = []
+    for d in dirs:
+        if d:
+            p = os.path.join(d, "applications")
+            if p not in out and os.path.isdir(p):
+                out.append(p)
+    return out
+
+
+def parse_desktop(path):
+    cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+    cp.optionxform = str
+    try:
+        cp.read(path, encoding="utf-8")
+    except Exception:
+        return None
+    if not cp.has_section("Desktop Entry"):
+        return None
+    s = cp["Desktop Entry"]
+    if s.get("Hidden", "false").lower() == "true":
+        return None
+    return {"name": s.get("Name", os.path.basename(path)), "icon": s.get("Icon", ""),
+            "exec": s.get("Exec", ""), "path": path}
+
+
+def find_desktop(did):
+    for d in app_dirs():
+        p = os.path.join(d, did)
+        if os.path.isfile(p):
+            return p
+        # vendor prefix: kde-foo.desktop -> kde/foo.desktop
+        if "-" in did:
+            p2 = os.path.join(d, *did.split("-", 1))
+            if os.path.isfile(p2):
+                return p2
+    return None
+
+
+def read_mime_lists():
+    defaults, added, removed = {}, {}, {}
+    cfg = os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))
+    files = [os.path.join(cfg, "kde-mimeapps.list"), os.path.join(cfg, "mimeapps.list"),
+             os.path.join(DATA_HOME, "applications", "mimeapps.list"), "/etc/xdg/mimeapps.list",
+             "/usr/share/applications/mimeapps.list"]
+    for f in files:
+        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+        cp.optionxform = str
+        try:
+            cp.read(f, encoding="utf-8")
+        except Exception:
+            continue
+        for sec, target in (("Default Applications", defaults), ("Added Associations", added),
+                            ("Removed Associations", removed)):
+            if cp.has_section(sec):
+                for k, v in cp[sec].items():
+                    target.setdefault(k, [])
+                    target[k] += [x for x in v.split(";") if x]
+    return defaults, added, removed
+
+
+def read_mime_cache():
+    cache = {}
+    for d in app_dirs():
+        f = os.path.join(d, "mimeinfo.cache")
+        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+        cp.optionxform = str
+        try:
+            cp.read(f, encoding="utf-8")
+        except Exception:
+            continue
+        if cp.has_section("MIME Cache"):
+            for k, v in cp["MIME Cache"].items():
+                cache.setdefault(k, [])
+                cache[k] += [x for x in v.split(";") if x]
+    return cache
+
+
+def build_exec(exec_, path, name, icon, desktop_path):
+    url = QUrl.fromLocalFile(path).toString()
+    try:
+        args = shlex.split(exec_)
+    except ValueError:
+        args = exec_.split()
+    out, used = [], False
+    for a in args:
+        if a in ("%f", "%F"):
+            out.append(path); used = True; continue
+        if a in ("%u", "%U"):
+            out.append(url); used = True; continue
+        if a == "%i":
+            if icon:
+                out += ["--icon", icon]
+            continue
+        if a == "%c":
+            out.append(name); continue
+        if a == "%k":
+            out.append(desktop_path); continue
+        if len(a) == 2 and a.startswith("%") and a != "%%":
+            continue
+        if "%f" in a or "%u" in a:
+            used = True
+        a = a.replace("%f", path).replace("%F", path).replace("%u", url).replace("%U", url).replace("%%", "%")
+        out.append(a)
+    if not used:
+        out.append(path)
+    return out
+
+
+def recent_paths(limit=200):
+    items = []
+    xbel = os.path.join(DATA_HOME, "recently-used.xbel")
+    try:
+        root = ET.parse(xbel).getroot()
+        for b in root.iter("bookmark"):
+            href = b.get("href", "")
+            if not href.startswith("file://"):
+                continue
+            ts = b.get("modified") or b.get("visited") or b.get("added") or ""
+            try:
+                t = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+            except Exception:
+                t = 0
+            items.append((t, QUrl(href).toLocalFile()))
+    except Exception:
+        pass
+    rdir = os.path.join(DATA_HOME, "RecentDocuments")
+    try:
+        for f in os.scandir(rdir):
+            if not f.name.endswith(".desktop"):
+                continue
+            try:
+                for line in open(f.path, encoding="utf-8", errors="ignore"):
+                    if line.startswith("URL="):
+                        u = line[4:].strip().replace("$HOME", HOME)
+                        p = QUrl(u).toLocalFile() if u.startswith("file:") else u
+                        items.append((f.stat().st_mtime, p))
+                        break
+            except OSError:
+                pass
+    except OSError:
+        pass
+    items.sort(key=lambda x: x[0], reverse=True)
+    out, seen = [], set()
+    for _, p in items:
+        if not p or p in seen or not os.path.exists(p):
+            continue
+        seen.add(p)
+        out.append(p)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:4]) or (0,)
+
+
+def http_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"User-Agent": f"Harbour/{APP_VERSION}",
+                                               "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def scan_block_devices():
+    """Return (unmounted partitions, {devpath: hotplug}) using lsblk."""
+    cols = "NAME,PATH,LABEL,SIZE,FSTYPE,MOUNTPOINTS,TYPE,HOTPLUG,RM,PARTTYPENAME"
+    data = None
+    for c in (cols, cols.replace("MOUNTPOINTS", "MOUNTPOINT")):
+        try:
+            r = subprocess.run(["lsblk", "-J", "-b", "-o", c], capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                data = json.loads(r.stdout)
+                break
+        except Exception:
+            pass
+    if not data:
+        return [], {}
+
+    def walk(nodes, parent_hot=False):
+        for n in nodes or []:
+            hot = bool(n.get("hotplug")) or bool(n.get("rm")) or parent_hot
+            yield n, hot
+            yield from walk(n.get("children"), hot)
+
+    unmounted, hot_map = [], {}
+    for n, hot in walk(data.get("blockdevices")):
+        path = n.get("path") or ("/dev/" + n.get("name", ""))
+        hot_map[path] = hot
+        if n.get("type") not in ("part", "disk", "crypt", "lvm", "md"):
+            continue
+        fs = (n.get("fstype") or "").lower()
+        if not fs or fs in ("swap", "crypto_luks", "lvm2_member", "linux_raid_member", "zfs_member",
+                            "bitlocker", "iso9660_hybrid"):
+            continue
+        mps = n.get("mountpoints")
+        if mps is None:
+            mps = [n.get("mountpoint")]
+        if any(m for m in mps):
+            continue
+        if (n.get("parttypename") or "") in ("EFI System", "Microsoft reserved", "BIOS boot",
+                                             "Windows recovery environment", "Linux swap"):
+            continue
+        if n.get("name", "").startswith(("zram", "loop")):
+            continue
+        size = int(n.get("size") or 0)
+        if size < 64 * 1024 * 1024:
+            continue
+        label = n.get("label") or f"{human_size(size)} Volume"
+        unmounted.append({"name": label, "path": "", "device": path, "mounted": False,
+                          "removable": hot, "canUnmount": False,
+                          "icon": "drive-removable-media" if hot else "drive-harddisk",
+                          "freeText": f"{human_size(size)} · Not mounted", "used": -1, "fs": fs})
+    return unmounted, hot_map
+
+
+def _avahi_unescape(s):
+    return re.sub(r"\\(\d{3})", lambda m: chr(int(m.group(1))), s)
+
+
+def discover_hosts():
+    """Find SMB / SFTP servers on the LAN via Avahi (mDNS)."""
+    if not shutil.which("avahi-browse"):
+        return []
+    me = socket.gethostname().split(".")[0].lower()
+    found = {}
+    for svc, scheme in (("_smb._tcp", "smb"), ("_sftp-ssh._tcp", "sftp")):
+        try:
+            r = subprocess.run(["avahi-browse", "-rtpk", svc], capture_output=True, text=True, timeout=8)
+        except Exception:
+            continue
+        for line in r.stdout.splitlines():
+            p = line.split(";")
+            if len(p) < 9 or p[0] != "=":
+                continue
+            name, host, addr = _avahi_unescape(p[3]), p[6], p[7]
+            if host.split(".")[0].lower() == me:
+                continue
+            key = (scheme, host.lower())
+            if key in found and p[2] != "IPv4":
+                continue
+            found[key] = {"name": name, "host": host, "addr": addr, "scheme": scheme}
+    return sorted(found.values(), key=lambda h: (h["name"].lower(), h["scheme"]))
+
+
+def kiofuse_mount(url):
+    """Ask KDE's kio-fuse to expose a remote URL as a local folder. Returns (path, error)."""
+    cmds = [["gdbus", "call", "--session", "--dest", "org.kde.KIOFuse", "--object-path", "/org/kde/KIOFuse",
+             "--method", "org.kde.KIOFuse.VFS.mountUrl", url],
+            ["qdbus6", "org.kde.KIOFuse", "/org/kde/KIOFuse", "org.kde.KIOFuse.VFS.mountUrl", url],
+            ["qdbus", "org.kde.KIOFuse", "/org/kde/KIOFuse", "org.kde.KIOFuse.VFS.mountUrl", url]]
+    err = "Install kio-fuse to open network folders:  sudo pacman -S kio-fuse kio-extras"
+    for c in cmds:
+        if not shutil.which(c[0]):
+            continue
+        try:
+            r = subprocess.run(c, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            return None, "The server didn't respond in time"
+        except Exception as ex:
+            err = str(ex)
+            continue
+        out = r.stdout.strip()
+        if r.returncode == 0:
+            m = re.search(r"'(/[^']+)'", out)
+            path = m.group(1) if m else (out.splitlines()[-1].strip() if out else "")
+            if path.startswith("/") and os.path.isdir(path):
+                return path, None
+            err = "The server was reached but the folder couldn't be opened"
+        else:
+            msg = (r.stderr or out).strip()
+            if "ServiceUnknown" in msg or "not provided" in msg or "No such" in msg:
+                err = "kio-fuse isn't installed:  sudo pacman -S kio-fuse kio-extras"
+            elif msg:
+                last = msg.splitlines()[-1]
+                last = re.sub(r"^.*Error[^:]*:\s*", "", last)
+                err = last[:200] or err
+                if "ccess" in last or "denied" in last.lower() or "uthentic" in last:
+                    err = "Access denied — use Connect to Server and enter a username and password"
+            break
+    return None, err
+
+
+def smb_shares(host):
+    """List shares on an SMB host. Returns (names, error)."""
+    if shutil.which("smbclient"):
+        try:
+            r = subprocess.run(["smbclient", "-L", "//" + host, "-N", "-g"], capture_output=True, text=True, timeout=15)
+            shares = [l.split("|")[1] for l in r.stdout.splitlines() if l.startswith("Disk|") and l.count("|") >= 2]
+            shares = [x for x in shares if not x.endswith("$")]
+            if shares:
+                return shares, None
+        except Exception:
+            pass
+    path, err = kiofuse_mount(f"smb://{host}/")
+    if path:
+        try:
+            return sorted(n for n in os.listdir(path) if not n.endswith("$")), None
+        except OSError as ex:
+            return None, ex.strerror or str(ex)
+    return None, err
+
+
+def strip_password(url):
+    return re.sub(r"(://[^/@:]+):[^/@]*@", r"\1@", url)
+
+
+# ----------------------------------------------------------------- icons
+
+class IconProvider(QQuickImageProvider):
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Pixmap)
+
+    def requestPixmap(self, id_, size, requestedSize):
+        name = id_.split("?")[0]
+        w = requestedSize.width() if requestedSize.width() > 0 else 64
+        h = requestedSize.height() if requestedSize.height() > 0 else w
+        icon = QIcon.fromTheme(name)
+        if icon.isNull():
+            fallback = "folder" if name.startswith(("folder", "user-")) else "text-x-generic"
+            icon = QIcon.fromTheme(fallback)
+        pm = icon.pixmap(w, h)
+        try:
+            size.setWidth(pm.width())
+            size.setHeight(pm.height())
+        except Exception:
+            pass
+        return pm
+
+
+# ----------------------------------------------------------------- model
+
+ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
+         "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
+         "tagColors", "origPath", "hidden"]
+ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
+
+
+class FileModel(QAbstractListModel):
+    countChanged = Signal()
+    selectionChanged = Signal()
+
+    def __init__(self, backend):
+        super().__init__()
+        self.b = backend
+        self._all = []
+        self._items = []
+        self._sel = set()
+        self._anchor = -1
+        self._current = -1
+        self.sort_key = "name"
+        self.sort_desc = False
+        self.type_filter = "all"
+        self.show_hidden = False
+        self.folders_first = True
+
+    # Qt API
+    def roleNames(self):
+        return {ROLE_BASE + i: QByteArray(r.encode()) for i, r in enumerate(ROLES)}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._items)
+
+    def data(self, index, role=int(Qt.ItemDataRole.DisplayRole)):
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        e = self._items[index.row()]
+        i = int(role) - ROLE_BASE
+        if i < 0 or i >= len(ROLES):
+            if int(role) == int(Qt.ItemDataRole.DisplayRole):
+                return e["name"]
+            return None
+        key = ROLES[i]
+        if key == "selected":
+            return e["path"] in self._sel
+        if key == "starred":
+            return self.b.is_starred(e["path"])
+        if key == "tagColors":
+            return self.b.tag_colors(e["path"])
+        return e.get(key, "")
+
+    # data management
+    def set_entries(self, entries, keep_selection=False):
+        self.beginResetModel()
+        self._all = entries
+        if not keep_selection:
+            self._sel = set()
+            self._anchor = -1
+            self._current = -1
+        self._apply()
+        if keep_selection:
+            paths = {e["path"] for e in self._items}
+            self._sel &= paths
+            if self._current >= len(self._items):
+                self._current = -1
+        self.endResetModel()
+        self.countChanged.emit()
+        self.selectionChanged.emit()
+
+    def append_entries(self, entries):
+        self._all += entries
+        self.beginResetModel()
+        self._apply()
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def resort(self):
+        cur = self._items[self._current]["path"] if 0 <= self._current < len(self._items) else None
+        self.beginResetModel()
+        self._apply()
+        self._current = -1
+        if cur:
+            for i, e in enumerate(self._items):
+                if e["path"] == cur:
+                    self._current = i
+        self.endResetModel()
+        self.countChanged.emit()
+        self.selectionChanged.emit()
+
+    def _apply(self):
+        items = self._all
+        if not self.show_hidden:
+            items = [e for e in items if not e.get("hidden")]
+        f = self.type_filter
+        if f != "all":
+            def ok(e):
+                m = e["mime"]
+                if f == "folders":
+                    return e["isDir"]
+                if f == "images":
+                    return m.startswith("image/")
+                if f == "audio":
+                    return m.startswith("audio/")
+                if f == "video":
+                    return m.startswith("video/")
+                if f == "documents":
+                    return (not e["isDir"]) and (m.startswith("text/") or any(h in m for h in DOC_HINTS))
+                if f == "archives":
+                    return (not e["isDir"]) and any(h in m for h in ARCHIVE_HINTS)
+                return True
+            items = [e for e in items if ok(e)]
+        k = self.sort_key
+        if k == "modified":
+            keyf = lambda e: e["modified"]
+        elif k == "size":
+            keyf = lambda e: e["size"]
+        elif k == "type":
+            keyf = lambda e: (e["mimeComment"].casefold(), natural_key(e["name"]))
+        else:
+            keyf = lambda e: natural_key(e["name"])
+        if self.folders_first:
+            dirs = sorted([e for e in items if e["isDir"]], key=keyf, reverse=self.sort_desc)
+            files = sorted([e for e in items if not e["isDir"]], key=keyf, reverse=self.sort_desc)
+            self._items = dirs + files
+        else:
+            self._items = sorted(items, key=keyf, reverse=self.sort_desc)
+
+    def entry(self, row):
+        if 0 <= row < len(self._items):
+            return self._items[row]
+        return None
+
+    def _refresh_rows(self):
+        if self._items:
+            self.dataChanged.emit(self.index(0), self.index(len(self._items) - 1),
+                                  [ROLE_BASE + ROLES.index("selected")])
+        self.selectionChanged.emit()
+
+    def refresh_decorations(self):
+        if self._items:
+            self.dataChanged.emit(self.index(0), self.index(len(self._items) - 1),
+                                  [ROLE_BASE + ROLES.index("starred"), ROLE_BASE + ROLES.index("tagColors")])
+
+    # properties
+    def _count(self):
+        return len(self._items)
+    count = Property(int, _count, notify=countChanged)
+
+    def _sel_count(self):
+        return len(self._sel)
+    selectedCount = Property(int, _sel_count, notify=selectionChanged)
+
+    def _current_row(self):
+        return self._current
+    currentRow = Property(int, _current_row, notify=selectionChanged)
+
+    def _sel_size(self):
+        total = sum(e["size"] for e in self._items if e["path"] in self._sel and not e["isDir"])
+        return human_size(total) if total else ""
+    selectedSizeText = Property(str, _sel_size, notify=selectionChanged)
+
+    # selection slots
+    @Slot(int, bool, bool)
+    def click(self, row, ctrl, shift):
+        if not (0 <= row < len(self._items)):
+            return
+        path = self._items[row]["path"]
+        if shift and self._anchor >= 0:
+            a, b = sorted((self._anchor, row))
+            if not ctrl:
+                self._sel = set()
+            for i in range(a, b + 1):
+                self._sel.add(self._items[i]["path"])
+        elif ctrl:
+            if path in self._sel:
+                self._sel.discard(path)
+            else:
+                self._sel.add(path)
+            self._anchor = row
+        else:
+            self._sel = {path}
+            self._anchor = row
+        self._current = row
+        self._refresh_rows()
+
+    @Slot(int)
+    def ensureSelected(self, row):
+        if 0 <= row < len(self._items):
+            if self._items[row]["path"] not in self._sel:
+                self.click(row, False, False)
+            else:
+                self._current = row
+                self.selectionChanged.emit()
+
+    @Slot()
+    def selectAll(self):
+        self._sel = {e["path"] for e in self._items}
+        self._refresh_rows()
+
+    @Slot()
+    def clearSelection(self):
+        self._sel = set()
+        self._current = -1
+        self._anchor = -1
+        self._refresh_rows()
+
+    @Slot(int, bool)
+    def moveCurrent(self, delta, shift):
+        if not self._items:
+            return
+        row = self._current if self._current >= 0 else (-1 if delta > 0 else len(self._items))
+        row = max(0, min(len(self._items) - 1, row + delta))
+        if shift:
+            if self._anchor < 0:
+                self._anchor = max(0, self._current)
+            self.click(row, False, True)
+        else:
+            self.click(row, False, False)
+
+    @Slot(str)
+    def selectPath(self, path):
+        for i, e in enumerate(self._items):
+            if e["path"] == path:
+                self.click(i, False, False)
+                return
+
+    @Slot(result="QVariantList")
+    def selectedPaths(self):
+        return [e["path"] for e in self._items if e["path"] in self._sel]
+
+    @Slot(result=str)
+    def selectedUris(self):
+        return "".join(QUrl.fromLocalFile(p).toString() + "\r\n" for p in self.selectedPaths())
+
+    @Slot(int, result="QVariantMap")
+    def get(self, row):
+        e = self.entry(row)
+        return dict(e) if e else {}
+
+
+# ----------------------------------------------------------------- backend
+
+class Backend(QObject):
+    locationChanged = Signal()
+    devicesChanged = Signal()
+    tagsChanged = Signal()
+    quickAccessChanged = Signal()
+    detailsChanged = Signal()
+    busyChanged = Signal()
+    clipboardChanged = Signal()
+    optionsChanged = Signal()
+    errorMessage = Signal(str)
+    infoMessage = Signal(str)
+    folderSizeReady = Signal(str, str)
+    renameRequested = Signal(str)
+    cfgChanged = Signal()
+    pinnedChanged = Signal()
+    updateChanged = Signal()
+    viewChanged = Signal()
+
+    _searchBatch = Signal(int, object)
+    _searchDone = Signal(int)
+    _opDone = Signal(str, object)
+    _opProgress = Signal(str, float)
+    _sizeDone = Signal(str, str)
+    _updResult = Signal(object)
+    _updProgress = Signal(float)
+    _netBatch = Signal(int, object)
+    _remoteReady = Signal(str, str, str)
+
+    def __init__(self, start_path):
+        super().__init__()
+        self.mdb = QMimeDatabase()
+        self._icon_cache = {}
+        self._img_formats = {qba_str(f).lower() for f in QImageReader.supportedImageFormats()}
+        self.state = self._load_state()
+        self._theme = build_theme(self.state["cfg"]["theme"], self.state["cfg"]["accent"])
+        self._save_timer = QTimer(singleShot=True, interval=500)
+        self._save_timer.timeout.connect(self._save_state)
+        self._procs = []
+        self._upd_state, self._upd_info, self._upd_progress, self._upd_silent = "idle", {}, 0.0, False
+        self.files = FileModel(self)
+        self.files.folders_first = self.state["cfg"]["foldersFirst"]
+        self.files.sort_key = self.state.get("sortKey", "name")
+        self.files.sort_desc = self.state.get("sortDesc", False)
+        self.files.show_hidden = self.state.get("showHidden", False)
+        self.files.selectionChanged.connect(self._update_details)
+
+        self._location = ""
+        self._back, self._fwd = [], []
+        self._search_query = ""
+        self._search_gen = 0
+        self._searching = False
+        self._busy = False
+        self._progress = 0.0
+        self._op_text = ""
+        self._details = {}
+        self._devices, self._cloud, self._network = [], [], []
+        self._quick = []
+
+        self.watcher = QFileSystemWatcher()
+        self.watcher.directoryChanged.connect(lambda _: self._reload_timer.start())
+        self._reload_timer = QTimer(singleShot=True, interval=350)
+        self._reload_timer.timeout.connect(lambda: self._load(keep=True))
+
+        self._searchBatch.connect(self._on_search_batch)
+        self._searchDone.connect(self._on_search_done)
+        self._opDone.connect(self._on_op_done)
+        self._opProgress.connect(self._on_op_progress)
+        self._sizeDone.connect(self.folderSizeReady)
+        self._updResult.connect(self._on_upd_result)
+        self._netBatch.connect(self._on_net_batch)
+        self._remoteReady.connect(self._on_remote_ready)
+        self._remote_roots = {}
+        self._view = {}
+        self._updProgress.connect(self._on_upd_progress)
+
+        QGuiApplication.clipboard().dataChanged.connect(self.clipboardChanged)
+
+        self._dev_timer = QTimer(interval=5000)
+        self._dev_timer.timeout.connect(self._scan_devices)
+        self._dev_timer.start()
+        self._scan_devices()
+        self._scan_quick_access()
+
+        if not start_path:
+            last = self.state["cfg"].get("lastLocation", "")
+            start_path = last if self.state["cfg"]["startIn"] == "last" and last and os.path.isdir(last) else HOME
+        self.navigate(start_path)
+        if self.state["cfg"]["autoCheckUpdates"]:
+            QTimer.singleShot(5000, lambda: self._check_updates(True))
+
+    # ---------------- persistent state
+    def _load_state(self):
+        # carry settings over from the old "Glass Files" name
+        old = CONFIG_DIR.parent / "glassfiles" / "state.json"
+        if not (CONFIG_DIR / "state.json").exists() and old.exists():
+            try:
+                CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(old, CONFIG_DIR / "state.json")
+            except OSError:
+                pass
+        try:
+            with open(CONFIG_DIR / "state.json", encoding="utf-8") as f:
+                s = json.load(f)
+        except Exception:
+            s = {}
+        s.setdefault("starred", [])
+        s.setdefault("tags", [dict(t) for t in DEFAULT_TAGS])
+        s.setdefault("tagged", {})
+        s.setdefault("pinned", [])
+        s.setdefault("folderViews", {})
+        s.setdefault("netPlaces", [])
+        cfg = s.setdefault("cfg", {})
+        for k, v in DEFAULT_CFG.items():
+            cfg.setdefault(k, v)
+        if cfg.get("updateRepo") == "flesheatingbug/glassfiles":
+            cfg["updateRepo"] = DEFAULT_REPO
+        return s
+
+    def _save_state(self):
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = CONFIG_DIR / "state.json.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.state, f, indent=1)
+            os.replace(tmp, CONFIG_DIR / "state.json")
+        except OSError:
+            pass
+
+    # ---------------- entries
+    def _folder_icon(self, path):
+        return SPECIAL_ICONS.get(path.rstrip("/") or "/", "folder")
+
+    def _mime_icon(self, mt):
+        name = mt.name()
+        if name in self._icon_cache:
+            return self._icon_cache[name]
+        icon = mt.iconName()
+        if not QIcon.hasThemeIcon(icon):
+            icon = mt.genericIconName()
+            if not QIcon.hasThemeIcon(icon):
+                icon = "text-x-generic"
+        self._icon_cache[name] = icon
+        return icon
+
+    def make_entry(self, path, name=None, st=None):
+        if name is None:
+            name = os.path.basename(path.rstrip("/")) or path
+        if st is None:
+            try:
+                st = os.stat(path)
+            except OSError:
+                try:
+                    st = os.lstat(path)
+                except OSError:
+                    return None
+        isdir = stat.S_ISDIR(st.st_mode)
+        if isdir:
+            mime, icon, comment = "inode/directory", self._folder_icon(path), "Folder"
+        else:
+            mt = self.mdb.mimeTypeForFile(path, QMimeDatabase.MatchMode.MatchExtension)
+            mime, icon, comment = mt.name(), self._mime_icon(mt), mt.comment()
+        suffix = os.path.splitext(name)[1][1:].lower()
+        return {
+            "name": name, "path": path, "url": QUrl.fromLocalFile(path).toString(), "isDir": isdir,
+            "size": 0 if isdir else st.st_size,
+            "sizeText": "" if isdir else human_size(st.st_size),
+            "modified": st.st_mtime, "modifiedText": nice_date(st.st_mtime),
+            "relTime": rel_time(st.st_mtime), "iconName": icon,
+            "isImage": (not isdir) and mime.startswith("image/") and suffix in self._img_formats,
+            "isVideo": mime.startswith("video/"), "mime": mime, "mimeComment": comment,
+            "origPath": "", "hidden": name.startswith("."),
+        }
+
+    def _list_dir(self, path):
+        out = []
+        with os.scandir(path) as it:
+            for de in it:
+                try:
+                    st = de.stat(follow_symlinks=True)
+                except OSError:
+                    try:
+                        st = de.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                e = self.make_entry(de.path, de.name, st)
+                if e:
+                    out.append(e)
+        return out
+
+    def _list_paths(self, paths):
+        return [e for e in (self.make_entry(p) for p in paths) if e]
+
+    def _list_trash(self):
+        out = []
+        fdir = os.path.join(TRASH_DIR, "files")
+        idir = os.path.join(TRASH_DIR, "info")
+        try:
+            it = list(os.scandir(fdir))
+        except OSError:
+            return out
+        for de in it:
+            e = self.make_entry(de.path, de.name)
+            if not e:
+                continue
+            e["hidden"] = False
+            try:
+                cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+                cp.optionxform = str
+                cp.read(os.path.join(idir, de.name + ".trashinfo"), encoding="utf-8")
+                info = cp["Trash Info"]
+                e["origPath"] = unquote(info.get("Path", ""))
+                dd = info.get("DeletionDate", "")
+                if dd:
+                    t = datetime.datetime.fromisoformat(dd).timestamp()
+                    e["modified"] = t
+                    e["modifiedText"] = nice_date(t)
+                    e["relTime"] = rel_time(t)
+            except Exception:
+                pass
+            out.append(e)
+        return out
+
+    # ---------------- navigation
+    def _get_location(self):
+        return self._location
+    location = Property(str, _get_location, notify=locationChanged)
+
+    def _get_title(self):
+        loc = self._location
+        if self._search_query:
+            return f"Search: {self._search_query}"
+        if loc == HOME:
+            return "Home"
+        if loc == "/":
+            return "Local Disk"
+        if loc == "recent:":
+            return "Recent"
+        if loc == "starred:":
+            return "Starred"
+        if loc == "trash:":
+            return "Trash"
+        if loc == "network:":
+            return "Network"
+        if loc.startswith("network:"):
+            return re.sub(r"^\w+://", "", loc[8:]).strip("/")
+        root = self._remote_root_for(loc)
+        if root and loc == root:
+            return re.sub(r"^\w+://([^@/]*@)?", "", self._remote_roots[root]).strip("/")
+        if loc.startswith("tag:"):
+            return loc[4:]
+        return os.path.basename(loc.rstrip("/")) or loc
+    title = Property(str, _get_title, notify=locationChanged)
+
+    def _get_crumbs(self):
+        loc = self._location
+        if loc.startswith("network:") and loc != "network:":
+            return [{"name": "Network", "path": "network:", "icon": "network-workgroup"},
+                    {"name": self._get_title(), "path": loc, "icon": ""}]
+        root = self._remote_root_for(loc)
+        if root:
+            url = self._remote_roots[root]
+            crumbs = [{"name": "Network", "path": "network:", "icon": "network-workgroup"}]
+            m = re.match(r"^smb://([^/@]*@)?([^/]+)", url)
+            if m:
+                crumbs.append({"name": m.group(2), "path": "network:smb://" + m.group(2), "icon": ""})
+            share = re.sub(r"^\w+://([^@/]*@)?", "", url).strip("/")
+            share = share.split("/", 1)[1] if m and "/" in share else share
+            crumbs.append({"name": share or url, "path": root, "icon": ""})
+            acc = root
+            for part in [x for x in loc[len(root):].split("/") if x]:
+                acc += "/" + part
+                crumbs.append({"name": part, "path": acc, "icon": ""})
+            return crumbs
+        if not loc.startswith("/"):
+            return [{"name": self._get_title(), "path": loc, "icon": self._place_icon(loc)}]
+        crumbs = []
+        if loc == HOME or loc.startswith(HOME + "/"):
+            crumbs.append({"name": "Home", "path": HOME, "icon": "user-home"})
+            rest = loc[len(HOME):].strip("/")
+            acc = HOME
+        else:
+            crumbs.append({"name": "Local Disk", "path": "/", "icon": "drive-harddisk"})
+            rest = loc.strip("/")
+            acc = ""
+        for part in [p for p in rest.split("/") if p]:
+            acc = acc + "/" + part
+            crumbs.append({"name": part, "path": acc, "icon": ""})
+        return crumbs
+    breadcrumbs = Property("QVariantList", _get_crumbs, notify=locationChanged)
+
+    def _place_icon(self, loc):
+        return {"recent:": "document-open-recent", "starred:": "starred", "trash:": "user-trash",
+                "network:": "network-workgroup"}.get(loc, "tag")
+
+    def _can_back(self):
+        return bool(self._back)
+    canBack = Property(bool, _can_back, notify=locationChanged)
+
+    def _can_fwd(self):
+        return bool(self._fwd)
+    canForward = Property(bool, _can_fwd, notify=locationChanged)
+
+    def _can_up(self):
+        return self._location.startswith("/") and self._location != "/"
+    canUp = Property(bool, _can_up, notify=locationChanged)
+
+    def _is_home(self):
+        return self._location == HOME and not self._search_query
+    isHome = Property(bool, _is_home, notify=locationChanged)
+
+    def _is_trash(self):
+        return self._location == "trash:"
+    isTrash = Property(bool, _is_trash, notify=locationChanged)
+
+    def _is_real(self):
+        return self._location.startswith("/")
+    isRealDir = Property(bool, _is_real, notify=locationChanged)
+
+    def _home_path(self):
+        return HOME
+    homePath = Property(str, _home_path, constant=True)
+
+    def _version(self):
+        return APP_VERSION
+    version = Property(str, _version, constant=True)
+
+    def _sq(self):
+        return self._search_query
+    searchQuery = Property(str, _sq, notify=locationChanged)
+
+    def _searching_get(self):
+        return self._searching
+    searching = Property(bool, _searching_get, notify=busyChanged)
+
+    def _empty_text(self):
+        loc = self._location
+        if self._search_query:
+            return "No matching files"
+        return {"recent:": "No recent files", "starred:": "Star files and folders to see them here",
+                "trash:": "Trash is empty",
+                "network:": "No computers found — use Connect to Server"}.get(
+            loc, "No files tagged " + loc[4:] if loc.startswith("tag:") else "This folder is empty")
+    emptyText = Property(str, _empty_text, notify=locationChanged)
+
+    @Slot(str)
+    def navigate(self, loc):
+        loc = (loc or "").strip()
+        if loc.startswith("file://"):
+            loc = QUrl(loc).toLocalFile()
+        if loc.startswith("~"):
+            loc = os.path.expanduser(loc)
+        if REMOTE_RE.match(loc):
+            self._open_remote(loc)
+            return
+        if loc.startswith("/"):
+            loc = os.path.normpath(loc)
+            if not os.path.isdir(loc):
+                if os.path.exists(loc):
+                    self.openPath(loc)
+                else:
+                    self.errorMessage.emit(f"Location not found: {loc}")
+                return
+            if not os.access(loc, os.R_OK | os.X_OK):
+                self.errorMessage.emit(f"Permission denied: {loc}")
+                return
+        if loc == self._location and not self._search_query:
+            self._load(keep=True)
+            return
+        if self._location:
+            self._back.append(self._location)
+            self._fwd.clear()
+        self._go(loc)
+
+    def _go(self, loc):
+        prev = self._location
+        self._location = loc
+        if loc.startswith("/"):
+            self.state["cfg"]["lastLocation"] = loc
+            self._save_timer.start()
+        self._search_query = ""
+        self._search_gen += 1
+        self._searching = False
+        if self.watcher.directories():
+            self.watcher.removePaths(self.watcher.directories())
+        if loc.startswith("/"):
+            self.watcher.addPath(loc)
+        elif loc == "trash:":
+            fdir = os.path.join(TRASH_DIR, "files")
+            if os.path.isdir(fdir):
+                self.watcher.addPath(fdir)
+        self._apply_view(resort=False)
+        self._load(keep=False)
+        # when going up, select the folder we came from
+        if prev.startswith(loc.rstrip("/") + "/"):
+            child = loc.rstrip("/") + "/" + prev[len(loc.rstrip("/")) + 1:].split("/")[0]
+            self.files.selectPath(child)
+        self.locationChanged.emit()
+        self.busyChanged.emit()
+
+    def _load(self, keep=False):
+        if self._search_query:
+            return
+        loc = self._location
+        try:
+            if loc.startswith("/"):
+                entries = self._list_dir(loc)
+            elif loc == "recent:":
+                entries = self._list_paths(recent_paths())
+            elif loc == "starred:":
+                entries = self._list_paths([p for p in self.state["starred"] if os.path.exists(p)])
+            elif loc == "trash:":
+                entries = self._list_trash()
+            elif loc.startswith("network:"):
+                entries = self._load_network(loc)
+            elif loc.startswith("tag:"):
+                t = loc[4:]
+                entries = self._list_paths([p for p, ts in self.state["tagged"].items()
+                                            if t in ts and os.path.exists(p)])
+            else:
+                entries = []
+        except OSError as ex:
+            self.errorMessage.emit(str(ex.strerror or ex))
+            entries = []
+        if loc in ("recent:", "starred:") or loc.startswith("tag:") or loc.startswith("network:"):
+            for e in entries:
+                e["hidden"] = False
+        self.files.set_entries(entries, keep_selection=keep)
+        if loc == HOME or keep:
+            self._scan_quick_access()
+        self._update_details()
+
+    @Slot()
+    def back(self):
+        if self._back:
+            self._fwd.append(self._location)
+            self._go(self._back.pop())
+
+    @Slot()
+    def forward(self):
+        if self._fwd:
+            self._back.append(self._location)
+            self._go(self._fwd.pop())
+
+    @Slot()
+    def up(self):
+        if self._can_up():
+            self.navigate(os.path.dirname(self._location.rstrip("/")) or "/")
+
+    @Slot()
+    def refresh(self):
+        self._scan_devices()
+        self._load(keep=True)
+
+    @Slot(int)
+    def activate(self, row):
+        e = self.files.entry(row)
+        if not e:
+            return
+        if self._location == "trash:":
+            self.infoMessage.emit("Restore the item to open it")
+            return
+        if e["isDir"]:
+            self.navigate(e["path"])
+        else:
+            self.openPath(e["path"])
+
+    @Slot(str)
+    def openPath(self, path):
+        if not path.startswith("/") or os.path.isdir(path):
+            self.navigate(path)
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            self.errorMessage.emit("No application can open this file")
+
+    @Slot()
+    def openSelected(self):
+        paths = self.files.selectedPaths()
+        dirs = [p for p in paths if os.path.isdir(p)]
+        if len(paths) == 1 and dirs:
+            self.navigate(dirs[0])
+            return
+        for p in paths:
+            if not os.path.isdir(p):
+                self.openPath(p)
+
+    # ---------------- search
+    @Slot(str)
+    def search(self, query):
+        query = query.strip()
+        self._search_gen += 1
+        gen = self._search_gen
+        if not query:
+            if self._search_query:
+                self._search_query = ""
+                self._searching = False
+                self._load(keep=False)
+                self.locationChanged.emit()
+                self.busyChanged.emit()
+            return
+        self._search_query = query
+        self._searching = True
+        self.files.set_entries([], keep_selection=False)
+        self.locationChanged.emit()
+        self.busyChanged.emit()
+        base = self._location if self._location.startswith("/") else HOME
+        show_hidden = self.files.show_hidden
+        threading.Thread(target=self._search_worker, args=(gen, base, query.casefold(), show_hidden),
+                         daemon=True).start()
+
+    def _search_worker(self, gen, base, q, show_hidden):
+        batch, total, last = [], 0, time.time()
+        for root, dirs, files in os.walk(base, onerror=lambda e: None):
+            if gen != self._search_gen:
+                return
+            if not show_hidden:
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for n in dirs + files:
+                if q in n.casefold() and (show_hidden or not n.startswith(".")):
+                    batch.append(os.path.join(root, n))
+            if batch and (len(batch) >= 200 or time.time() - last > 0.3):
+                self._searchBatch.emit(gen, batch)
+                total += len(batch)
+                batch, last = [], time.time()
+                if total >= 3000:
+                    break
+        if batch:
+            self._searchBatch.emit(gen, batch)
+        self._searchDone.emit(gen)
+
+    def _on_search_batch(self, gen, paths):
+        if gen == self._search_gen:
+            self.files.append_entries(self._list_paths(paths))
+
+    def _on_search_done(self, gen):
+        if gen == self._search_gen:
+            self._searching = False
+            self.busyChanged.emit()
+
+    # ---------------- view options
+    def _sort_key(self):
+        return self.files.sort_key
+    sortKey = Property(str, _sort_key, notify=optionsChanged)
+
+    def _sort_desc(self):
+        return self.files.sort_desc
+    sortDescending = Property(bool, _sort_desc, notify=optionsChanged)
+
+    def _type_filter(self):
+        return self.files.type_filter
+    typeFilter = Property(str, _type_filter, notify=optionsChanged)
+
+    def _show_hidden(self):
+        return self.files.show_hidden
+    showHidden = Property(bool, _show_hidden, notify=optionsChanged)
+
+    @Slot(str)
+    def setSortKey(self, k):
+        if self.files.sort_key == k:
+            key, desc = k, not self.files.sort_desc
+        else:
+            key, desc = k, k in ("modified", "size")
+        if self.state["cfg"]["perFolderView"]:
+            self._folder_view(True).update({"sortKey": key, "sortDesc": desc})
+        else:
+            self.state["sortKey"], self.state["sortDesc"] = key, desc
+        self._save_timer.start()
+        self._apply_view(resort=True)
+
+    # ---------------- per-folder view
+    def _folder_view(self, create=False):
+        fv = self.state["folderViews"]
+        loc = self._location
+        if create and loc not in fv:
+            fv[loc] = {}
+            while len(fv) > 3000:
+                fv.pop(next(iter(fv)))
+        return fv.get(loc)
+
+    def _apply_view(self, resort=False):
+        cfg = self.state["cfg"]
+        eff = {"viewMode": cfg["viewMode"], "zoom": cfg["zoom"],
+               "sortKey": self.state.get("sortKey", "name"), "sortDesc": self.state.get("sortDesc", False)}
+        fv = self._folder_view() if cfg["perFolderView"] else None
+        if fv:
+            eff.update(fv)
+        eff["custom"] = bool(fv)
+        self._view = eff
+        self.files.sort_key, self.files.sort_desc = eff["sortKey"], eff["sortDesc"]
+        if resort:
+            self.files.resort()
+        self.viewChanged.emit()
+        self.optionsChanged.emit()
+
+    def _get_view(self):
+        return self._view
+    view = Property("QVariantMap", _get_view, notify=viewChanged)
+
+    @Slot(str, "QVariant")
+    def setView(self, key, value):
+        if key not in ("viewMode", "zoom"):
+            return
+        if key == "zoom":
+            value = int(round(float(value)))
+        if self.state["cfg"]["perFolderView"]:
+            self._folder_view(True)[key] = value
+            self._save_timer.start()
+            self._apply_view()
+        else:
+            self.setCfg(key, value)
+
+    @Slot()
+    def resetFolderView(self):
+        if self.state["folderViews"].pop(self._location, None) is not None:
+            self._save_timer.start()
+        self._apply_view(resort=True)
+
+    @Slot()
+    def useViewAsDefault(self):
+        v = self._view
+        self.state["cfg"]["viewMode"], self.state["cfg"]["zoom"] = v["viewMode"], v["zoom"]
+        self.state["sortKey"], self.state["sortDesc"] = v["sortKey"], v["sortDesc"]
+        self.state["folderViews"] = {}
+        self._save_state()
+        self.cfgChanged.emit()
+        self._apply_view(resort=True)
+        self.infoMessage.emit("All folders now use this view")
+
+    @Slot(str)
+    def setTypeFilter(self, f):
+        self.files.type_filter = f
+        self.files.resort()
+        self.optionsChanged.emit()
+
+    @Slot(bool)
+    def setShowHidden(self, v):
+        self.files.show_hidden = v
+        self.state["showHidden"] = v
+        self._save_state()
+        self.files.resort()
+        self.optionsChanged.emit()
+
+    # ---------------- details
+    def _get_details(self):
+        return self._details
+    details = Property("QVariantMap", _get_details, notify=detailsChanged)
+
+    def _update_details(self):
+        e = self.files.entry(self.files._current) if self.files._sel else None
+        if e is None and self._location.startswith("/") and not self._search_query:
+            e = self.make_entry(self._location)
+            if e:
+                e["isCurrentFolder"] = True
+        if e is None:
+            self._details = {}
+            self.detailsChanged.emit()
+            return
+        d = dict(e)
+        p = e["path"]
+        if not p.startswith("/"):
+            d.update({"location": "Network", "locationPath": "", "createdText": "—", "dimensions": "",
+                      "typeLine": e["mimeComment"], "tags": [], "starred": False, "isCurrentFolder": False,
+                      "contains": "", "isRemote": True})
+            self._details = d
+            self.detailsChanged.emit()
+            return
+        parent = os.path.dirname(p.rstrip("/"))
+        d["location"] = e.get("origPath") and os.path.dirname(e["origPath"]) or (
+            "Home" if parent == HOME else (os.path.basename(parent) or "/"))
+        d["locationPath"] = os.path.dirname(e["origPath"]) if e.get("origPath") else parent
+        fi = QFileInfo(p)
+        bt = fi.birthTime()
+        d["createdText"] = nice_date(bt.toSecsSinceEpoch()) if bt.isValid() else "—"
+        d["dimensions"] = ""
+        if e["isImage"]:
+            r = QImageReader(p)
+            s = r.size()
+            if s.isValid():
+                d["dimensions"] = f"{s.width()} × {s.height()}"
+        if e["isDir"]:
+            try:
+                n = len(os.listdir(p))
+                d["contains"] = f"{n} item{'s' if n != 1 else ''}"
+            except OSError:
+                d["contains"] = "—"
+            d["typeLine"] = "Folder"
+        else:
+            d["typeLine"] = f"{e['mimeComment']} • {e['sizeText']}"
+        d["tags"] = [t for t in self.state["tags"] if t["name"] in self._file_tags(p)]
+        d["starred"] = self.is_starred(p)
+        d["isCurrentFolder"] = e.get("isCurrentFolder", False)
+        self._details = d
+        self.detailsChanged.emit()
+
+    # ---------------- quick access & devices
+    def _get_quick(self):
+        return self._quick
+    quickAccess = Property("QVariantList", _get_quick, notify=quickAccessChanged)
+
+    def _scan_quick_access(self):
+        out = []
+        for key, label, icon in (("PICTURES", "Pictures", "folder-pictures"), ("MUSIC", "Music", "folder-music"),
+                                 ("VIDEOS", "Videos", "folder-videos"), ("DOWNLOAD", "Downloads", "folder-download"),
+                                 ("DOCUMENTS", "Documents", "folder-documents")):
+            p = USER_DIRS[key]
+            if not os.path.isdir(p):
+                continue
+            latest, img, img_t = 0, "", 0
+            try:
+                latest = os.stat(p).st_mtime
+                with os.scandir(p) as it:
+                    for i, de in enumerate(it):
+                        if i > 400:
+                            break
+                        try:
+                            t = de.stat().st_mtime
+                        except OSError:
+                            continue
+                        latest = max(latest, t)
+                        if key == "PICTURES" and de.is_file():
+                            ext = os.path.splitext(de.name)[1][1:].lower()
+                            if ext in ("jpg", "jpeg", "png", "webp") and t > img_t:
+                                img, img_t = de.path, t
+            except OSError:
+                pass
+            out.append({"key": key, "name": label, "path": p, "icon": icon, "rel": rel_time(latest),
+                        "image": QUrl.fromLocalFile(img).toString() if img else ""})
+        self._quick = out
+        self.quickAccessChanged.emit()
+
+    def _get_devices(self):
+        return self._devices
+    devices = Property("QVariantList", _get_devices, notify=devicesChanged)
+
+    def _get_cloud(self):
+        return self._cloud
+    cloud = Property("QVariantList", _get_cloud, notify=devicesChanged)
+
+    def _scan_devices(self):
+        devs, net, cloud, by_dev = [], [], [], {}
+        for v in QStorageInfo.mountedVolumes():
+            try:
+                if not v.isValid() or not v.isReady():
+                    continue
+                root = v.rootPath()
+                fs = qba_str(v.fileSystemType())
+                dev = qba_str(v.device())
+            except Exception:
+                continue
+            if fs in SKIP_FS and root not in ("/",):
+                if not (fs == "vfat" and root.startswith(("/run/media", "/media", "/mnt"))):
+                    continue
+            if root.startswith(("/boot", "/efi", "/proc", "/sys", "/dev", "/snap", "/run/user",
+                                "/var", "/tmp", "/usr", "/opt", "/srv", "/root", "/.snapshots")):
+                continue
+            if root.startswith("/home") and root != "/home" and not root.startswith(HOME + "/"):
+                continue
+            total = v.bytesTotal()
+            free = v.bytesAvailable()
+            name = "Local Disk" if root == "/" else (v.displayName() or os.path.basename(root))
+            if name == root:
+                name = os.path.basename(root) or root
+            kind = "net" if fs in NETWORK_FS else ("cloud" if fs in CLOUD_FS else "disk")
+            if root.startswith(("/run/media", "/media")) and kind == "disk":
+                icon = "drive-removable-media"
+            elif kind == "net":
+                icon = "network-server"
+            elif kind == "cloud":
+                icon = "folder-cloud"
+            else:
+                icon = "drive-harddisk"
+            item = {"name": name, "path": root, "icon": icon, "fs": fs, "device": dev, "mounted": True,
+                    "removable": root.startswith(("/run/media", "/media")),
+                    "canUnmount": dev.startswith("/dev/") and root.startswith(("/run/media", "/media", "/mnt")),
+                    "used": (1 - free / total) if total else 0,
+                    "freeText": f"{human_size(free)} free of {human_size(total)}" if total else ""}
+            if kind == "net":
+                net.append(item)
+                devs.append(item)
+            elif kind == "cloud":
+                cloud.append(item)
+            else:
+                # btrfs subvolumes share a device: keep the shortest mount point
+                if dev in by_dev and len(by_dev[dev]["path"]) <= len(root):
+                    continue
+                by_dev[dev] = item
+        disks = sorted(by_dev.values(), key=lambda d: (d["path"] != "/", d["path"]))
+        unmounted, hot = scan_block_devices() if self.state["cfg"]["sbUnmounted"] else ([], {})
+        for d in disks:
+            if hot.get(d["device"]):
+                d["removable"] = True
+                if d["icon"] == "drive-harddisk" and d["path"] != "/":
+                    d["icon"] = "drive-removable-media"
+        devs = disks + devs + unmounted
+        for label, icon in (("Nextcloud", "folder-cloud"), ("ownCloud", "folder-cloud"),
+                            ("Dropbox", "folder-cloud"), ("OneDrive", "folder-cloud"),
+                            ("Google Drive", "folder-cloud"), ("GoogleDrive", "folder-cloud"),
+                            ("gdrive", "folder-cloud"), ("pCloudDrive", "folder-cloud"),
+                            ("MEGA", "folder-cloud"), ("Proton Drive", "folder-cloud")):
+            p = os.path.join(HOME, label)
+            if os.path.isdir(p) and not any(c["path"] == p for c in cloud):
+                pretty = {"GoogleDrive": "Google Drive", "gdrive": "Google Drive", "pCloudDrive": "pCloud"}.get(label, label)
+                cloud.append({"name": pretty, "path": p, "icon": icon, "freeText": "", "used": 0})
+        changed = (devs != self._devices or cloud != self._cloud or net != self._network)
+        self._devices, self._cloud, self._network = devs, cloud, net
+        if changed:
+            self.devicesChanged.emit()
+
+    # ---------------- starred & tags
+    def is_starred(self, path):
+        return path in self.state["starred"]
+
+    def _file_tags(self, path):
+        return self.state["tagged"].get(path, [])
+
+    def tag_colors(self, path):
+        names = self._file_tags(path)
+        return [t["color"] for t in self.state["tags"] if t["name"] in names]
+
+    def _get_tags(self):
+        return self.state["tags"]
+    tags = Property("QVariantList", _get_tags, notify=tagsChanged)
+
+    @Slot()
+    def toggleStarSelected(self):
+        paths = self.files.selectedPaths() or ([self._location] if self._location.startswith("/") else [])
+        if not paths:
+            return
+        star = not all(self.is_starred(p) for p in paths)
+        for p in paths:
+            if star and p not in self.state["starred"]:
+                self.state["starred"].append(p)
+            elif not star and p in self.state["starred"]:
+                self.state["starred"].remove(p)
+        self._save_state()
+        self.files.refresh_decorations()
+        if self._location == "starred:":
+            self._load(keep=True)
+        self._update_details()
+
+    @Slot(str, str)
+    def toggleTag(self, path, tag):
+        targets = self.files.selectedPaths()
+        if path not in targets:
+            targets = [path]
+        add = not all(tag in self._file_tags(p) for p in targets)
+        for p in targets:
+            cur = list(self._file_tags(p))
+            if add and tag not in cur:
+                cur.append(tag)
+            elif not add and tag in cur:
+                cur.remove(tag)
+            if cur:
+                self.state["tagged"][p] = cur
+            else:
+                self.state["tagged"].pop(p, None)
+            try:  # Dolphin/Baloo-compatible tags
+                if cur:
+                    os.setxattr(p, "user.xdg.tags", ",".join(cur).encode())
+                else:
+                    os.removexattr(p, "user.xdg.tags")
+            except (OSError, AttributeError):
+                pass
+        self._save_state()
+        self.files.refresh_decorations()
+        if self._location.startswith("tag:"):
+            self._load(keep=True)
+        self._update_details()
+
+    @Slot(str, result=str)
+    def addTag(self, name):
+        name = name.strip().replace(",", " ")
+        if not name:
+            return ""
+        if not any(t["name"].casefold() == name.casefold() for t in self.state["tags"]):
+            color = TAG_PALETTE[len(self.state["tags"]) % len(TAG_PALETTE)]
+            self.state["tags"].append({"name": name, "color": color})
+            self._save_state()
+            self.tagsChanged.emit()
+        return name
+
+    @Slot(str)
+    def removeTag(self, name):
+        self.state["tags"] = [t for t in self.state["tags"] if t["name"] != name]
+        for p in list(self.state["tagged"]):
+            ts = [t for t in self.state["tagged"][p] if t != name]
+            if ts:
+                self.state["tagged"][p] = ts
+            else:
+                del self.state["tagged"][p]
+        self._save_state()
+        self.tagsChanged.emit()
+        self.files.refresh_decorations()
+        if self._location == "tag:" + name:
+            self.navigate(HOME)
+
+    # ---------------- clipboard & file operations
+    def _can_paste(self):
+        md = QGuiApplication.clipboard().mimeData()
+        return bool(md and md.hasUrls() and self._location.startswith("/"))
+    canPaste = Property(bool, _can_paste, notify=clipboardChanged)
+
+    @Slot(bool)
+    def copySelected(self, cut):
+        paths = self.files.selectedPaths()
+        if not paths:
+            return
+        md = QMimeData()
+        md.setUrls([QUrl.fromLocalFile(p) for p in paths])
+        gnome = ("cut" if cut else "copy") + "\n" + "\n".join(QUrl.fromLocalFile(p).toString() for p in paths)
+        md.setData("x-special/gnome-copied-files", QByteArray(gnome.encode()))
+        md.setData("application/x-kde-cutselection", QByteArray(b"1" if cut else b"0"))
+        md.setText("\n".join(paths))
+        QGuiApplication.clipboard().setMimeData(md)
+        n = len(paths)
+        self.infoMessage.emit(f"{'Cut' if cut else 'Copied'} {n} item{'s' if n != 1 else ''}")
+
+    @Slot(str)
+    def copyText(self, text):
+        QGuiApplication.clipboard().setText(text)
+        self.infoMessage.emit("Copied to clipboard")
+
+    @Slot()
+    def paste(self):
+        if not self._location.startswith("/"):
+            return
+        md = QGuiApplication.clipboard().mimeData()
+        if not md or not md.hasUrls():
+            return
+        srcs = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+        cut = qba_str(md.data("application/x-kde-cutselection")).strip() == "1" or \
+            qba_str(md.data("x-special/gnome-copied-files")).startswith("cut")
+        self._start_op("move" if cut else "copy", srcs, self._location)
+        if cut:
+            QGuiApplication.clipboard().clear()
+
+    def _get_busy(self):
+        return self._busy
+    busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_progress(self):
+        return self._progress
+    progress = Property(float, _get_progress, notify=busyChanged)
+
+    def _get_op_text(self):
+        return self._op_text
+    opText = Property(str, _get_op_text, notify=busyChanged)
+
+    def _start_op(self, kind, srcs, dest=None):
+        if self._busy:
+            self.errorMessage.emit("Another operation is still running")
+            return
+        if not srcs:
+            return
+        self._busy = True
+        self._progress = 0.0
+        self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
+                         "trash": "Moving to Trash", "restore": "Restoring", "link": "Linking"}.get(kind, "Working") + "…"
+        self.busyChanged.emit()
+        threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest), daemon=True).start()
+
+    def _op_worker(self, kind, srcs, dest):
+        errors, done_paths = [], []
+        total = len(srcs)
+        for i, s in enumerate(srcs):
+            try:
+                if kind in ("copy", "move"):
+                    s_abs = os.path.abspath(s)
+                    d_abs = os.path.abspath(dest)
+                    if d_abs == s_abs or d_abs.startswith(s_abs + os.sep):
+                        raise OSError("Cannot copy a folder into itself")
+                    target = os.path.join(dest, os.path.basename(s_abs))
+                    if kind == "move" and os.path.dirname(s_abs) == d_abs:
+                        continue
+                    target = unique_path(target)
+                    if kind == "move":
+                        shutil.move(s_abs, target)
+                    elif os.path.isdir(s_abs) and not os.path.islink(s_abs):
+                        shutil.copytree(s_abs, target, symlinks=True)
+                    else:
+                        shutil.copy2(s_abs, target, follow_symlinks=False)
+                    done_paths.append(target)
+                elif kind == "link":
+                    s_abs = os.path.abspath(s)
+                    target = unique_path(os.path.join(dest, os.path.basename(s_abs)))
+                    os.symlink(s_abs, target)
+                    done_paths.append(target)
+                elif kind == "trash":
+                    r = QFile.moveToTrash(s)
+                    ok = r[0] if isinstance(r, tuple) else bool(r)
+                    if not ok:
+                        raise OSError("Could not move to Trash")
+                elif kind == "delete":
+                    if os.path.isdir(s) and not os.path.islink(s):
+                        shutil.rmtree(s)
+                    else:
+                        os.remove(s)
+                    if s.startswith(os.path.join(TRASH_DIR, "files") + "/"):
+                        info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
+                        if os.path.exists(info):
+                            os.remove(info)
+                elif kind == "restore":
+                    info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
+                    cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+                    cp.optionxform = str
+                    cp.read(info, encoding="utf-8")
+                    orig = unquote(cp["Trash Info"].get("Path", ""))
+                    if not orig:
+                        raise OSError("Original location unknown")
+                    os.makedirs(os.path.dirname(orig), exist_ok=True)
+                    target = unique_path(orig)
+                    shutil.move(s, target)
+                    os.remove(info)
+                    done_paths.append(target)
+            except Exception as ex:
+                msg = getattr(ex, "strerror", None) or str(ex)
+                errors.append(f"{os.path.basename(s)}: {msg}")
+            self._opProgress.emit(kind, (i + 1) / total)
+        self._opDone.emit(kind, {"errors": errors, "paths": done_paths})
+
+    def _on_op_progress(self, kind, frac):
+        self._progress = frac
+        self.busyChanged.emit()
+
+    def _on_op_done(self, kind, result):
+        self._busy = False
+        self.busyChanged.emit()
+        if result["errors"]:
+            extra = f" (+{len(result['errors']) - 1} more)" if len(result["errors"]) > 1 else ""
+            self.errorMessage.emit(result["errors"][0] + extra)
+        self._load(keep=True)
+        if kind in ("copy", "move", "link") and result["paths"] and \
+                os.path.dirname(result["paths"][-1]) == self._location:
+            self.files.selectPath(result["paths"][-1])
+        if kind == "restore" and result["paths"]:
+            n = len(result["paths"])
+            self.infoMessage.emit(f"Restored {n} item{'s' if n != 1 else ''}")
+
+    @Slot("QVariantList", bool)
+    def dropUrls(self, urls, move):
+        if not self._location.startswith("/"):
+            self.errorMessage.emit("Can't drop files here")
+            return
+        srcs = [QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u) for u in urls]
+        srcs = [p for p in srcs if p and os.path.exists(p)]
+        self._start_op("move" if move else "copy", srcs, self._location)
+
+    @Slot()
+    def trashSelected(self):
+        paths = self.files.selectedPaths()
+        if self._location == "trash:":
+            return
+        self._start_op("trash", paths)
+
+    @Slot()
+    def deleteSelected(self):
+        self._start_op("delete", self.files.selectedPaths())
+
+    @Slot()
+    def restoreSelected(self):
+        self._start_op("restore", self.files.selectedPaths())
+
+    @Slot()
+    def emptyTrash(self):
+        fdir = os.path.join(TRASH_DIR, "files")
+        try:
+            paths = [de.path for de in os.scandir(fdir)]
+        except OSError:
+            paths = []
+        self._start_op("delete", paths)
+
+    @Slot(str, str, result=bool)
+    def rename(self, path, new_name):
+        new_name = new_name.strip()
+        if not new_name or "/" in new_name or new_name in (".", ".."):
+            self.errorMessage.emit("Invalid name")
+            return False
+        target = os.path.join(os.path.dirname(path), new_name)
+        if target == path:
+            return True
+        if os.path.lexists(target):
+            self.errorMessage.emit(f"“{new_name}” already exists")
+            return False
+        try:
+            os.rename(path, target)
+        except OSError as ex:
+            self.errorMessage.emit(ex.strerror or str(ex))
+            return False
+        for lst in (self.state["starred"],):
+            if path in lst:
+                lst[lst.index(path)] = target
+        if path in self.state["tagged"]:
+            self.state["tagged"][target] = self.state["tagged"].pop(path)
+        self._save_state()
+        self._load(keep=False)
+        self.files.selectPath(target)
+        return True
+
+    @Slot(result=str)
+    def newFolder(self):
+        return self._new_item(True)
+
+    @Slot(result=str)
+    def newFile(self):
+        return self._new_item(False)
+
+    def _new_item(self, folder):
+        if not self._location.startswith("/"):
+            return ""
+        target = unique_path(os.path.join(self._location, "New Folder" if folder else "New File.txt"))
+        try:
+            if folder:
+                os.mkdir(target)
+            else:
+                open(target, "x").close()
+        except OSError as ex:
+            self.errorMessage.emit(ex.strerror or str(ex))
+            return ""
+        self._load(keep=False)
+        self.files.selectPath(target)
+        self.renameRequested.emit(target)
+        return target
+
+    # ---------------- open with, terminal, share
+    @Slot(str, result="QVariantList")
+    def appsFor(self, path):
+        if os.path.isdir(path):
+            mime = "inode/directory"
+            names = [mime]
+        else:
+            mt = self.mdb.mimeTypeForFile(path)
+            mime = mt.name()
+            names = [mime] + list(mt.allAncestors())
+        defaults, added, removed = read_mime_lists()
+        cache = read_mime_cache()
+        ids = []
+        for n in names:
+            for src in (defaults, added, cache):
+                for did in src.get(n, []):
+                    if did not in ids and did not in removed.get(n, []):
+                        ids.append(did)
+        out = []
+        for did in ids:
+            p = find_desktop(did)
+            if not p:
+                continue
+            d = parse_desktop(p)
+            if not d or not d["exec"] or d["path"].endswith("org.kde.dolphin.desktop") and mime != "inode/directory":
+                continue
+            if d["path"].endswith(APP_ID + ".desktop"):
+                continue
+            out.append({"id": did, "name": d["name"], "icon": d["icon"] or "application-x-executable"})
+            if len(out) >= 14:
+                break
+        return out
+
+    @Slot(str, str)
+    def openWith(self, desktop_id, path):
+        p = find_desktop(desktop_id)
+        d = parse_desktop(p) if p else None
+        if not d:
+            self.errorMessage.emit("Application not found")
+            return
+        cmd = build_exec(d["exec"], path, d["name"], d["icon"], d["path"])
+        if not cmd:
+            return
+        QProcess.startDetached(cmd[0], cmd[1:], os.path.dirname(path) if not os.path.isdir(path) else path)
+
+    @Slot(str)
+    def openTerminal(self, path):
+        path = path if os.path.isdir(path) else os.path.dirname(path)
+        for term, args in (("konsole", ["--workdir", path]), ("kitty", ["--directory", path]),
+                           ("alacritty", ["--working-directory", path]), ("foot", ["-D", path]),
+                           ("gnome-terminal", ["--working-directory", path]), ("xterm", [])):
+            if shutil.which(term):
+                QProcess.startDetached(term, args, path)
+                return
+        self.errorMessage.emit("No terminal emulator found")
+
+    @Slot(str)
+    def openInDolphin(self, path):
+        if shutil.which("dolphin"):
+            QProcess.startDetached("dolphin", [path])
+        else:
+            self.errorMessage.emit("Dolphin is not installed")
+
+    def _has_kdeconnect(self):
+        return bool(shutil.which("kdeconnect-handler"))
+    hasKdeConnect = Property(bool, _has_kdeconnect, constant=True)
+
+    @Slot(str)
+    def shareKdeConnect(self, path):
+        QProcess.startDetached("kdeconnect-handler", [QUrl.fromLocalFile(path).toString()])
+
+    @Slot(str)
+    def showInFolder(self, path):
+        parent = os.path.dirname(path.rstrip("/"))
+        self.navigate(parent)
+        self.files.selectPath(path)
+
+    # ---------------- properties dialog
+    @Slot(str, result="QVariantMap")
+    def properties(self, path):
+        e = self.make_entry(path)
+        if not e:
+            return {}
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return e
+        d = dict(e)
+        d["fullPath"] = path
+        d["permissions"] = stat.filemode(st.st_mode)
+        try:
+            import pwd, grp
+            d["owner"] = f"{pwd.getpwuid(st.st_uid).pw_name}:{grp.getgrgid(st.st_gid).gr_name}"
+        except Exception:
+            d["owner"] = f"{st.st_uid}:{st.st_gid}"
+        d["accessedText"] = nice_date(st.st_atime)
+        bt = QFileInfo(path).birthTime()
+        d["createdText"] = nice_date(bt.toSecsSinceEpoch()) if bt.isValid() else "—"
+        d["isLink"] = os.path.islink(path)
+        d["linkTarget"] = os.readlink(path) if d["isLink"] else ""
+        d["sizeLong"] = f"{human_size(st.st_size)} ({st.st_size:,} bytes)" if not e["isDir"] else "Calculating…"
+        d["writable"] = os.access(path, os.W_OK)
+        d["executable"] = bool(st.st_mode & stat.S_IXUSR) and not e["isDir"]
+        if e["isDir"]:
+            threading.Thread(target=self._size_worker, args=(path,), daemon=True).start()
+        return d
+
+    def _size_worker(self, path):
+        total, files, dirs = 0, 0, 0
+        for root, ds, fs in os.walk(path, onerror=lambda e: None):
+            dirs += len(ds)
+            for f in fs:
+                try:
+                    total += os.lstat(os.path.join(root, f)).st_size
+                    files += 1
+                except OSError:
+                    pass
+        self._sizeDone.emit(path, f"{human_size(total)} ({total:,} bytes) — {files:,} files, {dirs:,} folders")
+
+    @Slot(str, bool)
+    def setExecutable(self, path, on):
+        try:
+            m = os.stat(path).st_mode
+            os.chmod(path, m | 0o111 if on else m & ~0o111)
+        except OSError as ex:
+            self.errorMessage.emit(ex.strerror or str(ex))
+
+    # ---------------- network
+    def _virtual(self, name, path, icon, comment):
+        return {"name": name, "path": path, "url": "", "isDir": True, "size": 0, "sizeText": "",
+                "modified": 0, "modifiedText": "", "relTime": "", "iconName": icon, "isImage": False,
+                "isVideo": False, "mime": "inode/directory", "mimeComment": comment, "origPath": "",
+                "hidden": False}
+
+    def _remote_root_for(self, loc):
+        for root in self._remote_roots:
+            if loc == root or loc.startswith(root + "/"):
+                return root
+        return None
+
+    def _load_network(self, loc):
+        gen = self._search_gen
+        if loc == "network:":
+            entries = []
+            for p in self.state["netPlaces"]:
+                entries.append(self._virtual(re.sub(r"^\w+://([^@/]*@)?", "", p).strip("/"), p, "folder-remote",
+                                             "Saved server"))
+            for local, url in self._remote_roots.items():
+                if url not in self.state["netPlaces"] and os.path.isdir(local):
+                    e = self.make_entry(local)
+                    if e:
+                        e["name"] = re.sub(r"^\w+://([^@/]*@)?", "", url).strip("/")
+                        e["iconName"], e["mimeComment"] = "folder-remote", "Connected share"
+                        entries.append(e)
+            for d in self._network:
+                e = self.make_entry(d["path"])
+                if e:
+                    e["name"], e["iconName"], e["mimeComment"] = d["name"], "network-server", "Mounted share"
+                    entries.append(e)
+            gvfs = f"/run/user/{os.getuid()}/gvfs"
+            try:
+                for de in os.scandir(gvfs):
+                    e = self.make_entry(de.path)
+                    if e:
+                        e["iconName"], e["mimeComment"] = "network-server", "GNOME share"
+                        entries.append(e)
+            except OSError:
+                pass
+            worker = self._discover_worker
+            args = (gen,)
+        else:
+            entries = []
+            worker = self._shares_worker
+            args = (gen, loc[8:])
+        self._searching = True
+        self.busyChanged.emit()
+        threading.Thread(target=worker, args=args, daemon=True).start()
+        return entries
+
+    def _discover_worker(self, gen):
+        out = []
+        for h in discover_hosts():
+            if h["scheme"] == "smb":
+                out.append(self._virtual(h["name"], "network:smb://" + h["host"], "network-server",
+                                         "Windows share (SMB) · " + h["addr"]))
+            else:
+                out.append(self._virtual(h["name"] + " (SFTP)", "sftp://" + h["host"] + "/",
+                                         "network-server", "SSH / SFTP · " + h["addr"]))
+        self._netBatch.emit(gen, {"entries": out})
+
+    def _shares_worker(self, gen, url):
+        m = re.match(r"^smb://([^/]+)", url)
+        if not m:
+            self._netBatch.emit(gen, {"entries": [], "error": "Unsupported address"})
+            return
+        host = m.group(1)
+        shares, err = smb_shares(host)
+        entries = [self._virtual(n, f"smb://{host}/{n}", "folder-remote", "Shared folder") for n in shares or []]
+        self._netBatch.emit(gen, {"entries": entries, "error": err if shares is None else ""})
+
+    def _on_net_batch(self, gen, res):
+        if gen != self._search_gen:
+            return
+        known = {e["path"] for e in self.files._all}
+        new = [e for e in res.get("entries", []) if e["path"] not in known]
+        if new:
+            self.files.append_entries(new)
+        if res.get("error"):
+            self.errorMessage.emit(res["error"])
+        self._searching = False
+        self.busyChanged.emit()
+
+    def _open_remote(self, url, remember=False):
+        if self._busy:
+            self.errorMessage.emit("Another operation is still running")
+            return
+        self._busy, self._progress = True, 0.0
+        self._op_text = "Connecting to " + re.sub(r"^\w+://([^@/]*@)?", "", url).split("/")[0] + "…"
+        self.busyChanged.emit()
+
+        def work():
+            path, err = kiofuse_mount(url)
+            self._remoteReady.emit(url if not remember else "remember:" + url, path or "", err or "")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_remote_ready(self, url, path, err):
+        remember = url.startswith("remember:")
+        url = url[9:] if remember else url
+        self._busy = False
+        self.busyChanged.emit()
+        if not path:
+            self.errorMessage.emit(err or "Couldn't connect")
+            return
+        clean = strip_password(url)
+        self._remote_roots[path.rstrip("/")] = clean
+        if remember and clean not in self.state["netPlaces"]:
+            self.state["netPlaces"].append(clean)
+            self._save_state()
+        self.navigate(path)
+
+    @Slot(str, str, str, bool)
+    def connectServer(self, address, user, password, remember):
+        address = address.strip()
+        if not address:
+            return
+        if "://" not in address:
+            address = "smb://" + address.lstrip("/\\").replace("\\", "/")
+        if not REMOTE_RE.match(address):
+            self.errorMessage.emit("Use an address like smb://server/share or sftp://user@server/")
+            return
+        if user.strip():
+            from urllib.parse import quote
+            scheme, rest = address.split("://", 1)
+            rest = rest.split("@", 1)[-1]
+            cred = quote(user.strip(), safe="") + (":" + quote(password, safe="") if password else "")
+            address = f"{scheme}://{cred}@{rest}"
+        self._open_remote(address, remember)
+
+    @Slot(str)
+    def forgetServer(self, url):
+        if url in self.state["netPlaces"]:
+            self.state["netPlaces"].remove(url)
+            self._save_state()
+            if self._location == "network:":
+                self._load(keep=False)
+
+    @Slot(str, result=bool)
+    def isSavedServer(self, url):
+        return url in self.state["netPlaces"]
+
+    @Slot(str)
+    def saveServer(self, url):
+        url = strip_password(url)
+        if url and url not in self.state["netPlaces"]:
+            self.state["netPlaces"].append(url)
+            self._save_state()
+            self.infoMessage.emit("Server saved")
+
+    def _get_remote_url(self):
+        root = self._remote_root_for(self._location)
+        if not root:
+            return ""
+        return self._remote_roots[root] + self._location[len(root):]
+    remoteUrl = Property(str, _get_remote_url, notify=locationChanged)
+
+    # ---------------- settings / theme
+    def _get_cfg(self):
+        return dict(self.state["cfg"])
+    cfg = Property("QVariantMap", _get_cfg, notify=cfgChanged)
+
+    def _get_theme(self):
+        return self._theme
+    theme = Property("QVariantMap", _get_theme, notify=cfgChanged)
+
+    def _get_theme_list(self):
+        out = []
+        for n, t in THEMES.items():
+            out.append({"name": n, "bg": t["bg"], "sidebar": t["sidebar"], "card": t["card"],
+                        "text": t["text"], "sub": t["sub"]})
+        return out
+    themeList = Property("QVariantList", _get_theme_list, constant=True)
+
+    def _get_accents(self):
+        return ACCENTS
+    accents = Property("QVariantList", _get_accents, constant=True)
+
+    @Slot(str, "QVariant")
+    def setCfg(self, key, value):
+        cfg = self.state["cfg"]
+        if key not in DEFAULT_CFG:
+            return
+        default = DEFAULT_CFG[key]
+        if isinstance(default, bool):
+            value = bool(value)
+        elif isinstance(default, int):
+            try:
+                value = int(round(float(value)))
+            except (TypeError, ValueError):
+                return
+        else:
+            value = "" if value is None else str(value)
+        if cfg.get(key) == value:
+            return
+        cfg[key] = value
+        if key in ("theme", "accent"):
+            self._theme = build_theme(cfg["theme"], cfg["accent"])
+        if key == "foldersFirst":
+            self.files.folders_first = value
+            self.files.resort()
+        if key == "sbUnmounted":
+            self._scan_devices()
+        if key in ("viewMode", "zoom", "perFolderView"):
+            self._apply_view(resort=key == "perFolderView")
+        if key == "updateRepo":
+            self._upd_state, self._upd_info = "idle", {}
+            self.updateChanged.emit()
+        self._save_timer.start()
+        self.cfgChanged.emit()
+
+    @Slot(int, int, bool)
+    def saveWindow(self, w, h, maximized):
+        cfg = self.state["cfg"]
+        cfg["maximized"] = bool(maximized)
+        if not maximized:
+            cfg["winW"], cfg["winH"] = int(w), int(h)
+        self._save_state()
+
+    @Slot()
+    def resetSettings(self):
+        keep = {k: self.state["cfg"].get(k) for k in ("winW", "winH", "maximized", "lastLocation")}
+        self.state["cfg"] = dict(DEFAULT_CFG, **keep)
+        self._theme = build_theme(DEFAULT_CFG["theme"], DEFAULT_CFG["accent"])
+        self.files.folders_first = True
+        self.files.resort()
+        self._save_state()
+        self.cfgChanged.emit()
+
+    # ---------------- pinned folders
+    def _get_pinned(self):
+        out = []
+        for p in self.state["pinned"]:
+            if os.path.isdir(p):
+                out.append({"name": os.path.basename(p.rstrip("/")) or p, "path": p,
+                            "icon": self._folder_icon(p)})
+        return out
+    pinned = Property("QVariantList", _get_pinned, notify=pinnedChanged)
+
+    @Slot("QVariantList")
+    def pinPaths(self, items):
+        added = 0
+        for u in items:
+            p = QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u)
+            p = p.rstrip("/") or "/"
+            if os.path.isdir(p) and p not in self.state["pinned"]:
+                self.state["pinned"].append(p)
+                added += 1
+        if added:
+            self._save_state()
+            self.pinnedChanged.emit()
+        elif items:
+            self.infoMessage.emit("Only folders can be pinned")
+
+    @Slot(str)
+    def unpin(self, path):
+        if path in self.state["pinned"]:
+            self.state["pinned"].remove(path)
+            self._save_state()
+            self.pinnedChanged.emit()
+
+    @Slot(str, int)
+    def movePin(self, path, delta):
+        lst = self.state["pinned"]
+        if path in lst:
+            i = lst.index(path)
+            j = max(0, min(len(lst) - 1, i + delta))
+            lst.insert(j, lst.pop(i))
+            self._save_state()
+            self.pinnedChanged.emit()
+
+    @Slot(str, result=bool)
+    def isPinned(self, path):
+        return path in self.state["pinned"]
+
+    # ---------------- drag & drop targets
+    def _paths_from(self, urls):
+        out = []
+        for u in urls:
+            u = str(u).strip()
+            if not u:
+                continue
+            p = QUrl(u).toLocalFile() if u.startswith("file:") else u
+            if p and os.path.lexists(p):
+                out.append(p)
+        return out
+
+    @Slot("QVariantList", str, str)
+    def dropUrlsTo(self, urls, dest, mode):
+        srcs = self._paths_from(urls)
+        if not srcs:
+            return
+        if not dest or not os.path.isdir(dest):
+            self.errorMessage.emit("Can't drop files here")
+            return
+        if mode == "auto":
+            try:
+                same = os.stat(srcs[0]).st_dev == os.stat(dest).st_dev
+            except OSError:
+                same = False
+            mode = "move" if same else "copy"
+        if mode not in ("copy", "move", "link"):
+            return
+        srcs = [p for p in srcs if not (mode == "move" and os.path.dirname(os.path.abspath(p)) == os.path.abspath(dest))]
+        if srcs:
+            self._start_op(mode, srcs, dest)
+
+    @Slot("QVariantList", str, result=bool)
+    def isNoopDrop(self, urls, dest):
+        srcs = self._paths_from(urls)
+        d = os.path.abspath(dest or "")
+        return bool(srcs) and all(os.path.dirname(os.path.abspath(p)) == d or os.path.abspath(p) == d for p in srcs)
+
+    @Slot("QVariantList")
+    def trashPaths(self, urls):
+        self._start_op("trash", self._paths_from(urls))
+
+    @Slot("QVariantList", str)
+    def tagPaths(self, urls, tag):
+        paths = self._paths_from(urls)
+        for p in paths:
+            cur = list(self._file_tags(p))
+            if tag not in cur:
+                cur.append(tag)
+                self.state["tagged"][p] = cur
+                try:
+                    os.setxattr(p, "user.xdg.tags", ",".join(cur).encode())
+                except (OSError, AttributeError):
+                    pass
+        if paths:
+            self._save_state()
+            self.files.refresh_decorations()
+            self._update_details()
+            self.infoMessage.emit(f"Tagged {len(paths)} item{'s' if len(paths) != 1 else ''} “{tag}”")
+
+    # ---------------- mounting
+    def _run_udisks(self, args, on_ok, fail_msg):
+        if not shutil.which("udisksctl"):
+            self.errorMessage.emit("udisksctl not found (install udisks2)")
+            return
+        p = QProcess(self)
+        self._procs.append(p)
+
+        def done(code, _status):
+            out = qba_str(p.readAllStandardOutput()).strip()
+            err = qba_str(p.readAllStandardError()).strip()
+            if p in self._procs:
+                self._procs.remove(p)
+            if code == 0:
+                on_ok(out)
+            else:
+                self.errorMessage.emit((err.splitlines()[-1] if err else fail_msg)[:200])
+            self._scan_devices()
+        p.finished.connect(done)
+        p.start("udisksctl", args)
+
+    @Slot(str)
+    def mountDevice(self, dev):
+        def ok(out):
+            m = re.search(r" at (/.*?)\.?$", out)
+            self._scan_devices()
+            if m and os.path.isdir(m.group(1)):
+                self.navigate(m.group(1))
+        self.infoMessage.emit("Mounting…")
+        self._run_udisks(["mount", "-b", dev], ok, "Mount failed")
+
+    @Slot(str, str, bool)
+    def unmountDevice(self, dev, mountpoint, power_off):
+        if mountpoint and mountpoint != "/" and (self._location == mountpoint or self._location.startswith(mountpoint + "/")):
+            self.navigate(HOME)
+        if self.watcher.directories():
+            self.watcher.removePaths(self.watcher.directories())
+
+        def ok(_out):
+            if power_off:
+                QProcess.startDetached("udisksctl", ["power-off", "-b", dev])
+                self.infoMessage.emit("Safe to remove")
+            else:
+                self.infoMessage.emit("Unmounted")
+            if self._location.startswith("/"):
+                self.watcher.addPath(self._location)
+        self._run_udisks(["unmount", "-b", dev], ok, "Unmount failed — is something still using it?")
+
+    # ---------------- updates (GitHub releases)
+    def _get_upd_state(self):
+        return self._upd_state
+    updateState = Property(str, _get_upd_state, notify=updateChanged)
+
+    def _get_upd_info(self):
+        return self._upd_info
+    updateInfo = Property("QVariantMap", _get_upd_info, notify=updateChanged)
+
+    def _get_upd_progress(self):
+        return self._upd_progress
+    updateProgress = Property(float, _get_upd_progress, notify=updateChanged)
+
+    def _get_app_dir(self):
+        return os.path.dirname(os.path.abspath(__file__))
+    appDir = Property(str, _get_app_dir, constant=True)
+
+    @Slot()
+    def checkForUpdates(self):
+        self._check_updates(False)
+
+    def _check_updates(self, silent):
+        if self._upd_state in ("checking", "downloading"):
+            return
+        self._upd_silent = silent
+        self._upd_state = "checking"
+        self.updateChanged.emit()
+        repo = self.state["cfg"].get("updateRepo") or DEFAULT_REPO
+        threading.Thread(target=self._update_check_worker, args=(repo,), daemon=True).start()
+
+    def _update_check_worker(self, repo):
+        try:
+            with http_get(f"https://api.github.com/repos/{repo}/releases/latest") as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as ex:
+            if ex.code == 404:
+                self._updResult.emit({"state": "none", "message": f"No releases published yet on github.com/{repo}"})
+            else:
+                self._updResult.emit({"state": "error", "message": f"GitHub returned an error ({ex.code})"})
+            return
+        except Exception as ex:
+            reason = getattr(ex, "reason", None) or ex
+            self._updResult.emit({"state": "error", "message": f"Couldn't reach GitHub: {reason}"})
+            return
+        tag = data.get("tag_name") or data.get("name") or ""
+        asset = next((a.get("browser_download_url") for a in data.get("assets") or []
+                      if str(a.get("name", "")).endswith(".zip")), None)
+        info = {"version": tag.lstrip("vV"), "notes": (data.get("body") or "").strip(),
+                "url": data.get("html_url", ""), "zip": asset or data.get("zipball_url", ""),
+                "published": (data.get("published_at") or "")[:10]}
+        info["state"] = "available" if ver_tuple(tag) > ver_tuple(APP_VERSION) else "uptodate"
+        self._updResult.emit(info)
+
+    def _on_upd_result(self, info):
+        info = dict(info)
+        st = info.pop("state", "error")
+        if st in ("error", "none") and self._upd_info.get("version") and st == "error" and self._upd_state == "downloading":
+            info = dict(self._upd_info, message=info.get("message", ""))
+        self._upd_state = st
+        self._upd_info = info
+        self.updateChanged.emit()
+        if st == "available" and self._upd_silent:
+            self.infoMessage.emit(f"Harbour {info.get('version')} is available — see Settings › Updates")
+        elif st == "installed":
+            self.infoMessage.emit("Update installed — restart Harbour to use it")
+        elif st == "error" and not self._upd_silent:
+            self.errorMessage.emit(info.get("message", "Update failed"))
+
+    def _on_upd_progress(self, frac):
+        self._upd_progress = frac
+        self.updateChanged.emit()
+
+    @Slot()
+    def installUpdate(self):
+        if self._upd_state != "available" or not self._upd_info.get("zip"):
+            return
+        self._upd_state, self._upd_progress, self._upd_silent = "downloading", 0.0, False
+        self.updateChanged.emit()
+        threading.Thread(target=self._install_worker, args=(self._get_app_dir(), dict(self._upd_info)),
+                         daemon=True).start()
+
+    def _install_worker(self, app_dir, info):
+        try:
+            if os.path.isdir(os.path.join(app_dir, ".git")):
+                r = subprocess.run(["git", "-C", app_dir, "pull", "--ff-only"], capture_output=True,
+                                   text=True, timeout=180)
+                if r.returncode != 0:
+                    raise RuntimeError(r.stderr.strip() or "git pull failed")
+            else:
+                if not os.access(app_dir, os.W_OK):
+                    raise RuntimeError(f"no write permission for {app_dir}")
+                with tempfile.TemporaryDirectory() as tmp:
+                    zpath = os.path.join(tmp, "update.zip")
+                    with http_get(info["zip"], timeout=60) as r, open(zpath, "wb") as f:
+                        total = int(r.headers.get("Content-Length") or 0)
+                        done = 0
+                        while True:
+                            chunk = r.read(65536)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            done += len(chunk)
+                            if total:
+                                self._updProgress.emit(min(1.0, done / total))
+                    ex_dir = os.path.join(tmp, "x")
+                    with zipfile.ZipFile(zpath) as z:
+                        z.extractall(ex_dir)
+                    src = None
+                    for root, _dirs, fs in os.walk(ex_dir):
+                        if "harbour.py" in fs and os.path.isfile(os.path.join(root, "qml", "Main.qml")):
+                            src = root
+                            break
+                    if not src:
+                        raise RuntimeError("the release doesn't contain Harbour")
+                    backup = os.path.join(app_dir, ".backup")
+                    shutil.rmtree(backup, ignore_errors=True)
+                    os.makedirs(backup)
+                    shutil.copy2(os.path.join(app_dir, "harbour.py"), backup)
+                    if os.path.isdir(os.path.join(app_dir, "qml")):
+                        shutil.copytree(os.path.join(app_dir, "qml"), os.path.join(backup, "qml"))
+                    for name in os.listdir(src):
+                        sp, dp = os.path.join(src, name), os.path.join(app_dir, name)
+                        if os.path.isdir(sp):
+                            shutil.copytree(sp, dp, dirs_exist_ok=True)
+                        else:
+                            shutil.copy2(sp, dp)
+            self._updResult.emit(dict(info, state="installed"))
+        except Exception as ex:
+            self._updResult.emit(dict(info, state="error", message=f"Update failed: {ex}"))
+
+    @Slot()
+    def restartApp(self):
+        args = [os.path.abspath(__file__)]
+        if self._location.startswith("/"):
+            args.append(self._location)
+        self._save_state()
+        QProcess.startDetached(sys.executable, args)
+        QGuiApplication.quit()
+
+    @Slot(str)
+    def openUrl(self, url):
+        QDesktopServices.openUrl(QUrl(url))
+
+
+def apply_kde_icon_theme():
+    """When not running under the Plasma platform theme, pick up the user's icon theme."""
+    if QIcon.themeName() and QIcon.themeName() != "hicolor":
+        return
+    kg = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "kdeglobals")
+    cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+    try:
+        cp.read(kg, encoding="utf-8")
+        theme = cp.get("Icons", "Theme", fallback="breeze-dark")
+    except Exception:
+        theme = "breeze-dark"
+    QIcon.setThemeName(theme)
+
+
+def main():
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    QGuiApplication.setApplicationName("Harbour")
+    QGuiApplication.setOrganizationName(APP_ID)
+    QGuiApplication.setDesktopFileName(APP_ID)
+    QQuickWindow.setDefaultAlphaBuffer(True)
+    app = QGuiApplication(sys.argv)
+    app.setWindowIcon(QIcon.fromTheme("system-file-manager"))
+    QQuickStyle.setStyle("Basic")
+    apply_kde_icon_theme()
+
+    start = None
+    for a in sys.argv[1:]:
+        if not a.startswith("-"):
+            start = QUrl(a).toLocalFile() if a.startswith("file:") else os.path.abspath(os.path.expanduser(a))
+            break
+
+    backend = Backend(start)
+    engine = QQmlApplicationEngine()
+    engine.addImageProvider("icon", IconProvider())
+    ctx = engine.rootContext()
+    ctx.setContextProperty("fm", backend)
+    ctx.setContextProperty("files", backend.files)
+    qml = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml", "Main.qml")
+    engine.load(QUrl.fromLocalFile(qml))
+    if not engine.rootObjects():
+        sys.exit(1)
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

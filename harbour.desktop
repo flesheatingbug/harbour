@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Harbour
+GenericName=File Manager
+Comment=Browse and manage your files
+Exec=harbour %U
+Icon=system-file-manager
+Terminal=false
+Categories=Qt;KDE;System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupWMClass=harbour
+Keywords=files;folders;explorer;dolphin;browser;

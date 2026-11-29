@@ -1,0 +1,489 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "Icons.js" as Ic
+
+GDialog {
+    id: dlg
+    property int page: 0
+    readonly property var t: fm.theme
+    readonly property var c: fm.cfg
+    padding: 0
+    width: Math.min(880, (Overlay.overlay ? Overlay.overlay.width : 900) - 60)
+    height: Math.min(620, (Overlay.overlay ? Overlay.overlay.height : 700) - 60)
+
+    function openPage(p) { page = p; open() }
+
+    component PageTitle: Text {
+        color: fm.theme.text
+        font.pixelSize: 22
+        font.weight: Font.DemiBold
+        Layout.bottomMargin: 6
+    }
+    component GroupLabel: Text {
+        color: fm.theme.sub
+        font.pixelSize: 13
+        font.weight: Font.DemiBold
+        Layout.topMargin: 16
+        Layout.bottomMargin: 2
+        Layout.leftMargin: 2
+    }
+    component ChoiceRow: Rectangle {
+        id: cr
+        property string text: ""
+        property string desc: ""
+        property var options: []
+        property string value: ""
+        signal picked(string value)
+        Layout.fillWidth: true
+        implicitHeight: Math.max(54, crCol.implicitHeight + 22)
+        radius: 10
+        color: "transparent"
+        Column {
+            id: crCol
+            x: 14
+            width: cr.width - seg.width - 44
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 3
+            Text { text: cr.text; color: fm.theme.text; font.pixelSize: 14; width: parent.width; elide: Text.ElideRight }
+            Text { visible: cr.desc !== ""; text: cr.desc; color: fm.theme.sub; font.pixelSize: 12; width: parent.width; wrapMode: Text.WordWrap }
+        }
+        Segmented {
+            id: seg
+            anchors.right: parent.right; anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            options: cr.options
+            value: cr.value
+            onPicked: (v) => cr.picked(v)
+        }
+    }
+    component NavItem: Rectangle {
+        id: ni
+        property string text: ""
+        property string glyph: ""
+        property bool active: false
+        property bool badge: false
+        signal clicked()
+        Layout.fillWidth: true
+        implicitHeight: 40
+        radius: 8
+        color: active ? fm.theme.accent : (nma.containsMouse ? fm.theme.hover : "transparent")
+        Glyph { x: 12; anchors.verticalCenter: parent.verticalCenter; d: ni.glyph; size: 19; color: ni.active ? "white" : fm.theme.icon }
+        Text { x: 44; anchors.verticalCenter: parent.verticalCenter; text: ni.text; color: ni.active ? "white" : fm.theme.text; font.pixelSize: 14 }
+        Rectangle { visible: ni.badge; width: 8; height: 8; radius: 4; color: fm.theme.danger; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter }
+        MouseArea { id: nma; anchors.fill: parent; hoverEnabled: true; onClicked: ni.clicked() }
+    }
+
+    contentItem: RowLayout {
+        spacing: 0
+
+        // ---------------- navigation
+        Rectangle {
+            Layout.preferredWidth: 210
+            Layout.fillHeight: true
+            color: dlg.t.sidebar
+            topLeftRadius: 14
+            bottomLeftRadius: 14
+            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: dlg.t.line }
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 3
+                Text { text: "Settings"; color: dlg.t.text; font.pixelSize: 18; font.weight: Font.DemiBold; Layout.leftMargin: 8; Layout.topMargin: 6; Layout.bottomMargin: 14 }
+                NavItem { text: "Appearance"; glyph: Ic.palette; active: dlg.page === 0; onClicked: dlg.page = 0 }
+                NavItem { text: "Behaviour"; glyph: Ic.sliders; active: dlg.page === 1; onClicked: dlg.page = 1 }
+                NavItem { text: "Sidebar"; glyph: Ic.sidebar; active: dlg.page === 2; onClicked: dlg.page = 2 }
+                NavItem { text: "Updates"; glyph: Ic.download; active: dlg.page === 3; badge: fm.updateState === "available"; onClicked: dlg.page = 3 }
+                NavItem { text: "About"; glyph: Ic.info; active: dlg.page === 4; onClicked: dlg.page = 4 }
+                Item { Layout.fillHeight: true }
+                Text { text: "Version " + fm.version; color: dlg.t.dim; font.pixelSize: 12; Layout.leftMargin: 10; Layout.bottomMargin: 4 }
+            }
+        }
+
+        // ---------------- pages
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            IconBtn {
+                z: 2
+                anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 12
+                glyph: Ic.close
+                tip: "Close"
+                onClicked: dlg.close()
+            }
+
+            Flickable {
+                id: flick
+                anchors.fill: parent
+                anchors.leftMargin: 28
+                anchors.rightMargin: 20
+                anchors.topMargin: 22
+                contentHeight: pages.implicitHeight + 30
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { width: 6 }
+
+                Column {
+                    id: pages
+                    width: flick.width - 14
+
+                    // ======== Appearance
+                    ColumnLayout {
+                        visible: dlg.page === 0
+                        width: parent.width
+                        spacing: 4
+                        PageTitle { text: "Appearance" }
+
+                        GroupLabel { text: "Theme" }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Repeater {
+                                model: fm.themeList
+                                delegate: Column {
+                                    id: themeCard
+                                    required property var modelData
+                                    spacing: 6
+                                    Rectangle {
+                                        width: 150; height: 96
+                                        radius: 10
+                                        color: modelData.bg
+                                        border.width: dlg.c.theme === modelData.name ? 2 : 1
+                                        border.color: dlg.c.theme === modelData.name ? dlg.t.accent : dlg.t.border
+                                        clip: true
+                                        Rectangle { x: 2; y: 2; width: 38; height: parent.height - 4; color: modelData.sidebar; radius: 8 }
+                                        Rectangle { x: 10; y: 12; width: 22; height: 6; radius: 3; color: dlg.t.accent }
+                                        Rectangle { x: 10; y: 24; width: 18; height: 4; radius: 2; color: modelData.sub; opacity: 0.6 }
+                                        Rectangle { x: 10; y: 33; width: 20; height: 4; radius: 2; color: modelData.sub; opacity: 0.6 }
+                                        Rectangle { x: 52; y: 12; width: 88; height: 8; radius: 4; color: modelData.text; opacity: 0.8 }
+                                        Repeater {
+                                            model: 3
+                                            delegate: Rectangle {
+                                                required property int index
+                                                x: 52 + index * 30; y: 32
+                                                width: 26; height: 26; radius: 5
+                                                color: themeCard.modelData.card
+                                                FolderGlyph { anchors.centerIn: parent; size: 18 }
+                                            }
+                                        }
+                                        Rectangle { x: 52; y: 68; width: 60; height: 5; radius: 2.5; color: modelData.sub; opacity: 0.5 }
+                                        Rectangle { x: 52; y: 78; width: 40; height: 5; radius: 2.5; color: modelData.sub; opacity: 0.35 }
+                                        MouseArea { anchors.fill: parent; onClicked: fm.setCfg("theme", modelData.name) }
+                                    }
+                                    Text {
+                                        text: modelData.name
+                                        color: dlg.c.theme === modelData.name ? dlg.t.text : dlg.t.sub
+                                        font.pixelSize: 13
+                                        font.weight: dlg.c.theme === modelData.name ? Font.DemiBold : Font.Normal
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                    }
+                                }
+                            }
+                        }
+
+                        GroupLabel { text: "Accent colour" }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 4
+                            spacing: 10
+                            Repeater {
+                                model: fm.accents
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: 32; height: 32; radius: 16
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: dlg.c.accent === modelData ? dlg.t.text : "transparent"
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 24; height: 24; radius: 12
+                                        color: modelData
+                                    }
+                                    MouseArea { anchors.fill: parent; onClicked: fm.setCfg("accent", modelData) }
+                                }
+                            }
+                        }
+
+                        GroupLabel { text: "Window & icons" }
+                        ChoiceRow {
+                            text: "Default icon size"
+                            options: [{ value: "48", label: "Small" }, { value: "72", label: "Medium" }, { value: "100", label: "Large" }, { value: "136", label: "Huge" }]
+                            value: String(dlg.c.zoom <= 56 ? 48 : dlg.c.zoom <= 84 ? 72 : dlg.c.zoom <= 116 ? 100 : 136)
+                            onPicked: (v) => fm.setCfg("zoom", parseInt(v))
+                        }
+                        GSwitch { text: "Blue folder icons"; desc: "Use the built-in folders instead of your icon theme's"; checked: dlg.c.builtinFolders === true; onToggled: (on) => fm.setCfg("builtinFolders", on) }
+                        GSwitch { text: "Details pane"; desc: "Preview and information about the selected item"; checked: dlg.c.showDetails === true; onToggled: (on) => fm.setCfg("showDetails", on) }
+                        GSwitch { text: "Custom title bar"; desc: "Harbour' own title bar with search. Turn off to use KWin's window decoration"; checked: dlg.c.customTitlebar === true; onToggled: (on) => fm.setCfg("customTitlebar", on) }
+                        GSwitch { text: "Rounded window corners"; visible: dlg.c.customTitlebar === true; checked: dlg.c.roundedCorners === true; onToggled: (on) => fm.setCfg("roundedCorners", on) }
+                    }
+
+                    // ======== Behaviour
+                    ColumnLayout {
+                        visible: dlg.page === 1
+                        width: parent.width
+                        spacing: 4
+                        PageTitle { text: "Behaviour" }
+                        GroupLabel { text: "Opening & dropping" }
+                        ChoiceRow {
+                            text: "Open items with"
+                            options: [{ value: "double", label: "Double-click" }, { value: "single", label: "Single click" }]
+                            value: dlg.c.singleClick === true ? "single" : "double"
+                            onPicked: (v) => fm.setCfg("singleClick", v === "single")
+                        }
+                        ChoiceRow {
+                            text: "When dropping files on a folder"
+                            desc: "“Smart” moves on the same drive and copies between drives"
+                            options: [{ value: "ask", label: "Ask" }, { value: "auto", label: "Smart" }, { value: "move", label: "Move" }, { value: "copy", label: "Copy" }]
+                            value: dlg.c.dropAction
+                            onPicked: (v) => fm.setCfg("dropAction", v)
+                        }
+                        ChoiceRow {
+                            text: "Start in"
+                            options: [{ value: "home", label: "Home" }, { value: "last", label: "Last folder" }]
+                            value: dlg.c.startIn
+                            onPicked: (v) => fm.setCfg("startIn", v)
+                        }
+                        GroupLabel { text: "Listing" }
+                        GSwitch {
+                            text: "Remember view for each folder"
+                            desc: "Grid or list, icon size and sorting are saved separately for every folder you change"
+                            checked: dlg.c.perFolderView === true
+                            onToggled: (on) => fm.setCfg("perFolderView", on)
+                        }
+                        ChoiceRow {
+                            text: "Default view"
+                            desc: dlg.c.perFolderView === true ? "Used for folders you haven't customised" : ""
+                            options: [{ value: "grid", label: "Grid" }, { value: "list", label: "List" }]
+                            value: dlg.c.viewMode
+                            onPicked: (v) => fm.setCfg("viewMode", v)
+                        }
+                        GSwitch { text: "Folders on top"; desc: "Always list folders before files"; checked: dlg.c.foldersFirst === true; onToggled: (on) => fm.setCfg("foldersFirst", on) }
+                        GSwitch { text: "Show hidden files"; desc: "Ctrl+H"; checked: fm.showHidden; onToggled: (on) => fm.setShowHidden(on) }
+                        GSwitch { text: "Quick access on Home"; desc: "Pictures, Music, Videos, Downloads and Documents cards"; checked: dlg.c.showQuickAccess === true; onToggled: (on) => fm.setCfg("showQuickAccess", on) }
+                    }
+
+                    // ======== Sidebar
+                    ColumnLayout {
+                        visible: dlg.page === 2
+                        width: parent.width
+                        spacing: 4
+                        PageTitle { text: "Sidebar" }
+                        GroupLabel { text: "Sections" }
+                        GSwitch { text: "Pinned folders"; desc: "Drag folders onto the sidebar to pin them"; checked: dlg.c.sbPinned === true; onToggled: (on) => fm.setCfg("sbPinned", on) }
+                        GSwitch { text: "Recent"; checked: dlg.c.sbRecent === true; onToggled: (on) => fm.setCfg("sbRecent", on) }
+                        GSwitch { text: "Starred"; checked: dlg.c.sbStarred === true; onToggled: (on) => fm.setCfg("sbStarred", on) }
+                        GSwitch { text: "Network"; checked: dlg.c.sbNetwork === true; onToggled: (on) => fm.setCfg("sbNetwork", on) }
+                        GSwitch { text: "Unmounted drives"; desc: "Show partitions that aren't mounted; click one to mount it"; checked: dlg.c.sbUnmounted === true; onToggled: (on) => fm.setCfg("sbUnmounted", on) }
+                        GSwitch { text: "Cloud"; checked: dlg.c.sbCloud === true; onToggled: (on) => fm.setCfg("sbCloud", on) }
+                        GSwitch { text: "Tags"; checked: dlg.c.sbTags === true; onToggled: (on) => fm.setCfg("sbTags", on) }
+
+                        GroupLabel { text: "Pinned folders"; visible: fm.pinned.length > 0 }
+                        Repeater {
+                            model: fm.pinned
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                implicitHeight: 46
+                                radius: 8
+                                color: pma.containsMouse ? dlg.t.hover : "transparent"
+                                MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true }
+                                FolderGlyph { x: 12; size: 26; kind: modelData.icon; anchors.verticalCenter: parent.verticalCenter }
+                                Column {
+                                    x: 50; anchors.verticalCenter: parent.verticalCenter
+                                    width: parent.width - 190
+                                    Text { text: modelData.name; color: dlg.t.text; font.pixelSize: 14; width: parent.width; elide: Text.ElideRight }
+                                    Text { text: modelData.path; color: dlg.t.sub; font.pixelSize: 12; width: parent.width; elide: Text.ElideMiddle }
+                                }
+                                Row {
+                                    anchors.right: parent.right; anchors.rightMargin: 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    IconBtn { glyph: Ic.up; glyphSize: 16; enabled: index > 0; tip: "Move up"; onClicked: fm.movePin(modelData.path, -1) }
+                                    IconBtn { glyph: "M12 5v14 M6 13l6 6 6-6"; glyphSize: 16; enabled: index < fm.pinned.length - 1; tip: "Move down"; onClicked: fm.movePin(modelData.path, 1) }
+                                    IconBtn { glyph: Ic.close; glyphSize: 16; tip: "Unpin"; onClicked: fm.unpin(modelData.path) }
+                                }
+                            }
+                        }
+                    }
+
+                    // ======== Updates
+                    ColumnLayout {
+                        visible: dlg.page === 3
+                        width: parent.width
+                        spacing: 8
+                        PageTitle { text: "Updates" }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: updCol.implicitHeight + 36
+                            radius: 12
+                            color: dlg.t.card
+                            border.color: dlg.t.border
+                            ColumnLayout {
+                                id: updCol
+                                x: 18; y: 18
+                                width: parent.width - 36
+                                spacing: 12
+                                RowLayout {
+                                    spacing: 14
+                                    FolderGlyph { size: 46 }
+                                    Column {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Text { text: "Harbour " + fm.version; color: dlg.t.text; font.pixelSize: 16; font.weight: Font.DemiBold }
+                                        Text {
+                                            width: parent.width
+                                            wrapMode: Text.WordWrap
+                                            font.pixelSize: 13
+                                            color: fm.updateState === "error" ? dlg.t.danger : (fm.updateState === "available" || fm.updateState === "installed" ? dlg.t.accentText : dlg.t.sub)
+                                            text: {
+                                                var s = fm.updateState, i = fm.updateInfo
+                                                if (s === "checking") return "Checking GitHub…"
+                                                if (s === "uptodate") return "You're up to date (latest release is " + (i.version || fm.version) + ")."
+                                                if (s === "none") return i.message || "No releases yet."
+                                                if (s === "available") return "Version " + i.version + " is available" + (i.published ? " — released " + i.published : "") + "."
+                                                if (s === "downloading") return "Downloading and installing " + i.version + "…"
+                                                if (s === "installed") return "Version " + i.version + " is installed. Restart Harbour to finish."
+                                                if (s === "error") return i.message || "Something went wrong."
+                                                return "Checks the latest release on GitHub."
+                                            }
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    visible: fm.updateState === "downloading"
+                                    Layout.fillWidth: true
+                                    implicitHeight: 6
+                                    radius: 3
+                                    color: dlg.t.track
+                                    Rectangle { width: parent.width * fm.updateProgress; height: parent.height; radius: 3; color: dlg.t.accent }
+                                }
+                                Rectangle {
+                                    visible: fm.updateState === "available" && (fm.updateInfo.notes || "") !== ""
+                                    Layout.fillWidth: true
+                                    implicitHeight: Math.min(160, notesText.implicitHeight + 24)
+                                    radius: 8
+                                    color: dlg.t.field
+                                    clip: true
+                                    Flickable {
+                                        anchors.fill: parent
+                                        anchors.margins: 12
+                                        contentHeight: notesText.implicitHeight
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        Text {
+                                            id: notesText
+                                            width: parent.width
+                                            text: fm.updateInfo.notes || ""
+                                            textFormat: Text.MarkdownText
+                                            wrapMode: Text.WordWrap
+                                            color: dlg.t.text
+                                            font.pixelSize: 13
+                                            onLinkActivated: (l) => fm.openUrl(l)
+                                        }
+                                    }
+                                }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    GButton {
+                                        visible: fm.updateState === "available"
+                                        accent: true
+                                        glyph: Ic.download
+                                        text: "Download and install"
+                                        onClicked: fm.installUpdate()
+                                    }
+                                    GButton {
+                                        visible: fm.updateState === "installed"
+                                        accent: true
+                                        glyph: Ic.refresh
+                                        text: "Restart now"
+                                        onClicked: fm.restartApp()
+                                    }
+                                    GButton {
+                                        visible: fm.updateState !== "downloading" && fm.updateState !== "installed"
+                                        enabled: fm.updateState !== "checking"
+                                        glyph: Ic.refresh
+                                        text: fm.updateState === "error" ? "Try again" : "Check for updates"
+                                        onClicked: fm.checkForUpdates()
+                                    }
+                                    GButton {
+                                        visible: (fm.updateInfo.url || "") !== ""
+                                        text: "View release"
+                                        onClicked: fm.openUrl(fm.updateInfo.url)
+                                    }
+                                }
+                            }
+                        }
+
+                        GSwitch { text: "Check for updates on startup"; desc: "You'll get a notice when a new release is out; nothing installs without you"; checked: dlg.c.autoCheckUpdates === true; onToggled: (on) => fm.setCfg("autoCheckUpdates", on) }
+
+                        GroupLabel { text: "GitHub repository" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            GField {
+                                id: repoField
+                                Layout.fillWidth: true
+                                text: dlg.c.updateRepo
+                                placeholderText: "owner/repository"
+                                onEditingFinished: if (text.trim() !== dlg.c.updateRepo) fm.setCfg("updateRepo", text.trim())
+                            }
+                            GButton { text: "Open"; onClicked: fm.openUrl("https://github.com/" + dlg.c.updateRepo) }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            wrapMode: Text.WordWrap
+                            color: dlg.t.dim
+                            font.pixelSize: 12
+                            text: "Updates come from the newest release on this repository (a .zip asset if the release has one, otherwise the source archive). They're installed into " + fm.appDir + ", and the previous version is kept in .backup there. Git checkouts are updated with git pull."
+                        }
+                    }
+
+                    // ======== About
+                    ColumnLayout {
+                        visible: dlg.page === 4
+                        width: parent.width
+                        spacing: 10
+                        PageTitle { text: "About" }
+                        RowLayout {
+                            spacing: 18
+                            Layout.topMargin: 8
+                            FolderGlyph { size: 72 }
+                            Column {
+                                spacing: 4
+                                Text { text: "Harbour"; color: dlg.t.text; font.pixelSize: 22; font.weight: Font.DemiBold }
+                                Text { text: "Version " + fm.version; color: dlg.t.sub; font.pixelSize: 14 }
+                                Text { text: "A modern file manager for KDE Plasma"; color: dlg.t.sub; font.pixelSize: 14 }
+                            }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 10
+                            spacing: 8
+                            GButton { text: "GitHub page"; glyph: Ic.network; onClicked: fm.openUrl("https://github.com/" + dlg.c.updateRepo) }
+                            GButton { text: "Settings folder"; glyph: Ic.max; onClicked: { dlg.close(); fm.navigate(fm.homePath + "/.config/harbour") } }
+                        }
+                        GroupLabel { text: "Reset" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Restore every setting to its default. Pins, stars and tags are kept."; color: dlg.t.sub; font.pixelSize: 13 }
+                            GButton {
+                                id: resetBtn
+                                property bool armed: false
+                                danger: armed
+                                text: armed ? "Click again to reset" : "Reset settings"
+                                onClicked: { if (armed) { fm.resetSettings(); armed = false } else armed = true }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    onClosed: resetBtn.armed = false
+}

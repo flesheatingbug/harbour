@@ -1,0 +1,61 @@
+# Harbour
+
+A modern file manager for KDE Plasma 6 (CachyOS / Arch), written in Python + PySide6 + QML.
+
+## Install
+
+```bash
+sudo pacman -S pyside6
+sudo pacman -S --needed kio-fuse kio-extras smbclient avahi   # for Network browsing
+./install.sh              # or ./install.sh --default to replace Dolphin as default
+```
+
+Run straight from the folder without installing: `python3 harbour.py [path]`
+
+Uninstall: `./install.sh --uninstall`
+
+## Features
+
+- **Settings** (gear icon or Ctrl+,): 6 themes (Dark Grey default, Graphite, Midnight Blue, Nord, OLED Black, Light), 10 accent colours, icon size, single/double-click, drop behaviour, start folder, folders on top, sidebar sections
+- **Drag & drop**: drag files onto folders, the breadcrumb bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
+- **Pinned folders**: drag any folder onto "Pinned" in the sidebar (or right-click › Pin to Sidebar)
+- **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
+- **Per-folder views**: grid/list, icon size and sorting are remembered for each folder (toggle in Settings › Behaviour or the filter menu; "Use This View for All Folders" resets them)
+- **Network**: finds SMB and SFTP servers on your LAN (Avahi), lists their shares and opens them through KDE's kio-fuse. "Connect to Server" takes addresses like `smb://nas/media`, `\\server\share` or `sftp://user@host/`, with an optional username/password, and can save them
+- **Updates** from GitHub releases: Settings › Updates checks `flesheatingbug/harbour` (changeable), downloads and installs with a backup, then restarts
+
+- **Home** with Quick access cards (Pictures with latest-photo preview, Music, Videos, Downloads, Documents) and your files below
+- **Grid & list views**, zoom slider, image thumbnails, blue folder icons (or your icon theme's: View options → Blue Folder Icons)
+- **Sidebar**: Home, Recent (KDE + GTK recent files), Starred, Network mounts, Trash, Devices with free-space bars (btrfs subvolumes merged), Cloud folders (Nextcloud, Dropbox, rclone mounts…), Tags
+- **Details pane**: preview, type/size, location, modified/created, image dimensions, tags, Open / Open with / Share / Properties
+- **File ops**: cut/copy/paste (clipboard compatible with Dolphin), rename, new folder/file, move to Trash, restore, delete permanently, empty Trash, drag files in from other apps
+- **Tags** are also written to `user.xdg.tags` so Dolphin sees them
+- **Search** (recursive in the current folder, live as you type), sort by name/date/size/type, filter by type, show hidden
+- Frameless window with custom title bar (toggle in View options if you prefer KWin's)
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| Alt+←/→, Alt+↑, Backspace | Back / Forward / Up |
+| Ctrl+L | Type a location |
+| Ctrl+F | Search |
+| Enter, F2, Del, Shift+Del | Open, Rename, Trash, Delete |
+| Ctrl+C / X / V, Ctrl+A | Clipboard, select all |
+| Ctrl+H | Hidden files |
+| Ctrl+D | Star |
+| Ctrl+Shift+N | New folder |
+| Ctrl+1 / Ctrl+2, Ctrl +/- | Grid / list, zoom |
+| F4 | Terminal here |
+| F11 | Details pane |
+| Alt+Enter | Properties |
+| Ctrl+, | Settings |
+
+## Publishing an update
+
+1. Bump `APP_VERSION` in `harbour.py`
+2. `./make-release.sh --publish` (needs `github-cli`, logged in with `gh auth login`)
+
+Every installed copy will then offer the new version in Settings › Updates (and a notice on startup).
+
+Settings live in `~/.config/harbour/`.
