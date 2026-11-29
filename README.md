@@ -82,9 +82,4 @@ Uninstall: `./install.sh --uninstall`
 
 ## Publishing an update
 
-1. Bump `APP_VERSION` in `harbour.py`
-2. `./make-release.sh --publish` (needs `github-cli`, logged in with `gh auth login`)
-
-Every installed copy will then offer the new version in Settings › Updates (and a notice on startup). Pushing a higher `APP_VERSION` to `main` also counts as an update, so releases are optional.
-
-Settings live in `~/.config/harbour/`.
+Bump `APP_VERSION` in `harbour.py` and push to `main`. A GitHub Action (`.github/workflows/release.yml`) then publishes release `v<version>` with `harbour.zip` attached, and every installed copy offers it in Settings › Updates.

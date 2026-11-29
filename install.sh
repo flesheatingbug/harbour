@@ -36,6 +36,10 @@ install -m 644 "$SRC/harbour.svg" "$DEST/harbour.svg"
 ICONS="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 mkdir -p "$ICONS" && install -m 644 "$SRC/harbour.svg" "$ICONS/harbour.svg"
 gtk-update-icon-cache -q "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
+# make Plasma show the new icon straight away
+rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache"
+touch "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+(command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 &) || true
 
 cat > "$BIN/$APP" <<EOF
 #!/usr/bin/env bash

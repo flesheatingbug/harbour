@@ -1,0 +1,45 @@
+# Publishes a GitHub release (with harbour.zip attached) whenever APP_VERSION in harbour.py changes.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ["harbour.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        run: echo "version=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' harbour.py)" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether this version is already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.v.outputs.version }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build harbour.zip
+        if: steps.check.outputs.exists == 'false'
+        run: ./make-release.sh
+
+      - name: Publish release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" dist/harbour.zip \
+            --title "Harbour ${{ steps.v.outputs.version }}" \
+            --generate-notes --latest

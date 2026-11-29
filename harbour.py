@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Harbour - a modern file manager for KDE Plasma (PySide6 + QML)."""
 
+import base64
 import configparser
 import datetime
 import json
@@ -34,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -653,6 +654,25 @@ def extract_archive(path, mode):
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
+
+
+def refresh_icon_cache():
+    """Make Plasma pick up a changed app icon without logging out."""
+    cache_home = os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache"))
+    for name in ("icon-cache.kcache",):
+        try:
+            os.remove(os.path.join(cache_home, name))
+        except OSError:
+            pass
+    hicolor = os.path.join(DATA_HOME, "icons", "hicolor")
+    try:
+        os.utime(hicolor)
+    except OSError:
+        pass
+    for tool in ("kbuildsycoca6", "kbuildsycoca5"):
+        if shutil.which(tool):
+            subprocess.Popen([tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            break
 
 
 def strip_password(url):
@@ -2673,8 +2693,10 @@ class Backend(QObject):
             try:
                 with http_get(f"https://api.github.com/repos/{repo}") as r:
                     branch = json.load(r).get("default_branch") or "main"
-                with http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/{APP_ID}.py") as r:
-                    head = r.read(8192).decode("utf-8", "ignore")
+                # the contents API isn't CDN-cached like raw.githubusercontent.com
+                with http_get(f"https://api.github.com/repos/{repo}/contents/{APP_ID}.py?ref={branch}") as r:
+                    meta = json.load(r)
+                head = base64.b64decode(meta.get("content", "")).decode("utf-8", "ignore")[:8192]
                 m = re.search(r'^APP_VERSION = "([^"]+)"', head, re.M)
                 if m:
                     notes, date, url = "", "", f"https://github.com/{repo}/commits/{branch}"
@@ -2791,6 +2813,7 @@ class Backend(QObject):
                 icons = os.path.join(DATA_HOME, "icons", "hicolor", "scalable", "apps")
                 os.makedirs(icons, exist_ok=True)
                 shutil.copy2(svg, os.path.join(icons, APP_ID + ".svg"))
+            refresh_icon_cache()
             desk = os.path.join(DATA_HOME, "applications", APP_ID + ".desktop")
             if os.path.isfile(desk):
                 txt = open(desk, encoding="utf-8").read()
