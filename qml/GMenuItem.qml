@@ -8,8 +8,8 @@ MenuItem {
     implicitHeight: visible ? 34 : 0
     height: visible ? implicitHeight : 0
     contentItem: Text {
-        leftPadding: mi.checkable ? 22 : 6
-        rightPadding: 18
+        leftPadding: 6
+        rightPadding: mi.checkable ? 34 : 18
         text: mi.text
         color: mi.enabled ? mi.t.text : mi.t.dim
         font.pixelSize: 14
@@ -21,7 +21,7 @@ MenuItem {
         text: "✓"
         color: mi.t.accentText
         font.pixelSize: 14
-        x: 12
+        x: mi.width - width - 14
         anchors.verticalCenter: parent.verticalCenter
     }
     arrow: Text {

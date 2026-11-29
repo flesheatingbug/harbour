@@ -1297,6 +1297,11 @@ ApplicationWindow {
             text: win.menuArchives > 1 ? "Extract Each to Its Own Folder" : "Extract to “" + fm.archiveStem(win.menuPath) + "/”"
             onTriggered: fm.extractSelected("folder")
         }
+        GMenuItem {
+            visible: win.menuArchives > 0
+            text: win.menuArchives > 1 ? "Extract Here and Delete Archives" : "Extract Here and Delete Archive"
+            onTriggered: fm.extractSelected("here+trash")
+        }
         GMenuItem { text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
         GSep {}
         GMenuItem { text: "Cut"; onTriggered: fm.copySelected(true) }

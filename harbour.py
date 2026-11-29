@@ -34,7 +34,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -1907,7 +1907,12 @@ class Backend(QObject):
                         shutil.copy2(s_abs, target, follow_symlinks=False)
                     done_paths.append(target)
                 elif kind == "extract":
-                    done_paths.append(extract_archive(s, dest))
+                    mode, _, then = dest.partition("+")
+                    done_paths.append(extract_archive(s, mode))
+                    if then == "trash":
+                        r = QFile.moveToTrash(s)
+                        if not (r[0] if isinstance(r, tuple) else bool(r)):
+                            raise OSError("extracted, but the archive couldn't be moved to the Trash")
                 elif kind == "link":
                     s_abs = os.path.abspath(s)
                     target = unique_path(os.path.join(dest, os.path.basename(s_abs)))
@@ -1983,12 +1988,16 @@ class Backend(QObject):
         if not paths:
             self.errorMessage.emit("Select a zip, rar, 7z or tar archive")
             return
-        self._start_op("extract", paths, "folder" if mode == "folder" else "here")
+        self._start_op("extract", paths, self._extract_mode(mode))
+
+    def _extract_mode(self, mode):
+        base = "folder" if mode.startswith("folder") else "here"
+        return base + ("+trash" if mode.endswith("+trash") else "")
 
     @Slot(str, str)
     def extractPath(self, path, mode):
         if archive_stem(os.path.basename(path)):
-            self._start_op("extract", [path], "folder" if mode == "folder" else "here")
+            self._start_op("extract", [path], self._extract_mode(mode))
 
     @Slot("QVariantList", result=int)
     def archiveCount(self, paths):
@@ -2758,7 +2767,25 @@ class Backend(QObject):
 
     @Slot(str)
     def openUrl(self, url):
-        QDesktopServices.openUrl(QUrl(url))
+        """Open a web link in the default browser."""
+        url = url.strip()
+        if not url:
+            return
+        if not re.match(r"^[a-z]+:", url):
+            url = "https://" + url
+        env = dict(os.environ)
+        for launcher in (["kde-open"], ["kde-open5"], ["xdg-open"], ["gio", "open"]):
+            if shutil.which(launcher[0]):
+                try:
+                    subprocess.Popen(launcher + [url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True, env=env)
+                    self.infoMessage.emit("Opening in your browser…")
+                    return
+                except OSError:
+                    continue
+        if not QDesktopServices.openUrl(QUrl(url)):
+            self.copyText(url)
+            self.errorMessage.emit("Couldn't open a browser — the link was copied instead")
 
 
 def apply_kde_icon_theme():
