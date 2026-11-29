@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import QtQuick.Dialogs
 import "Icons.js" as Ic
 
 ApplicationWindow {
@@ -107,6 +108,7 @@ ApplicationWindow {
     // files dropped onto a folder (or the current view)
     function handleDrop(urls, dest) {
         if (!dest || urls.length === 0 || fm.isNoopDrop(urls, dest)) return
+        if (fm.fromTrash(urls)) { fm.dropUrlsTo(urls, dest, "move"); return }
         if (c.dropAction === "ask") {
             dropMenu.urls = urls
             dropMenu.dest = dest
@@ -751,7 +753,7 @@ ApplicationWindow {
                                         anchors.margins: 4
                                         hoverEnabled: true
                                         preventStealing: true
-                                        drag.target: fm.isTrash || model.path.charAt(0) !== "/" ? null : dragProxy
+                                        drag.target: model.path.charAt(0) !== "/" ? null : dragProxy
                                         drag.threshold: 12
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                                         onPressed: (m) => {
@@ -898,7 +900,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         preventStealing: true
-                                        drag.target: fm.isTrash || model.path.charAt(0) !== "/" ? null : rowDragProxy
+                                        drag.target: model.path.charAt(0) !== "/" ? null : rowDragProxy
                                         drag.threshold: 12
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                                         onPressed: (m) => {
@@ -1244,6 +1246,14 @@ ApplicationWindow {
                                 }
                                 GButton {
                                     Layout.fillWidth: true
+                                    visible: fm.isTrash
+                                    text: "Restore To…"
+                                    glyph: Ic.folderOpen
+                                    enabled: files.selectedCount > 0
+                                    onClicked: restoreToDialog.open()
+                                }
+                                GButton {
+                                    Layout.fillWidth: true
                                     visible: detailsPane.local
                                     text: "Properties"
                                     glyph: Ic.info
@@ -1506,6 +1516,7 @@ ApplicationWindow {
     GMenu {
         id: trashMenu
         GMenuItem { glyph: Ic.undo; text: "Restore"; onTriggered: fm.restoreSelected() }
+        GMenuItem { glyph: Ic.folderOpen; text: "Restore To…"; onTriggered: restoreToDialog.open() }
         GMenuItem {
             glyph: Ic.deleteForever
             danger: true
@@ -1704,6 +1715,13 @@ ApplicationWindow {
     // ------------------------------------------------------------ dialogs
 
     SettingsDialog { id: settingsDialog }
+
+    FolderDialog {
+        id: restoreToDialog
+        title: "Restore to…"
+        currentFolder: "file://" + fm.homePath
+        onAccepted: fm.restoreSelectedTo(selectedFolder.toString())
+    }
 
     GDialog {
         id: connectDialog

@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.7.3"
+APP_VERSION = "1.7.4"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -700,6 +700,27 @@ def refresh_icon_cache():
         if shutil.which(tool):
             subprocess.Popen([tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             break
+
+
+def in_trash(path):
+    return os.path.abspath(path).startswith(os.path.join(TRASH_DIR, "files") + os.sep)
+
+
+def trash_original(path):
+    """(original file name, .trashinfo path) for an item in the Trash."""
+    top = os.path.relpath(os.path.abspath(path), os.path.join(TRASH_DIR, "files")).split(os.sep)[0]
+    info = os.path.join(TRASH_DIR, "info", top + ".trashinfo")
+    name = os.path.basename(path)
+    try:
+        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+        cp.optionxform = str
+        cp.read(info, encoding="utf-8")
+        orig = unquote(cp["Trash Info"].get("Path", ""))
+        if orig and top == os.path.basename(path):
+            name = os.path.basename(orig.rstrip("/")) or name
+    except Exception:
+        pass
+    return name, info if top == os.path.basename(path) else None
 
 
 def strip_password(url):
@@ -2094,7 +2115,7 @@ class Backend(QObject):
         self._busy = True
         self._progress = 0.0
         self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
-                         "trash": "Moving to Trash", "restore": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
+                         "trash": "Moving to Trash", "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
         self.busyChanged.emit()
         threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest), daemon=True).start()
 
@@ -2145,6 +2166,15 @@ class Backend(QObject):
                         info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
                         if os.path.exists(info):
                             os.remove(info)
+                elif kind == "restore_to":
+                    name, info = trash_original(s)
+                    if os.path.abspath(dest).startswith(os.path.join(TRASH_DIR, "files")):
+                        raise OSError("can't restore into the Trash")
+                    target = unique_path(os.path.join(dest, name))
+                    shutil.move(s, target)
+                    if info and os.path.exists(info):
+                        os.remove(info)
+                    done_paths.append(target)
                 elif kind == "restore":
                     info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
                     cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
@@ -2182,9 +2212,10 @@ class Backend(QObject):
         if kind in ("copy", "move", "link", "extract") and result["paths"] and \
                 os.path.dirname(result["paths"][-1]) == self._location:
             self.files.selectPath(result["paths"][-1])
-        if kind == "restore" and result["paths"]:
+        if kind in ("restore", "restore_to") and result["paths"]:
             n = len(result["paths"])
-            self.infoMessage.emit(f"Restored {n} item{'s' if n != 1 else ''}")
+            where = "" if kind == "restore" else " to “" + (os.path.basename(os.path.dirname(result["paths"][-1])) or "/") + "”"
+            self.infoMessage.emit(f"Restored {n} item{'s' if n != 1 else ''}{where}")
 
     @Slot("QVariantList", bool)
     def dropUrls(self, urls, move):
@@ -2729,6 +2760,10 @@ class Backend(QObject):
         if not dest or not os.path.isdir(dest):
             self.errorMessage.emit("Can't drop files here")
             return
+        trashed = [p for p in srcs if in_trash(p)]
+        if trashed:   # dragged out of the Trash: restore them here
+            self._start_op("restore_to", trashed, dest)
+            return
         if mode == "auto":
             try:
                 same = os.stat(srcs[0]).st_dev == os.stat(dest).st_dev
@@ -2749,7 +2784,18 @@ class Backend(QObject):
 
     @Slot("QVariantList")
     def trashPaths(self, urls):
-        self._start_op("trash", self._paths_from(urls))
+        self._start_op("trash", [p for p in self._paths_from(urls) if not in_trash(p)])
+
+    @Slot("QVariantList", result=bool)
+    def fromTrash(self, urls):
+        return any(in_trash(p) for p in self._paths_from(urls))
+
+    @Slot(str)
+    def restoreSelectedTo(self, folder):
+        dest = QUrl(folder).toLocalFile() if folder.startswith("file:") else folder
+        paths = [p for p in self.files.selectedPaths() if in_trash(p)]
+        if paths and os.path.isdir(dest):
+            self._start_op("restore_to", paths, dest)
 
     @Slot("QVariantList", str)
     def tagPaths(self, urls, tag):
