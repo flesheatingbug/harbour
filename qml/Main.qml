@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import QtQuick.Dialogs
 import "Icons.js" as Ic
+import "Actions.js" as Actions
 
 ApplicationWindow {
     id: win
@@ -173,6 +174,28 @@ ApplicationWindow {
         }
         return false
     }
+    // what each toolbar button does (see Actions.js for the list)
+    function runAction(id, btn) {
+        switch (id) {
+        case "view": fm.setView("viewMode", win.gridMode ? "list" : "grid"); break
+        case "filter": viewMenu.popup(btn, 0, btn.height + 6); break
+        case "sort": sortPopup.popup(btn, 0, btn.height + 6); break
+        case "hidden": fm.setShowHidden(!fm.showHidden); break
+        case "details": fm.setCfg("showDetails", !win.c.showDetails); break
+        case "newFolder": fm.newFolder(); break
+        case "newFile": fm.newFile(); break
+        case "paste": fm.paste(); break
+        case "selectAll": files.selectAll(); break
+        case "refresh": fm.refresh(); break
+        case "terminal": fm.openTerminal(fm.location); break
+        case "home": fm.navigate(fm.homePath); break
+        case "up": fm.up(); break
+        case "trash": fm.navigate("trash:"); break
+        case "zoomIn": fm.setView("viewMode", "grid"); fm.setView("zoom", Math.min(160, win.zoom + 12)); break
+        case "zoomOut": fm.setView("zoom", Math.max(40, win.zoom - 12)); break
+        case "settings": settingsDialog.openPage(fm.updateState === "available" || fm.updateState === "installed" ? 3 : 0); break
+        }
+    }
     function focusFiles() { if (!crumbEdit.visible) keyCatcher.forceActiveFocus() }
     function onItemClicked(index, m, isDir, path) {
         focusFiles()
@@ -257,65 +280,91 @@ ApplicationWindow {
                             width: sidebar.width - 24
                             spacing: 3
 
-                            SideItem {
-                                label: "Home"; glyph: Ic.home; acceptDrops: true
-                                active: fm.location === fm.homePath && fm.searchQuery === ""
-                                onClicked: fm.navigate(fm.homePath)
-                                onFilesDropped: (urls) => win.handleDrop(urls, fm.homePath)
-                            }
-                            SideItem { visible: win.c.sbRecent === true; label: "Recent"; glyph: Ic.clock; active: fm.location === "recent:"; onClicked: fm.navigate("recent:") }
-                            SideItem { visible: win.c.sbStarred === true; label: "Starred"; glyph: Ic.star; active: fm.location === "starred:"; onClicked: fm.navigate("starred:") }
-                            SideItem { visible: win.c.sbNetwork === true; label: "Network"; glyph: Ic.network; active: fm.location.indexOf("network:") === 0 || fm.remoteUrl !== ""; onClicked: fm.navigate("network:") }
-                            SideItem {
-                                label: "Trash"; glyph: Ic.trash; acceptDrops: true
-                                active: fm.location === "trash:"
-                                onClicked: fm.navigate("trash:")
-                                onFilesDropped: (urls) => fm.trashPaths(urls)
-                                onRightClicked: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash())
-                            }
-
-                            // ---- pinned folders (drop folders here)
+                            // ---- Places (editable: drag folders onto the header, right-click to rename / move / remove)
                             Rectangle {
-                                visible: win.c.sbPinned === true
                                 Layout.fillWidth: true
-                                Layout.topMargin: 10
-                                implicitHeight: 34
+                                implicitHeight: 30
                                 radius: 8
-                                color: pinDrop.containsDrag ? win.t.accentSoft : "transparent"
-                                border.color: pinDrop.containsDrag ? win.t.accent : "transparent"
-                                Text { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "Pinned"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                color: placesDrop.containsDrag ? win.t.accentSoft : "transparent"
+                                border.color: placesDrop.containsDrag ? win.t.accent : "transparent"
+                                Text { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "Places"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold }
                                 Text {
-                                    visible: fm.pinned.length === 0 || pinDrop.containsDrag
+                                    visible: placesDrop.containsDrag
                                     anchors.right: parent.right; anchors.rightMargin: 12
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: pinDrop.containsDrag ? "Drop to pin" : "Drag folders here"
-                                    color: win.t.dim; font.pixelSize: 12
+                                    text: "Drop to add"; color: win.t.dim; font.pixelSize: 12
                                 }
                                 DropArea {
-                                    id: pinDrop
+                                    id: placesDrop
                                     anchors.fill: parent
                                     keys: ["text/uri-list"]
                                     onDropped: (drop) => { fm.pinPaths(Ic.urlList(drop.urls)); drop.accept(Qt.LinkAction) }
                                 }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    acceptedButtons: Qt.RightButton
+                                    onClicked: placesHeaderMenu.popup()
+                                }
                             }
                             Repeater {
-                                model: win.c.sbPinned === true ? fm.pinned : []
+                                model: fm.pinned
                                 delegate: SideItem {
                                     required property var modelData
                                     label: modelData.name
-                                    themeIcon: modelData.icon
-                                    folderIcon: win.c.builtinFolders === true
-                                    acceptDrops: true
-                                    active: fm.location === modelData.path
-                                    actionGlyph: Ic.close
-                                    onActionClicked: fm.unpin(modelData.path)
+                                    glyph: Ic.placeGlyph(modelData.kind)
+                                    muted: modelData.missing === true
+                                    implicitHeight: 40
+                                    acceptDrops: modelData.missing !== true
+                                    active: fm.location === modelData.path && (modelData.kind !== "home" || fm.searchQuery === "")
                                     onClicked: fm.navigate(modelData.path)
-                                    onFilesDropped: (urls) => win.handleDrop(urls, modelData.path)
-                                    onRightClicked: { pinMenu.path = modelData.path; pinMenu.popup() }
+                                    onFilesDropped: (urls) => modelData.kind === "trash" ? fm.trashPaths(urls) : win.handleDrop(urls, modelData.path)
+                                    onRightClicked: { placeMenu.place = modelData; placeMenu.popup() }
                                 }
                             }
 
-                            Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.leftMargin: 8; Layout.rightMargin: 8; Layout.preferredHeight: 1; color: win.t.line }
+                            // ---- Remote
+                            Text {
+                                visible: win.c.sbNetwork === true
+                                text: "Remote"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold
+                                Layout.leftMargin: 14; Layout.topMargin: 12; Layout.bottomMargin: 2
+                            }
+                            SideItem {
+                                visible: win.c.sbNetwork === true
+                                label: "Network"; glyph: Ic.network; implicitHeight: 40
+                                active: fm.location.indexOf("network:") === 0
+                                onClicked: fm.navigate("network:")
+                                onRightClicked: netBgMenu.popup()
+                            }
+                            Repeater {
+                                model: win.c.sbNetwork === true ? fm.remotePlaces : []
+                                delegate: SideItem {
+                                    required property var modelData
+                                    label: modelData.name
+                                    glyph: Ic.placeGlyph(modelData.kind)
+                                    implicitHeight: 40
+                                    acceptDrops: modelData.kind === "mount"
+                                    active: modelData.kind === "mount" ? fm.location === modelData.path
+                                                                       : (fm.remoteUrl !== "" && fm.remoteUrl.indexOf(modelData.path.replace(/\/$/, "")) === 0)
+                                    onClicked: fm.navigate(modelData.path)
+                                    onFilesDropped: (urls) => win.handleDrop(urls, modelData.path)
+                                    onRightClicked: {
+                                        win.menuPath = modelData.path
+                                        if (modelData.kind === "server") netMenu.popup()
+                                        else { win.menuDevice = { mounted: true, path: modelData.path, device: modelData.device, canUnmount: false }; deviceMenu.popup() }
+                                    }
+                                }
+                            }
+
+                            // ---- Recent
+                            Text {
+                                visible: win.c.sbRecent === true || win.c.sbStarred === true
+                                text: "Recent"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold
+                                Layout.leftMargin: 14; Layout.topMargin: 12; Layout.bottomMargin: 2
+                            }
+                            SideItem { visible: win.c.sbRecent === true; label: "Recent Files"; glyph: Ic.clock; implicitHeight: 40; active: fm.location === "recent:"; onClicked: fm.navigate("recent:") }
+                            SideItem { visible: win.c.sbRecent === true; label: "Recent Locations"; glyph: Ic.recentFolder; implicitHeight: 40; active: fm.location === "recentdirs:"; onClicked: fm.navigate("recentdirs:") }
+                            SideItem { visible: win.c.sbStarred === true; label: "Starred"; glyph: Ic.star; implicitHeight: 40; active: fm.location === "starred:"; onClicked: fm.navigate("starred:") }
+
 
                             Text {
                                 visible: fm.devices.length > 0
@@ -461,25 +510,28 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
 
-                        IconBtn {
-                            glyph: win.gridMode ? Ic.grid : Ic.list
-                            filled: win.gridMode
-                            active: true
-                            underline: true
-                            tip: win.gridMode ? "Switch to list view (Ctrl+2)" : "Switch to grid view (Ctrl+1)"
-                            onClicked: fm.setView("viewMode", win.gridMode ? "list" : "grid")
-                        }
-                        IconBtn {
-                            glyph: Ic.filter
-                            active: fm.typeFilter !== "all" || fm.showHidden
-                            tip: "Sort, filter and view"
-                            onClicked: viewMenu.popup()
-                        }
-                        IconBtn {
-                            glyph: Ic.gear
-                            badge: fm.updateState === "available" || fm.updateState === "installed"
-                            tip: "Settings (Ctrl+,)"
-                            onClicked: settingsDialog.openPage(fm.updateState === "available" || fm.updateState === "installed" ? 3 : 0)
+                        // buttons chosen in Settings › Toolbar
+                        Repeater {
+                            model: win.c.toolbar || []
+                            delegate: IconBtn {
+                                id: tb
+                                required property var modelData
+                                readonly property var info: Actions.find(modelData)
+                                visible: info !== null
+                                glyph: modelData === "view" ? (win.gridMode ? Ic.grid : Ic.list)
+                                     : modelData === "hidden" ? (fm.showHidden ? Ic.hiddenEye : Ic.eyeOff)
+                                     : (info ? info.glyph : "")
+                                filled: modelData === "view" && win.gridMode
+                                underline: modelData === "view"
+                                active: modelData === "view" || (modelData === "hidden" && fm.showHidden)
+                                        || (modelData === "details" && win.c.showDetails === true)
+                                        || (modelData === "filter" && (fm.typeFilter !== "all" || fm.showHidden))
+                                badge: modelData === "settings" && (fm.updateState === "available" || fm.updateState === "installed")
+                                enabled: !((modelData === "newFolder" || modelData === "newFile" || modelData === "terminal") && !fm.isRealDir)
+                                         && !(modelData === "paste" && !fm.canPaste)
+                                tip: info ? info.label : ""
+                                onClicked: win.runAction(modelData, tb)
+                            }
                         }
 
                         Rectangle { visible: win.c.customTitlebar === true; implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
@@ -1481,7 +1533,7 @@ ApplicationWindow {
         GMenuItem {
             visible: win.menuEntry.isDir === true
             glyph: Ic.pin
-            text: fm.pinned.length >= 0 && fm.isPinned(win.menuPath) ? "Unpin from Sidebar" : "Pin to Sidebar"
+            text: fm.pinned.length >= 0 && fm.isPinned(win.menuPath) ? "Remove from Places" : "Add to Places"
             onTriggered: fm.isPinned(win.menuPath) ? fm.unpin(win.menuPath) : fm.pinPaths(win.menuPaths)
         }
         GMenu {
@@ -1553,6 +1605,8 @@ ApplicationWindow {
         GMenuItem { text: "Huge Icons"; checkable: true; checked: fm.view.zoom > 116; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 136) } }
     }
 
+    SortMenu { id: sortPopup }
+
     GMenu {
         id: bgMenu
         GMenuItem { glyph: Ic.newFolder; text: "New Folder"; onTriggered: fm.newFolder() }
@@ -1566,12 +1620,13 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.hiddenEye; text: "Show Hidden Files"; checkable: true; checked: fm.showHidden; onTriggered: fm.setShowHidden(!fm.showHidden) }
         GMenuItem { glyph: Ic.refresh; text: "Refresh"; onTriggered: fm.refresh() }
         GSep {}
-        GMenuItem { glyph: Ic.pin; text: fm.pinned.length >= 0 && fm.isPinned(fm.location) ? "Unpin from Sidebar" : "Pin to Sidebar"; onTriggered: fm.isPinned(fm.location) ? fm.unpin(fm.location) : fm.pinPaths([fm.location]) }
+        GMenuItem { glyph: Ic.pin; text: fm.pinned.length >= 0 && fm.isPinned(fm.location) ? "Remove from Places" : "Add to Places"; onTriggered: fm.isPinned(fm.location) ? fm.unpin(fm.location) : fm.pinPaths([fm.location]) }
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; onTriggered: fm.openTerminal(fm.location) }
         GMenuItem { glyph: Ic.folderOpen; text: "Open in Dolphin"; onTriggered: fm.openInDolphin(fm.location) }
         GMenuItem { glyph: Ic.link; text: "Copy Location"; onTriggered: fm.copyText(fm.location) }
         GSep {}
         GMenuItem { glyph: Ic.info; text: "Properties"; onTriggered: win.showProperties(fm.location) }
+        GMenuItem { glyph: Ic.gear; text: "Settings…"; onTriggered: settingsDialog.openPage(0) }
     }
 
     GMenu {
@@ -1615,6 +1670,13 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.copy; text: "Copy Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "copy") }
         GMenuItem { glyph: Ic.link; text: "Link Here"; onTriggered: fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "link") }
         GSep {}
+        GMenu {
+            title: "Don't Ask Again"
+            glyph: Ic.check
+            GMenuItem { text: "Always Move"; onTriggered: { fm.setCfg("dropAction", "move"); fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "move"); win.toast("Dropped files will be moved — change in Settings › Behaviour") } }
+            GMenuItem { text: "Always Copy"; onTriggered: { fm.setCfg("dropAction", "copy"); fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "copy"); win.toast("Dropped files will be copied — change in Settings › Behaviour") } }
+            GMenuItem { text: "Move on Same Drive, Copy Otherwise"; onTriggered: { fm.setCfg("dropAction", "auto"); fm.dropUrlsTo(dropMenu.urls, dropMenu.dest, "auto"); win.toast("Smart drop is on — change in Settings › Behaviour") } }
+        }
         GMenuItem { glyph: Ic.x; text: "Cancel" }
     }
 
@@ -1649,7 +1711,7 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.folderOpen; text: "Open"; visible: win.menuDevice.mounted === true; onTriggered: fm.navigate(win.menuDevice.path) }
         GMenuItem { glyph: Ic.download; text: "Mount and Open"; visible: win.menuDevice.mounted !== true; onTriggered: fm.mountDevice(win.menuDevice.device) }
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: win.menuDevice.mounted === true; onTriggered: fm.openTerminal(win.menuDevice.path) }
-        GMenuItem { glyph: Ic.pin; text: "Pin to Sidebar"; visible: win.menuDevice.mounted === true; onTriggered: fm.pinPaths([win.menuDevice.path]) }
+        GMenuItem { glyph: Ic.pin; text: "Add to Places"; visible: win.menuDevice.mounted === true; onTriggered: fm.pinPaths([win.menuDevice.path]) }
         GSep { visible: win.menuDevice.canUnmount === true }
         GMenuItem { glyph: Ic.eject; text: "Unmount"; visible: win.menuDevice.canUnmount === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, false) }
         GMenuItem { glyph: Ic.eject; text: "Safely Remove"; visible: win.menuDevice.canUnmount === true && win.menuDevice.removable === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, true) }
@@ -1658,14 +1720,30 @@ ApplicationWindow {
     }
 
     GMenu {
-        id: pinMenu
-        property string path: ""
-        GMenuItem { glyph: Ic.folderOpen; text: "Open"; onTriggered: fm.navigate(pinMenu.path) }
-        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; onTriggered: fm.openTerminal(pinMenu.path) }
+        id: placeMenu
+        property var place: ({})
+        readonly property bool real: (place.path || "").charAt(0) === "/"
+        GMenuItem { glyph: Ic.folderOpen; text: "Open"; onTriggered: fm.navigate(placeMenu.place.path) }
+        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: placeMenu.real; onTriggered: fm.openTerminal(placeMenu.place.path) }
+        GMenuItem {
+            glyph: Ic.deleteForever; danger: true; text: "Empty Trash…"
+            visible: placeMenu.place.kind === "trash"
+            onTriggered: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash())
+        }
         GSep {}
-        GMenuItem { glyph: Ic.arrowUp2; text: "Move Up"; onTriggered: fm.movePin(pinMenu.path, -1) }
-        GMenuItem { glyph: Ic.arrowDown2; text: "Move Down"; onTriggered: fm.movePin(pinMenu.path, 1) }
-        GMenuItem { glyph: Ic.x; text: "Unpin"; onTriggered: fm.unpin(pinMenu.path) }
+        GMenuItem { glyph: Ic.rename; text: "Rename…"; onTriggered: { placeRenameDialog.path = placeMenu.place.path; placeRenameField.text = placeMenu.place.name; placeRenameDialog.open(); placeRenameField.forceActiveFocus(); placeRenameField.selectAll() } }
+        GMenuItem { glyph: Ic.arrowUp2; text: "Move Up"; onTriggered: fm.movePin(placeMenu.place.path, -1) }
+        GMenuItem { glyph: Ic.arrowDown2; text: "Move Down"; onTriggered: fm.movePin(placeMenu.place.path, 1) }
+        GMenuItem { glyph: Ic.x; text: "Remove from Places"; onTriggered: fm.unpin(placeMenu.place.path) }
+        GSep {}
+        GMenuItem { glyph: Ic.gear; text: "Edit Places…"; onTriggered: settingsDialog.openPage(2) }
+    }
+
+    GMenu {
+        id: placesHeaderMenu
+        GMenuItem { glyph: Ic.plus; text: "Add Current Folder"; enabled: fm.isRealDir; onTriggered: fm.pinPaths([fm.location]) }
+        GMenuItem { glyph: Ic.gear; text: "Edit Places…"; onTriggered: settingsDialog.openPage(2) }
+        GMenuItem { glyph: Ic.undo; text: "Reset Places…"; onTriggered: win.confirm("Reset Places?", "Places will go back to Home, Desktop, Documents, Downloads, Music, Pictures, Videos and Trash. Folders you added will be removed from the list (not deleted).", "Reset", () => fm.resetPlaces()) }
     }
 
     GMenu {
@@ -1715,6 +1793,30 @@ ApplicationWindow {
     // ------------------------------------------------------------ dialogs
 
     SettingsDialog { id: settingsDialog }
+
+    GDialog {
+        id: placeRenameDialog
+        property string path: ""
+        width: 380
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 14
+            Text { text: "Rename place"; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            GField {
+                id: placeRenameField
+                Layout.fillWidth: true
+                onAccepted: { fm.renamePlace(placeRenameDialog.path, text); placeRenameDialog.close() }
+                Keys.onEscapePressed: placeRenameDialog.close()
+            }
+            Text { text: "Only the name in the sidebar changes; the folder itself isn't renamed."; color: win.t.sub; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                GButton { text: "Cancel"; onClicked: placeRenameDialog.close() }
+                GButton { text: "Rename"; accent: true; onClicked: { fm.renamePlace(placeRenameDialog.path, placeRenameField.text); placeRenameDialog.close() } }
+            }
+        }
+    }
 
     FolderDialog {
         id: restoreToDialog

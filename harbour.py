@@ -35,7 +35,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.7.4"
+APP_VERSION = "1.8.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -91,6 +91,7 @@ DEFAULT_CFG = {
     "sbTags": True, "sbUnmounted": True,
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
+    "toolbar": ["view", "filter", "settings"],
 }
 REMOTE_SCHEMES = ("smb", "sftp", "ftp", "ftps", "webdav", "webdavs", "nfs", "fish", "mtp", "afc")
 REMOTE_RE = re.compile(r"^(%s)://" % "|".join(REMOTE_SCHEMES), re.I)
@@ -244,6 +245,30 @@ SPECIAL_ICONS = {
     USER_DIRS["TEMPLATES"]: "folder-templates",
     USER_DIRS["PUBLICSHARE"]: "folder-publicshare",
 }
+
+
+PLACE_KINDS = {"DESKTOP": "desktop", "DOCUMENTS": "documents", "DOWNLOAD": "downloads", "MUSIC": "music",
+               "PICTURES": "pictures", "VIDEOS": "videos", "TEMPLATES": "templates", "PUBLICSHARE": "public"}
+
+
+def default_places():
+    out = [{"path": HOME, "name": "Home"}]
+    for key, label in (("DESKTOP", "Desktop"), ("DOCUMENTS", "Documents"), ("DOWNLOAD", "Downloads"),
+                       ("MUSIC", "Music"), ("PICTURES", "Pictures"), ("VIDEOS", "Videos")):
+        out.append({"path": USER_DIRS[key], "name": label})
+    out.append({"path": "trash:", "name": "Trash"})
+    return out
+
+
+def place_kind(path):
+    if path == HOME:
+        return "home"
+    if path == "trash:":
+        return "trash"
+    for key, kind in PLACE_KINDS.items():
+        if USER_DIRS.get(key) == path:
+            return kind
+    return "folder"
 
 
 def app_dirs():
@@ -841,6 +866,9 @@ class FileModel(QAbstractListModel):
 
     def _apply(self):
         items = self._all
+        if self.b._location == "recentdirs:" and self.sort_key == "name" and not self.sort_desc:
+            self._items = [e for e in items if self.show_hidden or not e.get("hidden")]
+            return
         if not self.show_hidden:
             items = [e for e in items if not e.get("hidden")]
         f = self.type_filter
@@ -1153,6 +1181,13 @@ class Backend(QObject):
         s.setdefault("tags", [dict(t) for t in DEFAULT_TAGS])
         s.setdefault("tagged", {})
         s.setdefault("pinned", [])
+        s.setdefault("recentDirs", [])
+        if not isinstance(s.get("places"), list):
+            places = default_places()
+            have = {p["path"] for p in places}
+            extra = [{"path": p, "name": os.path.basename(p.rstrip("/")) or p}
+                     for p in s["pinned"] if p not in have]
+            s["places"] = places[:-1] + extra + places[-1:]   # pins go just above Trash
         s.setdefault("folderViews", {})
         s.setdefault("netPlaces", [])
         cfg = s.setdefault("cfg", {})
@@ -1198,17 +1233,22 @@ class Backend(QObject):
                     new["folderViews"][key] = self.state["folderViews"][key]
                 else:
                     new["folderViews"].pop(key, None)
+            elif kind == "rd":
+                new["recentDirs"] = self.state.get("recentDirs", [])
             elif kind == "sort":
                 new["sortKey"], new["sortDesc"] = self.state.get("sortKey", "name"), self.state.get("sortDesc", False)
-        old_pins, old_tags = self.state.get("pinned"), self.state.get("tags")
+        old_pins, old_tags = self.state.get("places"), self.state.get("tags")
+        old_net = self.state.get("netPlaces")
         self.state = new
         cfg = new["cfg"]
         self._theme = build_theme(cfg["theme"], cfg["accent"])
         self.files.folders_first = cfg["foldersFirst"]
         self.files.show_hidden = new.get("showHidden", False)
         self.cfgChanged.emit()
-        if new.get("pinned") != old_pins:
+        if new.get("places") != old_pins:
             self.pinnedChanged.emit()
+        if new.get("netPlaces") != old_net:
+            self.devicesChanged.emit()
         if new.get("tags") != old_tags:
             self.tagsChanged.emit()
         self.files.refresh_decorations()
@@ -1326,7 +1366,9 @@ class Backend(QObject):
         if loc == "/":
             return "Local Disk"
         if loc == "recent:":
-            return "Recent"
+            return "Recent Files"
+        if loc == "recentdirs:":
+            return "Recent Locations"
         if loc == "starred:":
             return "Starred"
         if loc == "trash:":
@@ -1381,7 +1423,7 @@ class Backend(QObject):
     breadcrumbs = Property("QVariantList", _get_crumbs, notify=locationChanged)
 
     def _place_icon(self, loc):
-        return {"recent:": "document-open-recent", "starred:": "starred", "trash:": "user-trash",
+        return {"recent:": "document-open-recent", "recentdirs:": "document-open-recent", "starred:": "starred", "trash:": "user-trash",
                 "network:": "network-workgroup"}.get(loc, "tag")
 
     def _can_back(self):
@@ -1428,7 +1470,7 @@ class Backend(QObject):
         loc = self._location
         if self._search_query:
             return "No matching files"
-        return {"recent:": "No recent files", "starred:": "Star files and folders to see them here",
+        return {"recent:": "No recent files", "recentdirs:": "No recent locations", "starred:": "Star files and folders to see them here",
                 "trash:": "Trash is empty",
                 "network:": "No computers found — use Connect to Server"}.get(
             loc, "No files tagged " + loc[4:] if loc.startswith("tag:") else "This folder is empty")
@@ -1467,7 +1509,7 @@ class Backend(QObject):
         """Places worth reopening next time (not network shares, which may be gone)."""
         if loc.startswith("/"):
             return not self._remote_root_for(loc) and not loc.startswith(f"/run/user/{os.getuid()}/")
-        return loc in ("recent:", "starred:", "trash:") or loc.startswith("tag:")
+        return loc in ("recent:", "recentdirs:", "starred:", "trash:") or loc.startswith("tag:")
 
     def _start_location(self):
         cfg = self.state["cfg"]
@@ -1490,6 +1532,10 @@ class Backend(QObject):
         if self._rememberable(loc):
             self.state["cfg"]["lastLocation"] = loc
             self._dirty.add("cfg:lastLocation")
+            if loc.startswith("/"):
+                rd = [p for p in self.state["recentDirs"] if p != loc]
+                self.state["recentDirs"] = ([loc] + rd)[:30]
+                self._dirty.add("rd:")
             self._save_timer.start()
         self._search_query = ""
         self._search_gen += 1
@@ -1519,6 +1565,8 @@ class Backend(QObject):
                 entries = self._list_dir(loc)
             elif loc == "recent:":
                 entries = self._list_paths(recent_paths())
+            elif loc == "recentdirs:":
+                entries = self._list_paths([p for p in self.state["recentDirs"] if os.path.isdir(p)])
             elif loc == "starred:":
                 entries = self._list_paths([p for p in self.state["starred"] if os.path.exists(p)])
             elif loc == "trash:":
@@ -1534,7 +1582,7 @@ class Backend(QObject):
         except OSError as ex:
             self.errorMessage.emit(str(ex.strerror or ex))
             entries = []
-        if loc in ("recent:", "starred:") or loc.startswith("tag:") or loc.startswith("network:"):
+        if loc in ("recent:", "recentdirs:", "starred:") or loc.startswith("tag:") or loc.startswith("network:"):
             for e in entries:
                 e["hidden"] = False
         self.files.set_entries(entries, keep_selection=keep)
@@ -1932,7 +1980,6 @@ class Backend(QObject):
                     "freeText": f"{human_size(free)} free of {human_size(total)}" if total else ""}
             if kind == "net":
                 net.append(item)
-                devs.append(item)
             elif kind == "cloud":
                 cloud.append(item)
             else:
@@ -2566,6 +2613,7 @@ class Backend(QObject):
         if remember and clean not in self.state["netPlaces"]:
             self.state["netPlaces"].append(clean)
             self._save_state()
+            self.devicesChanged.emit()
         self.navigate(path)
 
     @Slot(str, str, str, bool)
@@ -2592,6 +2640,7 @@ class Backend(QObject):
         if url in self.state["netPlaces"]:
             self.state["netPlaces"].remove(url)
             self._save_state()
+            self.devicesChanged.emit()
             if self._location == "network:":
                 self._load(keep=False)
 
@@ -2606,6 +2655,7 @@ class Backend(QObject):
         if url and url not in self.state["netPlaces"]:
             self.state["netPlaces"].append(url)
             self._save_state()
+            self.devicesChanged.emit()
             self.infoMessage.emit("Server saved")
 
     def _get_remote_url(self):
@@ -2643,7 +2693,9 @@ class Backend(QObject):
         if key not in DEFAULT_CFG:
             return
         default = DEFAULT_CFG[key]
-        if isinstance(default, bool):
+        if isinstance(default, list):
+            value = [str(x) for x in (value or [])]
+        elif isinstance(default, bool):
             value = bool(value)
         elif isinstance(default, int):
             try:
@@ -2694,51 +2746,85 @@ class Backend(QObject):
     # ---------------- pinned folders
     def _get_pinned(self):
         out = []
-        for p in self.state["pinned"]:
-            if os.path.isdir(p):
-                out.append({"name": os.path.basename(p.rstrip("/")) or p, "path": p,
-                            "icon": self._folder_icon(p)})
+        for p in self.state["places"]:
+            path = p.get("path", "")
+            ok = path == "trash:" or os.path.isdir(path)
+            out.append({"name": p.get("name") or os.path.basename(path.rstrip("/")) or path, "path": path,
+                        "kind": place_kind(path), "icon": self._folder_icon(path) if path.startswith("/") else "user-trash",
+                        "missing": not ok})
         return out
-    pinned = Property("QVariantList", _get_pinned, notify=pinnedChanged)
+    pinned = Property("QVariantList", _get_pinned, notify=pinnedChanged)   # the editable "Places" list
+
+    def _places_changed(self):
+        self._save_state()
+        self.pinnedChanged.emit()
 
     @Slot("QVariantList")
     def pinPaths(self, items):
         self._sync_state()
+        places = self.state["places"]
+        have = {p["path"] for p in places}
         added = 0
         for u in items:
             p = QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u)
             p = p.rstrip("/") or "/"
-            if os.path.isdir(p) and p not in self.state["pinned"]:
-                self.state["pinned"].append(p)
+            if os.path.isdir(p) and p not in have:
+                at = next((i for i, x in enumerate(places) if x["path"] == "trash:"), len(places))
+                places.insert(at, {"path": p, "name": os.path.basename(p) or p})
+                have.add(p)
                 added += 1
         if added:
-            self._save_state()
-            self.pinnedChanged.emit()
+            self._places_changed()
         elif items:
-            self.infoMessage.emit("Only folders can be pinned")
+            self.infoMessage.emit("Only folders can be added to Places")
 
     @Slot(str)
     def unpin(self, path):
         self._sync_state()
-        if path in self.state["pinned"]:
-            self.state["pinned"].remove(path)
-            self._save_state()
-            self.pinnedChanged.emit()
+        before = len(self.state["places"])
+        self.state["places"] = [p for p in self.state["places"] if p["path"] != path]
+        if len(self.state["places"]) != before:
+            self._places_changed()
 
     @Slot(str, int)
     def movePin(self, path, delta):
         self._sync_state()
-        lst = self.state["pinned"]
-        if path in lst:
-            i = lst.index(path)
+        lst = self.state["places"]
+        i = next((k for k, p in enumerate(lst) if p["path"] == path), -1)
+        if i >= 0:
             j = max(0, min(len(lst) - 1, i + delta))
             lst.insert(j, lst.pop(i))
-            self._save_state()
-            self.pinnedChanged.emit()
+            self._places_changed()
+
+    @Slot(str, str)
+    def renamePlace(self, path, name):
+        self._sync_state()
+        name = name.strip()
+        for p in self.state["places"]:
+            if p["path"] == path and name and p.get("name") != name:
+                p["name"] = name
+                self._places_changed()
+                return
+
+    @Slot()
+    def resetPlaces(self):
+        self._sync_state()
+        self.state["places"] = default_places()
+        self._places_changed()
 
     @Slot(str, result=bool)
     def isPinned(self, path):
-        return path in self.state["pinned"]
+        return any(p["path"] == path for p in self.state["places"])
+
+    # ---------------- remote section
+    def _get_remote_places(self):
+        out = []
+        for url in self.state["netPlaces"]:
+            out.append({"name": re.sub(r"^\w+://([^@/]*@)?", "", url).strip("/"), "path": url, "kind": "server"})
+        for d in self._network:
+            out.append({"name": d["name"], "path": d["path"], "kind": "mount", "device": d.get("device", "")})
+        return out
+    remotePlaces = Property("QVariantList", _get_remote_places, notify=devicesChanged)
 
     # ---------------- drag & drop targets
     def _paths_from(self, urls):

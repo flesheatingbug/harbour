@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import "Icons.js" as Ic
+import "Actions.js" as Actions
 
 GDialog {
     id: dlg
@@ -13,6 +15,19 @@ GDialog {
     height: Math.min(620, (Overlay.overlay ? Overlay.overlay.height : 700) - 60)
 
     function openPage(p) { page = p; open() }
+    function addTool(id) { var t = (c.toolbar || []).slice(); if (t.indexOf(id) < 0) t.push(id); fm.setCfg("toolbar", t) }
+    function removeTool(i) { var t = (c.toolbar || []).slice(); t.splice(i, 1); fm.setCfg("toolbar", t) }
+    function moveTool(i, delta) {
+        var t = (c.toolbar || []).slice(), j = Math.max(0, Math.min(t.length - 1, i + delta))
+        var x = t.splice(i, 1)[0]; t.splice(j, 0, x); fm.setCfg("toolbar", t)
+    }
+
+    FolderDialog {
+        id: addPlaceDialog
+        title: "Add a folder to Places"
+        currentFolder: "file://" + fm.homePath
+        onAccepted: fm.pinPaths([selectedFolder.toString()])
+    }
 
     component PageTitle: Text {
         color: fm.theme.text
@@ -109,6 +124,7 @@ GDialog {
                 NavItem { text: "Appearance"; glyph: Ic.palette; active: dlg.page === 0; onClicked: dlg.page = 0 }
                 NavItem { text: "Behaviour"; glyph: Ic.sliders; active: dlg.page === 1; onClicked: dlg.page = 1 }
                 NavItem { text: "Sidebar"; glyph: Ic.sidebar; active: dlg.page === 2; onClicked: dlg.page = 2 }
+                NavItem { text: "Toolbar"; glyph: Ic.view; active: dlg.page === 6; onClicked: dlg.page = 6 }
                 NavItem { text: "Updates"; glyph: Ic.download; active: dlg.page === 3; badge: fm.updateState === "available"; onClicked: dlg.page = 3 }
                 NavItem { text: "Shortcuts"; glyph: Ic.keyboard; active: dlg.page === 5; onClicked: dlg.page = 5 }
                 NavItem { text: "About"; glyph: Ic.info; active: dlg.page === 4; onClicked: dlg.page = 4 }
@@ -293,42 +309,133 @@ GDialog {
                         width: parent.width
                         spacing: 4
                         PageTitle { text: "Sidebar" }
-                        GroupLabel { text: "Sections" }
-                        GSwitch { text: "Pinned folders"; desc: "Drag folders onto the sidebar to pin them"; checked: dlg.c.sbPinned === true; onToggled: (on) => fm.setCfg("sbPinned", on) }
-                        GSwitch { text: "Recent"; checked: dlg.c.sbRecent === true; onToggled: (on) => fm.setCfg("sbRecent", on) }
-                        GSwitch { text: "Starred"; checked: dlg.c.sbStarred === true; onToggled: (on) => fm.setCfg("sbStarred", on) }
-                        GSwitch { text: "Network"; checked: dlg.c.sbNetwork === true; onToggled: (on) => fm.setCfg("sbNetwork", on) }
-                        GSwitch { text: "Unmounted drives"; desc: "Show partitions that aren't mounted; click one to mount it"; checked: dlg.c.sbUnmounted === true; onToggled: (on) => fm.setCfg("sbUnmounted", on) }
-                        GSwitch { text: "Cloud"; checked: dlg.c.sbCloud === true; onToggled: (on) => fm.setCfg("sbCloud", on) }
-                        GSwitch { text: "Tags"; checked: dlg.c.sbTags === true; onToggled: (on) => fm.setCfg("sbTags", on) }
 
-                        GroupLabel { text: "Pinned folders"; visible: fm.pinned.length > 0 }
+                        GroupLabel { text: "Places" }
+                        Text {
+                            Layout.fillWidth: true; Layout.leftMargin: 2; Layout.bottomMargin: 6
+                            wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
+                            text: "Rename by editing a name. You can also drag folders onto “Places” in the sidebar, or right-click any place."
+                        }
                         Repeater {
                             model: fm.pinned
                             delegate: Rectangle {
                                 required property var modelData
                                 required property int index
                                 Layout.fillWidth: true
-                                implicitHeight: 46
+                                implicitHeight: 48
                                 radius: 8
                                 color: pma.containsMouse ? dlg.t.hover : "transparent"
-                                MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true }
-                                FolderGlyph { x: 12; size: 26; kind: modelData.icon; anchors.verticalCenter: parent.verticalCenter }
-                                Column {
-                                    x: 50; anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width - 190
-                                    Text { text: modelData.name; color: dlg.t.text; font.pixelSize: 14; width: parent.width; elide: Text.ElideRight }
-                                    Text { text: modelData.path; color: dlg.t.sub; font.pixelSize: 12; width: parent.width; elide: Text.ElideMiddle }
+                                MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                Glyph { x: 14; size: 20; d: Ic.placeGlyph(modelData.kind); anchors.verticalCenter: parent.verticalCenter; color: modelData.missing ? dlg.t.dim : dlg.t.icon }
+                                GField {
+                                    x: 46; width: parent.width - 46 - 136
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.name
+                                    onEditingFinished: if (text.trim() !== "" && text !== modelData.name) fm.renamePlace(modelData.path, text)
+                                    ToolTip.visible: hovered
+                                    ToolTip.delay: 700
+                                    ToolTip.text: modelData.path === "trash:" ? "Trash" : modelData.path
                                 }
                                 Row {
-                                    anchors.right: parent.right; anchors.rightMargin: 8
+                                    anchors.right: parent.right; anchors.rightMargin: 6
                                     anchors.verticalCenter: parent.verticalCenter
                                     spacing: 2
-                                    IconBtn { glyph: Ic.up; glyphSize: 16; enabled: index > 0; tip: "Move up"; onClicked: fm.movePin(modelData.path, -1) }
-                                    IconBtn { glyph: "M12 5v14 M6 13l6 6 6-6"; glyphSize: 16; enabled: index < fm.pinned.length - 1; tip: "Move down"; onClicked: fm.movePin(modelData.path, 1) }
-                                    IconBtn { glyph: Ic.close; glyphSize: 16; tip: "Unpin"; onClicked: fm.unpin(modelData.path) }
+                                    IconBtn { glyph: Ic.arrowUp2; glyphSize: 16; enabled: index > 0; tip: "Move up"; onClicked: fm.movePin(modelData.path, -1) }
+                                    IconBtn { glyph: Ic.arrowDown2; glyphSize: 16; enabled: index < fm.pinned.length - 1; tip: "Move down"; onClicked: fm.movePin(modelData.path, 1) }
+                                    IconBtn { glyph: Ic.close; glyphSize: 16; tip: "Remove from Places"; onClicked: fm.unpin(modelData.path) }
                                 }
                             }
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 8
+                            spacing: 8
+                            GButton { text: "Add Folder…"; glyph: Ic.plus; onClicked: addPlaceDialog.open() }
+                            GButton {
+                                id: resetPlacesBtn
+                                property bool armed: false
+                                danger: armed
+                                glyph: Ic.undo
+                                text: armed ? "Click again to reset" : "Reset to Default"
+                                onClicked: { if (armed) { fm.resetPlaces(); armed = false } else armed = true }
+                            }
+                        }
+
+                        GroupLabel { text: "Sections" }
+                        GSwitch { text: "Remote"; desc: "Network, saved servers and mounted network shares"; checked: dlg.c.sbNetwork === true; onToggled: (on) => fm.setCfg("sbNetwork", on) }
+                        GSwitch { text: "Recent Files and Recent Locations"; checked: dlg.c.sbRecent === true; onToggled: (on) => fm.setCfg("sbRecent", on) }
+                        GSwitch { text: "Starred"; checked: dlg.c.sbStarred === true; onToggled: (on) => fm.setCfg("sbStarred", on) }
+                        GSwitch { text: "Unmounted drives"; desc: "Show partitions that aren't mounted; click one to mount it"; checked: dlg.c.sbUnmounted === true; onToggled: (on) => fm.setCfg("sbUnmounted", on) }
+                        GSwitch { text: "Cloud"; checked: dlg.c.sbCloud === true; onToggled: (on) => fm.setCfg("sbCloud", on) }
+                        GSwitch { text: "Tags"; checked: dlg.c.sbTags === true; onToggled: (on) => fm.setCfg("sbTags", on) }
+                    }
+
+                    // ======== Toolbar
+                    ColumnLayout {
+                        visible: dlg.page === 6
+                        width: parent.width
+                        spacing: 4
+                        PageTitle { text: "Toolbar" }
+                        Text {
+                            Layout.fillWidth: true; Layout.leftMargin: 2; Layout.bottomMargin: 6
+                            wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
+                            text: "Buttons shown to the right of the search bar, left to right. Settings is always reachable with Ctrl+, or the right-click menu."
+                        }
+                        GroupLabel { text: "On the toolbar" }
+                        Text {
+                            visible: (dlg.c.toolbar || []).length === 0
+                            text: "No buttons — add some below."; color: dlg.t.sub; font.pixelSize: 13; Layout.leftMargin: 14
+                        }
+                        Repeater {
+                            model: dlg.c.toolbar || []
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+                                readonly property var info: Actions.find(modelData)
+                                visible: info !== null
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                radius: 8
+                                color: tma.containsMouse ? dlg.t.hover : "transparent"
+                                MouseArea { id: tma; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                Glyph { x: 14; size: 20; d: info ? info.glyph : ""; anchors.verticalCenter: parent.verticalCenter }
+                                Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: info ? info.label : ""; color: dlg.t.text; font.pixelSize: 14 }
+                                Row {
+                                    anchors.right: parent.right; anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    IconBtn { glyph: Ic.arrowUp2; glyphSize: 16; enabled: index > 0; tip: "Move left"; onClicked: dlg.moveTool(index, -1) }
+                                    IconBtn { glyph: Ic.arrowDown2; glyphSize: 16; enabled: index < dlg.c.toolbar.length - 1; tip: "Move right"; onClicked: dlg.moveTool(index, 1) }
+                                    IconBtn { glyph: Ic.close; glyphSize: 16; tip: "Remove"; onClicked: dlg.removeTool(index) }
+                                }
+                            }
+                        }
+                        GroupLabel { text: "Available buttons" }
+                        Repeater {
+                            model: Actions.all
+                            delegate: Rectangle {
+                                required property var modelData
+                                visible: (dlg.c.toolbar || []).indexOf(modelData.id) < 0
+                                Layout.fillWidth: true
+                                implicitHeight: 44
+                                radius: 8
+                                color: ama.containsMouse ? dlg.t.hover : "transparent"
+                                Glyph { x: 14; size: 20; d: modelData.glyph; anchors.verticalCenter: parent.verticalCenter }
+                                Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: modelData.label; color: dlg.t.text; font.pixelSize: 14 }
+                                IconBtn {
+                                    anchors.right: parent.right; anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    glyph: Ic.plus; glyphSize: 16; tip: "Add to toolbar"
+                                    onClicked: dlg.addTool(modelData.id)
+                                }
+                                MouseArea { id: ama; anchors.fill: parent; anchors.rightMargin: 50; hoverEnabled: true; onDoubleClicked: dlg.addTool(modelData.id) }
+                            }
+                        }
+                        GButton {
+                            Layout.topMargin: 10
+                            glyph: Ic.undo
+                            text: "Reset Toolbar"
+                            onClicked: fm.setCfg("toolbar", ["view", "filter", "settings"])
                         }
                     }
 
@@ -552,5 +659,5 @@ GDialog {
             }
         }
     }
-    onClosed: resetBtn.armed = false
+    onClosed: { resetBtn.armed = false; resetPlacesBtn.armed = false }
 }

@@ -68,3 +68,30 @@ var arrowUp2 = "M12 19V5 M6 11l6-6 6 6"
 var arrowDown2 = "M12 5v14 M6 13l6 6 6-6"
 var eyeOff = "M3 12s3.5-6.5 9-6.5c1.6 0 3 .5 4.3 1.2 M21 12s-1.3 2.4-3.6 4.2 M14.1 14.1a3 3 0 0 1-4.2-4.2 M12 18.5c-5.5 0-9-6.5-9-6.5 M4 4l16 16"
 var keyboard = "M3 6.5h18v11H3z M6.5 10h.01 M10 10h.01 M13.5 10h.01 M17 10h.01 M7.5 14h9"
+var monitor = "M3.5 5h17v11h-17z M9 20h6 M12 16v4"
+var film = "M4 5h16v14H4z M8 5v14 M16 5v14 M4 9.5h4 M4 14.5h4 M16 9.5h4 M16 14.5h4"
+var folder = "M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2H19a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"
+var server = "M4 4.5h16v6H4z M4 13.5h16v6H4z M7.5 7.5h.01 M7.5 16.5h.01"
+var recentFolder = "M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2H19a1.5 1.5 0 0 1 1.5 1.5v2.5 M3.5 7v10.5A1.5 1.5 0 0 0 5 19h5 M16.5 12.5a4 4 0 1 1 0 8a4 4 0 1 1 0-8z M16.5 14.5v2l1.3 1"
+var templates = "M5 4h14v16H5z M5 9h14 M10 9v11"
+var users = "M9 11a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M3.5 19c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5 M16 11a2.5 2.5 0 1 0 0-5 M17.5 14.5c1.7.4 2.7 1.8 3 4.5"
+var zoomIn = "M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13z M15.5 15.5L20 20 M10.5 7.5v6 M7.5 10.5h6"
+var zoomOut = "M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13z M15.5 15.5L20 20 M7.5 10.5h6"
+
+function placeGlyph(kind) {
+    switch (kind) {
+    case "home": return home
+    case "desktop": return monitor
+    case "documents": return doc
+    case "downloads": return download
+    case "music": return music
+    case "pictures": return image
+    case "videos": return film
+    case "trash": return trash
+    case "templates": return templates
+    case "public": return users
+    case "server": return server
+    case "mount": return network
+    default: return folder
+    }
+}

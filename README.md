@@ -44,7 +44,8 @@ Uninstall: `./install.sh --uninstall`
 
 - **Settings** (gear icon or Ctrl+,): 6 themes (Dark Grey default, Graphite, Midnight Blue, Nord, OLED Black, Light), 10 accent colours, icon size, single/double-click, drop behaviour, start folder, folders on top, sidebar sections
 - **Drag & drop**: drag files onto folders, the breadcrumb bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
-- **Pinned folders**: drag any folder onto "Pinned" in the sidebar (or right-click › Pin to Sidebar)
+- **Editable sidebar**: Places (Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Trash), Remote, Recent Files / Recent Locations, Devices and Tags. Drag folders onto “Places” to add them; right-click to rename, reorder or remove; or edit everything in Settings › Sidebar
+- **Customisable toolbar**: pick and order the buttons next to the search bar in Settings › Toolbar
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
 - **Reopens where you left off**: Harbour starts in the last folder you had open (Settings › Behaviour › Reopen the last folder)
 - **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
