@@ -51,7 +51,40 @@ ApplicationWindow {
         height = fm.cfg.winH
         if (fm.cfg.maximized) showMaximized()
     }
-    onClosing: saveWindowState()
+    // closing while a copy/move runs: ask, and optionally let it finish in a small window
+    property bool allowClose: false
+    property bool finishingInBackground: false
+    property bool quitWhenIdle: false
+    property string bgError: ""
+    onClosing: (close) => {
+        if (fm.busy && !allowClose) {
+            close.accepted = false
+            closeBusyDialog.open()
+            return
+        }
+        saveWindowState()
+        if (!fm.busy) Qt.quit()
+    }
+    function finishInBackground() {
+        finishingInBackground = true
+        allowClose = true
+        bgWin.show()
+        bgWin.raise()
+        win.close()
+    }
+    Connections {
+        target: fm
+        function onBusyChanged() {
+            if (fm.busy) return
+            if (win.quitWhenIdle) { win.saveWindowState(); Qt.quit(); return }
+            if (win.finishingInBackground) {
+                if (win.bgError !== "") fm.notify("Harbour: something went wrong", win.bgError)
+                else fm.notify("Harbour", "Finished " + bgWin.what.toLowerCase())
+                Qt.quit()
+            }
+        }
+        function onErrorMessage(msg) { if (win.finishingInBackground) win.bgError = msg }
+    }
     function saveWindowState() { fm.saveWindow(width, height, maxed) }
 
     function toggleMax() { maxed ? showNormal() : showMaximized() }
@@ -1879,6 +1912,65 @@ ApplicationWindow {
     // ------------------------------------------------------------ dialogs
 
     SettingsDialog { id: settingsDialog }
+
+    GDialog {
+        id: closeBusyDialog
+        width: 470
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+            Text { text: fm.opText.replace("…", "") + " is still in progress"; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: win.t.sub; font.pixelSize: 14
+                text: (fm.opDetail !== "" ? fm.opDetail + ". " : "")
+                      + "If Harbour closes now, it can't finish. Let it carry on in a small window and get a notification when it's done?"
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.topMargin: 8
+                spacing: 8
+                GButton { text: "Cancel and Close"; onClicked: { closeBusyDialog.close(); win.quitWhenIdle = true; fm.cancelOp() } }
+                GButton { text: "Keep Open"; onClicked: closeBusyDialog.close() }
+                GButton { text: "Finish in Background"; accent: true; onClicked: { closeBusyDialog.close(); win.finishInBackground() } }
+            }
+        }
+    }
+
+    Window {
+        id: bgWin
+        property string what: ""
+        title: "Harbour — " + fm.opText
+        width: 440
+        height: bgCol.implicitHeight + 40
+        minimumWidth: 360
+        color: win.t.bg
+        flags: Qt.Window | Qt.WindowStaysOnTopHint
+        onVisibleChanged: if (visible) what = fm.opText.replace("…", "")
+        Column {
+            id: bgCol
+            x: 20; y: 20
+            width: bgWin.width - 40
+            spacing: 10
+            Row {
+                spacing: 12
+                Image { source: fm.appIcon; sourceSize: Qt.size(64, 64); width: 32; height: 32 }
+                Text { text: fm.opText; color: win.t.text; font.pixelSize: 16; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+            }
+            Text { visible: fm.opFile !== ""; width: parent.width; text: fm.opFile; color: win.t.sub; font.pixelSize: 13; elide: Text.ElideMiddle }
+            Rectangle {
+                width: parent.width; height: 6; radius: 3; color: win.t.track; clip: true
+                Rectangle { width: parent.width * fm.progress; height: parent.height; radius: 3; color: win.t.accent }
+            }
+            Text { width: parent.width; text: fm.opDetail; color: win.t.sub; font.pixelSize: 12; elide: Text.ElideRight }
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+                GButton { text: "Cancel"; onClicked: { win.quitWhenIdle = true; fm.cancelOp() } }
+                GButton { text: "Show Harbour"; onClicked: { win.finishingInBackground = false; win.allowClose = false; win.show(); win.raise(); bgWin.hide() } }
+            }
+        }
+        onClosing: (close) => { }   // closing this small window just hides it; the transfer carries on
+    }
 
     GDialog {
         id: placeRenameDialog

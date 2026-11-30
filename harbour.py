@@ -36,7 +36,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -2471,6 +2471,21 @@ class Backend(QObject):
         return self._op_bytes[2]
     opFile = Property(str, _get_op_file, notify=busyChanged)
 
+    @Slot(str, str)
+    def notify(self, title, body):
+        """Desktop notification (Plasma's notification centre)."""
+        if shutil.which("notify-send"):
+            QProcess.startDetached("notify-send", ["-a", "Harbour", "-i", "harbour", title, body])
+        elif shutil.which("gdbus"):
+            QProcess.startDetached("gdbus", ["call", "--session", "--dest", "org.freedesktop.Notifications",
+                                             "--object-path", "/org/freedesktop/Notifications",
+                                             "--method", "org.freedesktop.Notifications.Notify",
+                                             "Harbour", "0", "harbour", title, body, "[]", "{}", "6000"])
+
+    def _get_op_kind(self):
+        return getattr(self, "_op_kind", "")
+    opKind = Property(str, _get_op_kind, notify=busyChanged)
+
     @Slot()
     def cancelOp(self):
         if self._busy:
@@ -3509,6 +3524,8 @@ def main():
     QGuiApplication.setDesktopFileName(APP_ID)
     QQuickWindow.setDefaultAlphaBuffer(True)
     app = QGuiApplication(sys.argv)
+    # the window decides when to quit, so a running copy/move can finish after it closes
+    app.setQuitOnLastWindowClosed(False)
     icon_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), APP_ID + ".svg")
     app.setWindowIcon(QIcon(icon_file) if os.path.exists(icon_file) else QIcon.fromTheme("system-file-manager"))
     QQuickStyle.setStyle("Basic")
