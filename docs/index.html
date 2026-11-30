@@ -42,12 +42,12 @@ img { max-width: 100%; display: block; }
 .aurora { position: fixed; inset: 0; z-index: -2; overflow: hidden; pointer-events: none; }
 .aurora span {
   position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%;
-  filter: blur(110px); opacity: .085; mix-blend-mode: screen;
+  filter: blur(120px); opacity: .05; mix-blend-mode: screen;
   animation: drift 26s ease-in-out infinite alternate;
 }
 .aurora span:nth-child(1) { background: var(--accent); top: -25vmax; left: -15vmax; }
-.aurora span:nth-child(2) { background: #4b3cb0; top: 10vmax; right: -25vmax; animation-duration: 32s; opacity: .08; }
-.aurora span:nth-child(3) { background: #0f6b63; bottom: -35vmax; left: 20vmax; animation-duration: 38s; opacity: .05; }
+.aurora span:nth-child(2) { background: #4b3cb0; top: 10vmax; right: -25vmax; animation-duration: 32s; opacity: .035; }
+.aurora span:nth-child(3) { background: #0f6b63; bottom: -35vmax; left: 20vmax; animation-duration: 38s; opacity: .03; }
 @keyframes drift {
   0% { transform: translate(0,0) scale(1); }
   50% { transform: translate(6vmax,4vmax) scale(1.12); }
