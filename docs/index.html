@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harbour — a modern file manager for KDE Plasma</title>
+<meta name="description" content="Harbour is a fast, good-looking file manager for KDE Plasma 6 with themes, an editable sidebar, network browsing, archive extraction and built-in updates.">
+<meta property="og:title" content="Harbour — a modern file manager for KDE Plasma">
+<meta property="og:description" content="Themes, an editable sidebar, network shares, archives, per-folder views and built-in updates. Free and open source.">
+<meta property="og:image" content="https://flesheatingbug.github.io/harbour/screenshot-main.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="icon.png">
+<style>
+:root {
+  --bg: #0f1115;
+  --bg2: #15181e;
+  --card: rgba(255,255,255,0.045);
+  --card-hover: rgba(255,255,255,0.07);
+  --line: rgba(255,255,255,0.09);
+  --text: #eceef2;
+  --sub: #a4abb8;
+  --dim: #6e7685;
+  --accent: #2d7ff9;
+  --accent2: #63a8ff;
+  --radius: 18px;
+  --maxw: 1180px;
+  --font: "Noto Sans", "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", "Fira Code", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--text); font-family: var(--font);
+  font-size: 17px; line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: hidden;
+}
+a { color: inherit; text-decoration: none; }
+img { max-width: 100%; display: block; }
+.wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+
+/* ---------- moving glow background ---------- */
+.aurora { position: fixed; inset: 0; z-index: -2; overflow: hidden; pointer-events: none; }
+.aurora span {
+  position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%;
+  filter: blur(90px); opacity: .32; mix-blend-mode: screen;
+  animation: drift 26s ease-in-out infinite alternate;
+}
+.aurora span:nth-child(1) { background: var(--accent); top: -25vmax; left: -15vmax; }
+.aurora span:nth-child(2) { background: #7c5cf5; top: 10vmax; right: -25vmax; animation-duration: 32s; opacity: .22; }
+.aurora span:nth-child(3) { background: #14b8a6; bottom: -35vmax; left: 20vmax; animation-duration: 38s; opacity: .16; }
+@keyframes drift {
+  0% { transform: translate(0,0) scale(1); }
+  50% { transform: translate(6vmax,4vmax) scale(1.12); }
+  100% { transform: translate(-4vmax,8vmax) scale(.95); }
+}
+.grain {
+  position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .06;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ---------- nav ---------- */
+nav {
+  position: sticky; top: 0; z-index: 20; backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  background: rgba(15,17,21,.62); border-bottom: 1px solid transparent; transition: border-color .3s;
+}
+nav.scrolled { border-bottom-color: var(--line); }
+nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; }
+.brand img { width: 30px; height: 30px; }
+nav .links { display: flex; gap: 22px; margin-left: auto; font-size: 15px; color: var(--sub); }
+nav .links a:hover { color: var(--text); }
+.gh { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px;
+      border: 1px solid var(--line); font-size: 14px; color: var(--text); transition: background .2s; }
+.gh:hover { background: var(--card-hover); }
+@media (max-width: 760px) { nav .links { display: none; } nav .gh { margin-left: auto; } }
+
+/* ---------- hero ---------- */
+.hero { padding: 90px 0 40px; text-align: center; }
+.logo-wrap { position: relative; width: 132px; height: 132px; margin: 0 auto 26px; }
+.logo-wrap::before {
+  content: ""; position: absolute; inset: -30px; border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 55%, transparent), transparent 70%);
+  filter: blur(10px); animation: pulse 5s ease-in-out infinite;
+}
+.logo-wrap img { position: relative; width: 132px; height: 132px; animation: bob 6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .55; transform: scale(1.08); } }
+@keyframes bob { 50% { transform: translateY(-8px) rotate(-2deg); } }
+.pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--line); color: var(--sub); font-size: 14px; margin-bottom: 22px;
+}
+.pill b { color: var(--text); font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+h1 {
+  font-size: clamp(44px, 7.5vw, 88px); line-height: 1.02; margin: 0 0 18px; letter-spacing: -.03em; font-weight: 800;
+  background: linear-gradient(180deg, #fff 30%, #b9c6dc); -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+h1 .grad {
+  background: linear-gradient(90deg, var(--accent2), var(--accent) 45%, #8b6cff);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.lead { font-size: clamp(18px, 2.2vw, 22px); color: var(--sub); max-width: 720px; margin: 0 auto 34px; }
+.cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+.btn {
+  display: inline-flex; align-items: center; gap: 10px; padding: 14px 24px; border-radius: 14px;
+  font-weight: 600; font-size: 16px; transition: transform .15s, box-shadow .2s, background .2s; cursor: pointer; border: 0;
+  font-family: inherit;
+}
+.btn svg { width: 20px; height: 20px; }
+.btn.primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 80%, #fff), var(--accent));
+  color: #fff; box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--accent) 70%, transparent), inset 0 1px 0 rgba(255,255,255,.25);
+}
+.btn.primary:hover { transform: translateY(-2px); box-shadow: 0 16px 40px -10px var(--accent); }
+.btn.ghost { background: var(--card); color: var(--text); border: 1px solid var(--line); }
+.btn.ghost:hover { background: var(--card-hover); transform: translateY(-2px); }
+.small { font-size: 14px; color: var(--dim); margin-top: 16px; }
+.small code { font-family: var(--mono); font-size: 13px; color: var(--sub); }
+
+/* ---------- screenshot stage ---------- */
+.stage { perspective: 1800px; margin: 60px auto 0; max-width: 1120px; padding: 0 24px; }
+.window {
+  border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.12);
+  box-shadow: 0 50px 120px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(0,0,0,.4),
+              0 30px 80px -40px color-mix(in srgb, var(--accent) 60%, transparent);
+  transform: rotateX(18deg) scale(.94); transform-origin: 50% 0;
+  transition: transform .2s linear; background: #202020;
+}
+.window img { width: 100%; }
+
+/* ---------- sections ---------- */
+section { padding: 110px 0 20px; }
+.eyebrow { color: var(--accent2); font-weight: 700; letter-spacing: .14em; text-transform: uppercase; font-size: 13px; }
+h2 { font-size: clamp(32px, 4.5vw, 50px); line-height: 1.1; letter-spacing: -.02em; margin: 10px 0 16px; }
+.section-lead { color: var(--sub); max-width: 680px; font-size: 19px; margin: 0 0 46px; }
+.center { text-align: center; }
+.center .section-lead { margin-left: auto; margin-right: auto; }
+
+/* feature grid */
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 18px; }
+.card {
+  position: relative; padding: 26px 24px 24px; border-radius: var(--radius); background: var(--card);
+  border: 1px solid var(--line); overflow: hidden; transition: transform .25s, background .25s, border-color .25s;
+}
+.card::after {           /* glow that follows the cursor */
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s;
+  background: radial-gradient(400px circle at var(--mx,50%) var(--my,50%), color-mix(in srgb, var(--accent) 22%, transparent), transparent 45%);
+}
+.card:hover { transform: translateY(-4px); background: var(--card-hover); border-color: rgba(255,255,255,.14); }
+.card:hover::after { opacity: 1; }
+.ico {
+  width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center; margin-bottom: 16px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent2);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.ico svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.card h3 { margin: 0 0 6px; font-size: 19px; }
+.card p { margin: 0; color: var(--sub); font-size: 15.5px; }
+
+/* split rows */
+.split { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; }
+.split.rev { grid-template-columns: 1fr 1.05fr; }
+.split.rev .shot { order: 2; }
+@media (max-width: 900px) { .split, .split.rev { grid-template-columns: 1fr; } .split.rev .shot { order: 0; } }
+.shot {
+  border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.12);
+  box-shadow: 0 40px 90px -30px rgba(0,0,0,.85);
+}
+.ticks { list-style: none; padding: 0; margin: 22px 0 0; }
+.ticks li { position: relative; padding-left: 34px; margin: 12px 0; color: var(--sub); }
+.ticks li b { color: var(--text); font-weight: 600; }
+.ticks li::before {
+  content: ""; position: absolute; left: 0; top: 4px; width: 20px; height: 20px; border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2363a8ff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center/14px no-repeat;
+}
+
+/* theme swatches */
+.themes { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
+.theme {
+  display: flex; align-items: center; gap: 10px; padding: 8px 14px 8px 8px; border-radius: 12px; cursor: default;
+  background: var(--card); border: 1px solid var(--line); color: var(--sub); font-size: 14px; transition: all .2s; font-family: inherit;
+}
+.theme { color: var(--text); }
+.theme i { width: 26px; height: 26px; border-radius: 8px; display: block; border: 1px solid rgba(255,255,255,.15); }
+.accents { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; align-items: center; }
+.accents button {
+  width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0;
+  outline: 3px solid transparent; outline-offset: 2px; transition: outline-color .2s, transform .15s;
+}
+.accents button:hover { transform: scale(1.12); }
+.accents button.on { outline-color: rgba(255,255,255,.8); }
+.accents span { color: var(--dim); font-size: 14px; margin-right: 6px; }
+
+/* install */
+.steps { display: grid; gap: 16px; counter-reset: step; max-width: 860px; margin: 0 auto; }
+.step { display: grid; grid-template-columns: 46px 1fr; gap: 18px; align-items: start; }
+.step::before {
+  counter-increment: step; content: counter(step); width: 46px; height: 46px; border-radius: 14px;
+  display: grid; place-items: center; font-weight: 800; color: #fff;
+  background: linear-gradient(180deg, var(--accent2), var(--accent));
+  box-shadow: 0 8px 24px -8px var(--accent);
+}
+.step h3 { margin: 8px 0 8px; font-size: 18px; }
+.code {
+  position: relative; background: #0b0d11; border: 1px solid var(--line); border-radius: 14px;
+  padding: 16px 56px 16px 18px; font-family: var(--mono); font-size: 14px; color: #d7e3ff;
+  overflow-x: auto; white-space: pre; line-height: 1.7;
+}
+.code .c { color: #6e7685; }
+.code .p { color: var(--accent2); user-select: none; }
+.copy {
+  position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--card); color: var(--sub); cursor: pointer; display: grid; place-items: center;
+}
+.copy:hover { color: var(--text); background: var(--card-hover); }
+.copy svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.note { color: var(--dim); font-size: 14.5px; margin-top: 8px; }
+
+/* shortcuts */
+.keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px 26px; }
+.key { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line); color: var(--sub); font-size: 15px; }
+kbd {
+  font-family: var(--mono); font-size: 12.5px; color: var(--text); background: var(--bg2);
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 7px; padding: 3px 8px; white-space: nowrap;
+}
+
+/* final cta */
+.final {
+  margin: 120px auto 0; padding: 64px 32px; text-align: center; border-radius: 28px; position: relative; overflow: hidden;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 30%, #11151d), #12151b 60%);
+  border: 1px solid rgba(255,255,255,.1);
+}
+.final h2 { margin-top: 0; }
+.final img { width: 80px; margin: 0 auto 18px; }
+footer { padding: 50px 0 60px; color: var(--dim); font-size: 14px; text-align: center; }
+footer a { color: var(--sub); }
+footer a:hover { color: var(--text); }
+
+/* reveal on scroll */
+.reveal { opacity: 0; transform: translateY(26px); transition: opacity .8s ease, transform .8s ease; }
+.reveal.in { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .reveal { opacity: 1; transform: none; }
+  .window { transform: none; }
+}
+</style>
+</head>
+<body>
+<div class="aurora"><span></span><span></span><span></span></div>
+<div class="grain"></div>
+
+<nav id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="icon.png" alt="">Harbour</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#themes">Themes</a>
+      <a href="#install">Install</a>
+      <a href="#shortcuts">Shortcuts</a>
+    </div>
+    <a class="gh" href="https://github.com/flesheatingbug/harbour">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      GitHub
+    </a>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="logo-wrap"><img src="icon.png" alt="Harbour icon"></div>
+    <div class="pill"><span class="dot"></span>Latest release <b id="ver">v1.8</b> · free &amp; open source</div>
+    <h1>Your files,<br><span class="grad">beautifully organised.</span></h1>
+    <p class="lead">Harbour is a modern file manager for KDE Plasma 6, with themes, an editable sidebar, network shares, archive extraction and one-click updates.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10.5M7 10l5 5 5-5M5 19.5h14"/></svg>
+        Download Harbour
+      </a>
+      <a class="btn ghost" href="#install">Install guide</a>
+    </div>
+    <p class="small">For CachyOS, Arch and other Plasma 6 desktops · needs <code>pyside6</code></p>
+  </div>
+  <div class="stage"><div class="window" id="hero-window"><img src="screenshot-main.png" alt="Harbour main window showing the Home folder, sidebar and details pane"></div></div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">Features</div>
+      <h2>Everything you reach for,<br>right where you expect it.</h2>
+      <p class="section-lead">The everyday things a file manager should do well, plus a few you'll wonder how you lived without.</p>
+    </div>
+    <div class="grid" id="feature-grid"></div>
+  </div>
+</section>
+
+<section id="sidebar">
+  <div class="wrap split">
+    <div class="shot reveal"><img src="screenshot-sidebar.png" alt="Harbour sidebar with Places, Remote, Recent, Devices and Tags" loading="lazy"></div>
+    <div class="reveal">
+      <div class="eyebrow">Sidebar</div>
+      <h2>A sidebar that's yours.</h2>
+      <p class="section-lead">Places, Remote, Recent, Devices and Tags, laid out like Dolphin, and you can change every part of it.</p>
+      <ul class="ticks">
+        <li><b>Drag a folder</b> onto Places to add it; right-click to rename, reorder or remove.</li>
+        <li><b>Recent Locations</b> remembers the folders you've visited lately.</li>
+        <li><b>Drives</b> show free space; unmounted partitions mount with one click and eject just as easily.</li>
+        <li><b>Network shares</b> on your LAN are found automatically, or connect to any SMB or SFTP server.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="themes">
+  <div class="wrap split rev">
+    <div class="shot reveal"><img src="screenshot-settings.png" alt="Harbour settings: theme and accent colour picker" loading="lazy"></div>
+    <div class="reveal">
+      <div class="eyebrow">Make it yours</div>
+      <h2>Six themes. Ten accents.<br>Your toolbar, your way.</h2>
+      <p class="section-lead">Dark Grey, Graphite, Midnight Blue, Nord, OLED Black or Light, with any accent you like. Pick toolbar buttons, icon sizes and per-folder views.</p>
+      <div class="themes" id="themes-list"></div>
+      <div class="accents" id="accents"><span>Try an accent:</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">Install</div>
+      <h2>Up and running in a minute.</h2>
+      <p class="section-lead">Harbour installs just for you (no root needed except for packages) and keeps itself up to date from GitHub.</p>
+    </div>
+    <div class="steps">
+      <div class="step reveal">
+        <div>
+          <h3>Install the requirements</h3>
+          <div class="code"><span class="p">$ </span>sudo pacman -S pyside6
+<span class="c"># optional: network shares, rar / 7z extraction</span>
+<span class="p">$ </span>sudo pacman -S --needed kio-fuse kio-extras smbclient avahi unrar 7zip</div>
+        </div>
+      </div>
+      <div class="step reveal">
+        <div>
+          <h3>Download and install Harbour</h3>
+          <div class="code"><span class="p">$ </span>curl -LO https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip
+<span class="p">$ </span>unzip harbour.zip &amp;&amp; cd harbour &amp;&amp; ./install.sh</div>
+          <p class="note">Add <code>--default</code> to make Harbour your default file manager. Uninstall any time with <code>./install.sh --uninstall</code>.</p>
+        </div>
+      </div>
+      <div class="step reveal">
+        <div>
+          <h3>Stay up to date</h3>
+          <p class="note" style="font-size:16px;color:var(--sub)">Harbour checks GitHub for new versions and installs them from <b style="color:var(--text)">Settings › Updates</b>, keeping a backup of the previous version. Nothing installs without you.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="shortcuts">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">Keyboard</div>
+      <h2>Fast with the keyboard.</h2>
+      <p class="section-lead">Start typing a name to jump straight to it. Press <kbd>F1</kbd> in Harbour for the full list.</p>
+    </div>
+    <div class="keys reveal" id="keys"></div>
+  </div>
+</section>
+
+<div class="wrap">
+  <div class="final reveal">
+    <img src="icon.png" alt="">
+    <h2>Give your files a better harbour.</h2>
+    <p class="section-lead" style="margin:0 auto 30px">Free, open source and made for KDE Plasma.</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10.5M7 10l5 5 5-5M5 19.5h14"/></svg>
+        Download Harbour
+      </a>
+      <a class="btn ghost" href="https://github.com/flesheatingbug/harbour">View on GitHub</a>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap">
+    Harbour · <a href="https://github.com/flesheatingbug/harbour">github.com/flesheatingbug/harbour</a> ·
+    <a href="https://github.com/flesheatingbug/harbour/releases">Releases</a> ·
+    <a href="https://github.com/flesheatingbug/harbour/issues">Report an issue</a>
+  </div>
+</footer>
+
+<script>
+// ---------- feature cards (icons are Harbour's own glyphs) ----------
+const F = [
+  ["M12 3.5a8.5 8.5 0 0 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1-1.5-1-2.6 0-1 .8-1.7 1.8-1.7h2.2a3.7 3.7 0 0 0 3.7-3.7C20.5 6.8 16.7 3.5 12 3.5z M7.5 11h.01 M9.5 7.5h.01 M14 7h.01",
+   "Themes & accents", "Six themes, from Dark Grey to OLED Black to Light, and ten accent colours."],
+  ["M4 5h16v14H4z M9.5 5v14", "Editable sidebar", "Places, Remote, Recent, Devices and Tags. Add, rename and reorder by dragging or right-clicking."],
+  ["M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17z M3.5 12h17 M12 3.5c3.2 3.2 3.2 13.8 0 17 M12 3.5c-3.2 3.2-3.2 13.8 0 17",
+   "Network browsing", "Finds SMB and SFTP servers on your LAN. Connect to Server takes any address and remembers it."],
+  ["M4 13.5l2-8h12l2 8 M4 13.5h16v5H4z M16.5 16h.01", "Drives", "Free-space bars, one-click mounting for unmounted partitions, and safe removal."],
+  ["M4 9h16v11H4z M3 4.5h18V9H3z M12 11.5v6 M9.5 15l2.5 2.5 2.5-2.5", "Archives", "Extract zip, rar, 7z and tar from the right-click menu, and optionally move the archive to the Trash afterwards."],
+  ["M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z", "Per-folder views", "Grid or list, icon size and sorting are remembered per folder, and subfolders inherit them."],
+  ["M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13z M15.5 15.5L20 20", "Type to jump", "Start typing a name to jump to it. Press the same letter again to cycle through matches."],
+  ["M4 4h16v16H4z M8 12.5l3 3 5-6", "Drag to select", "Draw a selection box from anywhere except an icon, just like Dolphin. Ctrl+drag adds to the selection."],
+  ["M4 4h7l9 9-7 7-9-9z M8 8h.01", "Tags & stars", "Colour tags that Dolphin understands, plus Starred for the things you open most."],
+  ["M4.5 12a7.5 7.5 0 1 0 2.2-5.3 M4.5 4.5v4h4", "A smarter Trash", "Restore items where they came from, to any folder you pick, or by dragging them out."],
+  ["M4 7h9 M17 7h3 M15 5v4 M4 17h3 M11 17h9 M9 15v4 M4 12h14", "Your toolbar", "Choose and order the buttons next to the search bar from 17 actions."],
+  ["M12 4v10.5 M7 10l5 5 5-5 M5 19.5h14", "One-click updates", "New versions arrive from GitHub and install from Settings, with a backup kept."],
+];
+document.getElementById("feature-grid").innerHTML = F.map(([d, t, p]) =>
+  `<div class="card reveal"><div class="ico"><svg viewBox="0 0 24 24"><path d="${d}"/></svg></div><h3>${t}</h3><p>${p}</p></div>`).join("");
+
+// ---------- themes (labels) and accents (these recolour this page) ----------
+const THEMES = [["Dark Grey","#202020","#2b2b2b"],["Graphite","#2a2b2e","#36373b"],["Midnight Blue","#1b2230","#243048"],
+                ["Nord","#2e3440","#3b4252"],["OLED Black","#000000","#161616"],["Light","#f4f4f5","#ffffff"]];
+document.getElementById("themes-list").innerHTML = THEMES.map(([n, a, b], i) =>
+  `<span class="theme"><i style="background:linear-gradient(135deg,${a} 50%,${b} 50%)"></i>${n}</span>`).join("");
+const ACC = ["#2d7ff9","#0ea5e9","#14b8a6","#22c55e","#a855f7","#ec4899","#ef4444","#f97316","#eab308","#64748b"];
+const accBox = document.getElementById("accents");
+ACC.forEach((c, i) => {
+  const b = document.createElement("button");
+  b.style.background = c; b.title = c; if (i === 0) b.classList.add("on");
+  b.addEventListener("click", () => {
+    accBox.querySelectorAll("button").forEach(x => x.classList.remove("on")); b.classList.add("on");
+    const r = document.documentElement.style;
+    r.setProperty("--accent", c);
+    r.setProperty("--accent2", `color-mix(in srgb, ${c} 70%, #fff)`);
+  });
+  accBox.appendChild(b);
+});
+
+// ---------- shortcuts ----------
+const K = [["Type letters","Jump to a name"],["Enter","Open"],["F2","Rename"],["Delete","Move to Trash"],
+           ["Shift+Delete","Delete permanently"],["Ctrl+C / X / V","Copy / Cut / Paste"],["Ctrl+Shift+N","New folder"],
+           ["Alt+← / Alt+→","Back / Forward"],["Backspace","Up a folder"],["Ctrl+L","Type a location"],["Ctrl+F","Search"],
+           ["Ctrl+H","Hidden files"],["Ctrl+1 / Ctrl+2","Grid / list"],["Ctrl+wheel","Icon size"],["F4","Terminal here"],["F11","Details pane"],
+           ["Ctrl+A","Select all"],["Home / End","First / last item"]];
+document.getElementById("keys").innerHTML = K.map(([k, v]) => `<div class="key"><span>${v}</span><kbd>${k}</kbd></div>`).join("");
+
+// ---------- copy buttons on code blocks ----------
+const COPY_ICON = '<svg viewBox="0 0 24 24"><path d="M8.5 8.5h11v11h-11z M5 15.5V4.5h11"/></svg>';
+const CHECK_ICON = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+document.querySelectorAll(".code").forEach(block => {
+  const btn = document.createElement("button");
+  btn.className = "copy"; btn.title = "Copy"; btn.innerHTML = COPY_ICON;
+  btn.addEventListener("click", async () => {
+    const text = [...block.childNodes].filter(n => !(n.classList && (n.classList.contains("p") || n.classList.contains("c"))) && n !== btn)
+      .map(n => n.textContent).join("").split("\n").map(s => s.trim()).filter(Boolean).join("\n");
+    try { await navigator.clipboard.writeText(text); } catch (e) {}
+    btn.innerHTML = CHECK_ICON; setTimeout(() => btn.innerHTML = COPY_ICON, 1500);
+  });
+  block.appendChild(btn);
+});
+
+// ---------- latest version (falls back quietly if GitHub can't be reached) ----------
+fetch("https://api.github.com/repos/flesheatingbug/harbour/releases/latest")
+  .then(r => r.ok ? r.json() : null)
+  .then(j => { if (j && j.tag_name) document.getElementById("ver").textContent = j.tag_name; })
+  .catch(() => {});
+
+// ---------- scroll effects ----------
+const nav = document.getElementById("nav"), hero = document.getElementById("hero-window");
+function onScroll() {
+  nav.classList.toggle("scrolled", scrollY > 10);
+  const p = Math.min(1, scrollY / 520);           // tilt flattens as you scroll
+  hero.style.transform = `rotateX(${18 * (1 - p)}deg) scale(${0.94 + 0.06 * p})`;
+}
+addEventListener("scroll", onScroll, { passive: true }); onScroll();
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }),
+                                    { threshold: 0.12 });
+document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+document.querySelectorAll(".card").forEach(c => c.addEventListener("pointermove", e => {
+  const r = c.getBoundingClientRect();
+  c.style.setProperty("--mx", (e.clientX - r.left) + "px"); c.style.setProperty("--my", (e.clientY - r.top) + "px");
+}));
+</script>
+</body>
+</html>

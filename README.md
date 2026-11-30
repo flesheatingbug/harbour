@@ -12,6 +12,8 @@
   <a href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip"><b>⬇ Download the latest version</b></a>
   ·
   <a href="https://github.com/flesheatingbug/harbour/releases">All releases</a>
+  ·
+  <a href="https://flesheatingbug.github.io/harbour/">Website</a>
 </p>
 
 <p align="center">
