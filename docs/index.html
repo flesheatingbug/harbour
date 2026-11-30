@@ -13,11 +13,11 @@
 <link rel="icon" type="image/png" href="icon.png">
 <style>
 :root {
-  --bg: #0f1115;
-  --bg2: #15181e;
-  --card: rgba(255,255,255,0.045);
-  --card-hover: rgba(255,255,255,0.07);
-  --line: rgba(255,255,255,0.09);
+  --bg: #07080a;
+  --bg2: #0e1014;
+  --card: rgba(255,255,255,0.028);
+  --card-hover: rgba(255,255,255,0.05);
+  --line: rgba(255,255,255,0.07);
   --text: #eceef2;
   --sub: #a4abb8;
   --dim: #6e7685;
@@ -42,19 +42,19 @@ img { max-width: 100%; display: block; }
 .aurora { position: fixed; inset: 0; z-index: -2; overflow: hidden; pointer-events: none; }
 .aurora span {
   position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%;
-  filter: blur(90px); opacity: .32; mix-blend-mode: screen;
+  filter: blur(110px); opacity: .085; mix-blend-mode: screen;
   animation: drift 26s ease-in-out infinite alternate;
 }
 .aurora span:nth-child(1) { background: var(--accent); top: -25vmax; left: -15vmax; }
-.aurora span:nth-child(2) { background: #7c5cf5; top: 10vmax; right: -25vmax; animation-duration: 32s; opacity: .22; }
-.aurora span:nth-child(3) { background: #14b8a6; bottom: -35vmax; left: 20vmax; animation-duration: 38s; opacity: .16; }
+.aurora span:nth-child(2) { background: #4b3cb0; top: 10vmax; right: -25vmax; animation-duration: 32s; opacity: .08; }
+.aurora span:nth-child(3) { background: #0f6b63; bottom: -35vmax; left: 20vmax; animation-duration: 38s; opacity: .05; }
 @keyframes drift {
   0% { transform: translate(0,0) scale(1); }
   50% { transform: translate(6vmax,4vmax) scale(1.12); }
   100% { transform: translate(-4vmax,8vmax) scale(.95); }
 }
 .grain {
-  position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .06;
+  position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .035;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
@@ -62,7 +62,7 @@ img { max-width: 100%; display: block; }
 nav {
   position: sticky; top: 0; z-index: 20; backdrop-filter: blur(14px) saturate(140%);
   -webkit-backdrop-filter: blur(14px) saturate(140%);
-  background: rgba(15,17,21,.62); border-bottom: 1px solid transparent; transition: border-color .3s;
+  background: rgba(7,8,10,.74); border-bottom: 1px solid transparent; transition: border-color .3s;
 }
 nav.scrolled { border-bottom-color: var(--line); }
 nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
@@ -80,7 +80,7 @@ nav .links a:hover { color: var(--text); }
 .logo-wrap { position: relative; width: 132px; height: 132px; margin: 0 auto 26px; }
 .logo-wrap::before {
   content: ""; position: absolute; inset: -30px; border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 55%, transparent), transparent 70%);
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 32%, transparent), transparent 70%);
   filter: blur(10px); animation: pulse 5s ease-in-out infinite;
 }
 .logo-wrap img { position: relative; width: 132px; height: 132px; animation: bob 6s ease-in-out infinite; }
@@ -94,7 +94,7 @@ nav .links a:hover { color: var(--text); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 10px #22c55e; }
 h1 {
   font-size: clamp(44px, 7.5vw, 88px); line-height: 1.02; margin: 0 0 18px; letter-spacing: -.03em; font-weight: 800;
-  background: linear-gradient(180deg, #fff 30%, #b9c6dc); -webkit-background-clip: text; background-clip: text; color: transparent;
+  background: linear-gradient(180deg, #fff 30%, #98a3b6); -webkit-background-clip: text; background-clip: text; color: transparent;
 }
 h1 .grad {
   background: linear-gradient(90deg, var(--accent2), var(--accent) 45%, #8b6cff);
@@ -123,7 +123,7 @@ h1 .grad {
 .window {
   border-radius: 16px; overflow: hidden; border: 1px solid rgba(255,255,255,.12);
   box-shadow: 0 50px 120px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(0,0,0,.4),
-              0 30px 80px -40px color-mix(in srgb, var(--accent) 60%, transparent);
+              0 30px 80px -40px color-mix(in srgb, var(--accent) 30%, transparent);
   transform: rotateX(18deg) scale(.94); transform-origin: 50% 0;
   transition: transform .2s linear; background: #202020;
 }
@@ -145,14 +145,14 @@ h2 { font-size: clamp(32px, 4.5vw, 50px); line-height: 1.1; letter-spacing: -.02
 }
 .card::after {           /* glow that follows the cursor */
   content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s;
-  background: radial-gradient(400px circle at var(--mx,50%) var(--my,50%), color-mix(in srgb, var(--accent) 22%, transparent), transparent 45%);
+  background: radial-gradient(400px circle at var(--mx,50%) var(--my,50%), color-mix(in srgb, var(--accent) 14%, transparent), transparent 45%);
 }
 .card:hover { transform: translateY(-4px); background: var(--card-hover); border-color: rgba(255,255,255,.14); }
 .card:hover::after { opacity: 1; }
 .ico {
   width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center; margin-bottom: 16px;
-  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent2);
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent2);
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .ico svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .card h3 { margin: 0 0 6px; font-size: 19px; }
@@ -203,7 +203,7 @@ h2 { font-size: clamp(32px, 4.5vw, 50px); line-height: 1.1; letter-spacing: -.02
 }
 .step h3 { margin: 8px 0 8px; font-size: 18px; }
 .code {
-  position: relative; background: #0b0d11; border: 1px solid var(--line); border-radius: 14px;
+  position: relative; background: #0a0b0e; border: 1px solid var(--line); border-radius: 14px;
   padding: 16px 56px 16px 18px; font-family: var(--mono); font-size: 14px; color: #d7e3ff;
   overflow-x: auto; white-space: pre; line-height: 1.7;
 }
@@ -228,14 +228,49 @@ kbd {
 /* final cta */
 .final {
   margin: 120px auto 0; padding: 64px 32px; text-align: center; border-radius: 28px; position: relative; overflow: hidden;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 30%, #11151d), #12151b 60%);
-  border: 1px solid rgba(255,255,255,.1);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 13%, #0b0d12), #0a0b0e 60%);
+  border: 1px solid var(--line);
 }
 .final h2 { margin-top: 0; }
 .final img { width: 80px; margin: 0 auto 18px; }
 footer { padding: 50px 0 60px; color: var(--dim); font-size: 14px; text-align: center; }
 footer a { color: var(--sub); }
 footer a:hover { color: var(--text); }
+
+/* screenshot gallery */
+.tabs { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 22px; }
+.tab {
+  padding: 9px 18px; border-radius: 999px; border: 1px solid var(--line); background: var(--card);
+  color: var(--sub); cursor: pointer; font: inherit; font-size: 14.5px; transition: all .2s;
+}
+.tab:hover { color: var(--text); background: var(--card-hover); }
+.tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.gframe {
+  position: relative; border-radius: 20px; border: 1px solid var(--line); padding: 22px;
+  background: radial-gradient(120% 80% at 50% 0%, #11141a, #08090b 70%);
+  height: min(74vh, 780px); display: grid; place-items: center; overflow: hidden;
+}
+.gframe img {
+  max-width: 100%; max-height: 100%; border-radius: 10px; cursor: zoom-in;
+  box-shadow: 0 30px 80px -30px rgba(0,0,0,.9), 0 0 0 1px rgba(255,255,255,.06);
+  transition: opacity .35s ease, transform .35s ease;
+}
+.gframe img.swap { opacity: 0; transform: scale(.985); }
+.gcap { text-align: center; color: var(--sub); margin: 16px auto 0; max-width: 640px; min-height: 3.2em; }
+.gcap b { color: var(--text); }
+.gdots { display: flex; gap: 6px; justify-content: center; margin-top: 10px; }
+.gdots i { width: 22px; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; position: relative; }
+.gdots i.on::after { content: ""; position: absolute; inset: 0; background: var(--accent); animation: fill 6s linear forwards; }
+.gdots i.done { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.paused .gdots i.on::after { animation: none; width: 100%; }
+@keyframes fill { from { transform: translateX(-100%); } to { transform: none; } }
+.lightbox {
+  position: fixed; inset: 0; z-index: 60; display: none; place-items: center; padding: 30px;
+  background: rgba(0,0,0,.9); backdrop-filter: blur(6px); cursor: zoom-out;
+}
+.lightbox.on { display: grid; }
+.lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; box-shadow: 0 40px 120px rgba(0,0,0,.8); }
+.shot img, .window img { cursor: zoom-in; }
 
 /* reveal on scroll */
 .reveal { opacity: 0; transform: translateY(26px); transition: opacity .8s ease, transform .8s ease; }
@@ -255,6 +290,7 @@ footer a:hover { color: var(--text); }
   <div class="wrap">
     <a class="brand" href="#top"><img src="icon.png" alt="">Harbour</a>
     <div class="links">
+      <a href="#screenshots">Screenshots</a>
       <a href="#features">Features</a>
       <a href="#themes">Themes</a>
       <a href="#install">Install</a>
@@ -270,7 +306,7 @@ footer a:hover { color: var(--text); }
 <header class="hero" id="top">
   <div class="wrap">
     <div class="logo-wrap"><img src="icon.png" alt="Harbour icon"></div>
-    <div class="pill"><span class="dot"></span>Latest release <b id="ver">v1.8</b> · free &amp; open source</div>
+    <div class="pill"><span class="dot"></span>Latest release <b id="ver">v1.10</b> · free &amp; open source</div>
     <h1>Your files,<br><span class="grad">beautifully organised.</span></h1>
     <p class="lead">Harbour is a modern file manager for KDE Plasma 6, with themes, an editable sidebar, network shares, archive extraction and one-click updates.</p>
     <div class="cta">
@@ -284,6 +320,22 @@ footer a:hover { color: var(--text); }
   </div>
   <div class="stage"><div class="window" id="hero-window"><img src="screenshot-main.png" alt="Harbour main window showing the Home folder, sidebar and details pane"></div></div>
 </header>
+
+<section id="screenshots">
+  <div class="wrap">
+    <div class="center reveal">
+      <div class="eyebrow">Screenshots</div>
+      <h2>See it in action.</h2>
+      <p class="section-lead">A closer look at Harbour. Click any screenshot to see it full size.</p>
+    </div>
+    <div class="reveal" id="gallery">
+      <div class="tabs" id="gtabs"></div>
+      <div class="gframe"><img id="gimg" src="screenshot-main.png" alt=""></div>
+      <p class="gcap" id="gcap"></p>
+      <div class="gdots" id="gdots"></div>
+    </div>
+  </div>
+</section>
 
 <section id="features">
   <div class="wrap">
@@ -386,6 +438,8 @@ footer a:hover { color: var(--text); }
   </div>
 </div>
 
+<div class="lightbox" id="lightbox"><img alt=""></div>
+
 <footer>
   <div class="wrap">
     Harbour · <a href="https://github.com/flesheatingbug/harbour">github.com/flesheatingbug/harbour</a> ·
@@ -395,6 +449,49 @@ footer a:hover { color: var(--text); }
 </footer>
 
 <script>
+// ---------- screenshot gallery ----------
+const G = [
+  ["Overview", "screenshot-main.png", "<b>Home</b>, with the sidebar on the left and the details pane on the right. Folders get their own blue icons."],
+  ["Sidebar", "screenshot-sidebar.png", "<b>Places, Remote, Recent, Devices and Tags.</b> Drag folders in, rename and reorder them, and see free space at a glance."],
+  ["Details pane", "screenshot-details.png", "<b>Everything about the selection:</b> preview, size, dates, contents and tags, with Open, Open with and Share one click away."],
+  ["Themes", "screenshot-settings.png", "<b>Six themes and ten accent colours</b>, plus icon size, folder style and title bar options."],
+  ["Toolbar", "screenshot-toolbar.png", "<b>Build your own toolbar</b> from 17 buttons, in whatever order you like."],
+];
+const gimg = document.getElementById("gimg"), gcap = document.getElementById("gcap");
+const gtabs = document.getElementById("gtabs"), gdots = document.getElementById("gdots"), gallery = document.getElementById("gallery");
+G.forEach((_, i) => {
+  const t = document.createElement("button"); t.className = "tab"; t.textContent = G[i][0];
+  t.addEventListener("click", () => { stopAuto(); showShot(i); }); gtabs.appendChild(t);
+  gdots.appendChild(document.createElement("i"));
+});
+let gi = -1, gtimer = null;
+function showShot(i) {
+  if (i === gi) return;
+  gi = i;
+  [...gtabs.children].forEach((t, k) => t.classList.toggle("on", k === i));
+  [...gdots.children].forEach((d, k) => { d.classList.toggle("on", k === i); d.classList.toggle("done", k < i); });
+  gimg.classList.add("swap");
+  setTimeout(() => {
+    gimg.src = G[i][1]; gimg.alt = G[i][0];
+    gimg.onload = () => gimg.classList.remove("swap");
+    if (gimg.complete) gimg.classList.remove("swap");
+    gcap.innerHTML = G[i][2];
+  }, 220);
+}
+function stopAuto() { clearInterval(gtimer); gtimer = null; gallery.classList.add("paused"); }
+showShot(0);
+gtimer = setInterval(() => showShot((gi + 1) % G.length), 6000);
+G.forEach(g => { const p = new Image(); p.src = g[1]; });   // preload
+
+// ---------- full-size viewer ----------
+const lb = document.getElementById("lightbox"), lbImg = lb.querySelector("img");
+document.addEventListener("click", e => {
+  const img = e.target.closest(".gframe img, .shot img, .window img");
+  if (img) { if (img.id === "gimg") stopAuto(); lbImg.src = img.src; lb.classList.add("on"); return; }
+  if (e.target.closest("#lightbox")) lb.classList.remove("on");
+});
+addEventListener("keydown", e => { if (e.key === "Escape") lb.classList.remove("on"); });
+
 // ---------- feature cards (icons are Harbour's own glyphs) ----------
 const F = [
   ["M12 3.5a8.5 8.5 0 0 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1-1.5-1-2.6 0-1 .8-1.7 1.8-1.7h2.2a3.7 3.7 0 0 0 3.7-3.7C20.5 6.8 16.7 3.5 12 3.5z M7.5 11h.01 M9.5 7.5h.01 M14 7h.01",
