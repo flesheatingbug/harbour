@@ -261,6 +261,13 @@ GDialog {
                             value: dlg.c.singleClick === true ? "single" : "double"
                             onPicked: (v) => fm.setCfg("singleClick", v === "single")
                         }
+                        GSwitch {
+                            visible: fm.hasKio
+                            text: "Use KDE for copying and moving"
+                            desc: "Progress appears in Plasma's notifications with pause and cancel, KDE asks before overwriting, and transfers keep going after Harbour closes"
+                            checked: dlg.c.useKioTransfers === true
+                            onToggled: (on) => fm.setCfg("useKioTransfers", on)
+                        }
                         ChoiceRow {
                             text: "When dropping files on a folder"
                             desc: "“Smart” moves on the same drive and copies between drives"

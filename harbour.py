@@ -36,7 +36,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.8.4"
+APP_VERSION = "1.9.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -93,6 +93,7 @@ DEFAULT_CFG = {
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
     "toolbar": ["view", "filter", "settings"],
+    "useKioTransfers": True,
 }
 REMOTE_SCHEMES = ("smb", "sftp", "ftp", "ftps", "webdav", "webdavs", "nfs", "fish", "mtp", "afc")
 REMOTE_RE = re.compile(r"^(%s)://" % "|".join(REMOTE_SCHEMES), re.I)
@@ -862,6 +863,14 @@ def copy_with_progress(src, dst, prog):
         shutil.copystat(src, dst, follow_symlinks=False)
     except OSError:
         pass
+
+
+def kio_client():
+    """KDE's command-line front end to KIO (kde-cli-tools)."""
+    for name in ("kioclient", "kioclient6", "kioclient5"):
+        if shutil.which(name):
+            return name
+    return None
 
 
 def clean_trash_info():
@@ -2311,6 +2320,27 @@ class Backend(QObject):
     opText = Property(str, _get_op_text, notify=busyChanged)
 
     def _start_op(self, kind, srcs, dest=None):
+        # copies and moves can be handed to KDE: Plasma shows the progress (with pause/cancel),
+        # asks KDE's overwrite/rename questions, and the transfer keeps going if Harbour closes
+        if kind in ("copy", "move") and srcs and dest and self.state["cfg"].get("useKioTransfers", True):
+            kio = kio_client()
+            if kio:
+                d_abs = os.path.abspath(dest)
+                srcs = [p for p in srcs if not (kind == "move" and os.path.dirname(os.path.abspath(p)) == d_abs)]
+                bad = [p for p in srcs if d_abs == os.path.abspath(p) or d_abs.startswith(os.path.abspath(p) + os.sep)]
+                if bad:
+                    self.errorMessage.emit("Cannot copy a folder into itself")
+                    return
+                if not srcs:
+                    return
+                urls = [self._kio_url(p) for p in srcs]
+                ok = QProcess.startDetached(kio, [kind] + urls + [self._kio_url(d_abs)], d_abs)
+                if isinstance(ok, tuple):
+                    ok = ok[0]
+                if ok:
+                    n = len(srcs)
+                    self.infoMessage.emit(f"{'Moving' if kind == 'move' else 'Copying'} {n} item{'s' if n != 1 else ''} — progress is in Plasma's notifications")
+                    return
         if self._busy:
             self.errorMessage.emit("Another operation is still running")
             return
@@ -2470,6 +2500,18 @@ class Backend(QObject):
     def _get_op_file(self):
         return self._op_bytes[2]
     opFile = Property(str, _get_op_file, notify=busyChanged)
+
+    def _kio_url(self, path):
+        """Network folders are browsed through kio-fuse; give KDE the real smb:// / sftp:// address."""
+        from urllib.parse import quote
+        root = self._remote_root_for(os.path.abspath(path))
+        if root:
+            return self._remote_roots[root].rstrip("/") + quote(os.path.abspath(path)[len(root):])
+        return QUrl.fromLocalFile(path).toString()
+
+    def _has_kio(self):
+        return kio_client() is not None
+    hasKio = Property(bool, _has_kio, constant=True)
 
     @Slot(str, str)
     def notify(self, title, body):
