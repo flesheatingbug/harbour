@@ -65,8 +65,20 @@ ApplicationWindow {
         saveWindowState()
         if (!fm.busy) Qt.quit()
     }
+    // Harbour opened again while finishing in the background: show this window again
+    function bringBack(path) {
+        finishingInBackground = false
+        fm.setBackground(false)
+        allowClose = false
+        bgWin.hide()
+        win.show()
+        win.raise()
+        win.requestActivate()
+        if (path !== "") fm.navigate(path)
+    }
     function finishInBackground() {
         finishingInBackground = true
+        fm.setBackground(true)
         allowClose = true
         bgWin.show()
         bgWin.raise()
@@ -84,6 +96,7 @@ ApplicationWindow {
             }
         }
         function onErrorMessage(msg) { if (win.finishingInBackground) win.bgError = msg }
+        function onShowRequested(path) { win.bringBack(path) }
     }
     function saveWindowState() { fm.saveWindow(width, height, maxed) }
 
@@ -1941,11 +1954,12 @@ ApplicationWindow {
         id: bgWin
         property string what: ""
         title: "Harbour — " + fm.opText
+        transientParent: null          // a window of its own, so it stays when the main window closes
         width: 440
         height: bgCol.implicitHeight + 40
         minimumWidth: 360
         color: win.t.bg
-        flags: Qt.Window | Qt.WindowStaysOnTopHint
+        flags: Qt.Window
         onVisibleChanged: if (visible) what = fm.opText.replace("…", "")
         Column {
             id: bgCol
@@ -1963,11 +1977,15 @@ ApplicationWindow {
                 Rectangle { width: parent.width * fm.progress; height: parent.height; radius: 3; color: win.t.accent }
             }
             Text { width: parent.width; text: fm.opDetail; color: win.t.sub; font.pixelSize: 12; elide: Text.ElideRight }
+            Text {
+                width: parent.width; wrapMode: Text.WordWrap; color: win.t.dim; font.pixelSize: 11
+                text: "You can close this window; the transfer carries on and you'll get a notification. Open Harbour again to see it."
+            }
             Row {
                 anchors.right: parent.right
                 spacing: 8
                 GButton { text: "Cancel"; onClicked: { win.quitWhenIdle = true; fm.cancelOp() } }
-                GButton { text: "Show Harbour"; onClicked: { win.finishingInBackground = false; win.allowClose = false; win.show(); win.raise(); bgWin.hide() } }
+                GButton { text: "Show Harbour"; onClicked: win.bringBack("") }
             }
         }
         onClosing: (close) => { }   // closing this small window just hides it; the transfer carries on

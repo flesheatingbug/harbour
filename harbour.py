@@ -32,12 +32,13 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileInfo,
                             QTimer, QUrl, Property, Signal, Slot)
 from PySide6.QtCore import QFile, QProcessEnvironment
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageReader
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -1327,6 +1328,7 @@ class Backend(QObject):
         self._kio_pid = None
         self._cut_paths = set()
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+        self._start_server()
         self._cancel = False
         self._op_bytes = (0.0, 0.0, "")
         self._op_started = 0.0
@@ -2636,6 +2638,47 @@ class Backend(QObject):
         return kio_client() is not None
     hasKio = Property(bool, _has_kio, constant=True)
 
+    # ---- single window while finishing in the background
+    showRequested = Signal(str)
+
+    def _start_server(self):
+        self._background = False
+        self._server = QLocalServer(self)
+        if not self._server.listen(SOCKET_NAME):
+            probe = QLocalSocket()
+            probe.connectToServer(SOCKET_NAME)
+            if probe.waitForConnected(200):          # another Harbour owns it: leave it alone
+                probe.disconnectFromServer()
+                return
+            QLocalServer.removeServer(SOCKET_NAME)   # stale socket from a crash
+            if not self._server.listen(SOCKET_NAME):
+                return
+        self._server.newConnection.connect(self._on_connection)
+
+    def _on_connection(self):
+        conn = self._server.nextPendingConnection()
+        if conn is None:
+            return
+
+        def read():
+            try:
+                msg = json.loads(bytes(conn.readAll().data()).decode() or "{}")
+            except Exception:
+                msg = {}
+            if msg.get("show") and self._background:
+                conn.write(b"ok\n")
+                conn.flush()
+                self.showRequested.emit(msg.get("path", ""))
+            else:
+                conn.write(b"no\n")
+                conn.flush()
+            conn.disconnectFromServer()
+        conn.readyRead.connect(read)
+
+    @Slot(bool)
+    def setBackground(self, on):
+        self._background = bool(on)
+
     @Slot(str, str)
     def notify(self, title, body):
         """Desktop notification (Plasma's notification centre)."""
@@ -3677,6 +3720,26 @@ class Backend(QObject):
         self.infoMessage.emit("Opening in your browser — the link is also on your clipboard")
 
 
+SOCKET_NAME = f"harbour-{os.getuid()}"
+
+
+def hand_off_to_running(start):
+    """If a Harbour is finishing a transfer in the background, bring its window back
+    (opening `start` there) instead of starting a second copy. Returns True if it took over."""
+    sock = QLocalSocket()
+    sock.connectToServer(SOCKET_NAME)
+    if not sock.waitForConnected(300):
+        return False
+    sock.write((json.dumps({"show": True, "path": start or ""}) + "\n").encode())
+    sock.flush()
+    sock.waitForBytesWritten(500)
+    answer = b""
+    if sock.waitForReadyRead(1000):
+        answer = bytes(sock.readAll().data()).strip()
+    sock.disconnectFromServer()
+    return answer == b"ok"
+
+
 def apply_kde_icon_theme():
     """When not running under the Plasma platform theme, pick up the user's icon theme."""
     if QIcon.themeName() and QIcon.themeName() != "hicolor":
@@ -3709,6 +3772,9 @@ def main():
         if not a.startswith("-"):
             start = QUrl(a).toLocalFile() if a.startswith("file:") else os.path.abspath(os.path.expanduser(a))
             break
+
+    if hand_off_to_running(start):
+        sys.exit(0)
 
     backend = Backend(start)
     engine = QQmlApplicationEngine()
