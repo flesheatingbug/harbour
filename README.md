@@ -53,6 +53,7 @@ Uninstall: `./install.sh --uninstall`
 - **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
 - **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)
 - **Select with the mouse**: like Dolphin, drag from anywhere except an item's icon or name to draw a selection box (hold Ctrl to add to the selection); Ctrl+click and Shift+click too
+- **Copy & move with care**: progress with speed and time left, Cancel, finish in the background, and a Replace / Merge / Keep Both / Skip prompt when names clash (with “do this for all”)
 - **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)
 - **Per-folder views**: grid/list, icon size and sorting are remembered for each folder, and subfolders inherit the view of the nearest folder above them that you changed (both toggles in Settings › Behaviour)
 - **Network**: finds SMB and SFTP servers on your LAN (Avahi), lists their shares and opens them through KDE's kio-fuse. "Connect to Server" takes addresses like `smb://nas/media`, `\\server\share` or `sftp://user@host/`, with an optional username/password, and can save them

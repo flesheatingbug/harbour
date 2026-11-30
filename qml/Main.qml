@@ -97,6 +97,15 @@ ApplicationWindow {
         }
         function onErrorMessage(msg) { if (win.finishingInBackground) win.bgError = msg }
         function onShowRequested(path) { win.bringBack(path) }
+        function onConflictChanged() {
+            if (fm.conflict && fm.conflict.name !== undefined) {
+                if (win.finishingInBackground) win.bringBack("")   // the question needs a window
+                conflictApplyAll.checked = false
+                conflictDialog.open()
+            } else if (conflictDialog.opened) {
+                conflictDialog.close()
+            }
+        }
     }
     function saveWindowState() { fm.saveWindow(width, height, maxed) }
 
@@ -1926,6 +1935,85 @@ ApplicationWindow {
     // ------------------------------------------------------------ dialogs
 
     SettingsDialog { id: settingsDialog }
+
+    // ------------------------------------------------------------ name clash while copying / moving
+    component VersionRow: Rectangle {
+        id: vr
+        property string heading: ""
+        property var v: ({})
+        property bool highlight: false
+        property bool isDir: false
+        readonly property var th: fm.theme
+        Layout.fillWidth: true
+        implicitHeight: 64
+        radius: 10
+        color: th.card
+        border.color: highlight ? th.accentBorder : th.border
+        FileIcon {
+            x: 12; anchors.verticalCenter: parent.verticalCenter
+            size: 40; wide: false
+            iconName: vr.v.icon || "text-x-generic"
+            url: vr.v.url || ""
+            isImage: vr.v.isImage === true
+            isDir: vr.isDir
+            builtin: fm.cfg.builtinFolders === true
+        }
+        Column {
+            x: 66; anchors.verticalCenter: parent.verticalCenter
+            width: vr.width - 80
+            spacing: 2
+            Text { text: vr.heading; color: vr.th.text; font.pixelSize: 14; font.weight: Font.DemiBold; width: parent.width; elide: Text.ElideMiddle }
+            Text {
+                text: (vr.v.size || "") + "  ·  modified " + (vr.v.date || "") + (vr.highlight ? "  ·  newer" : "")
+                color: vr.th.sub; font.pixelSize: 13
+            }
+        }
+    }
+
+    GDialog {
+        id: conflictDialog
+        readonly property var info: fm.conflict || ({})
+        readonly property bool folder: info.isDir === true
+        width: 520
+        closePolicy: Popup.NoAutoClose
+        function answer(choice) { fm.resolveConflict(choice, conflictApplyAll.checked); close() }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+            Text {
+                Layout.fillWidth: true
+                text: (conflictDialog.folder ? "A folder named “" : "“") + (conflictDialog.info.name || "") + "” already exists"
+                color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold; wrapMode: Text.WordWrap
+            }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: win.t.sub; font.pixelSize: 13
+                text: conflictDialog.folder
+                      ? "Merge combines the two folders, asking about any files that clash. Keep Both adds the incoming folder with a new name."
+                      : "Replace overwrites the existing file (only after the new copy has finished). Keep Both saves the incoming file with a new name."
+            }
+            VersionRow { isDir: conflictDialog.folder; heading: "Already in “" + (conflictDialog.info.existingIn || "") + "”"; v: conflictDialog.info.existing || ({}); highlight: conflictDialog.info.incomingNewer === false && !conflictDialog.folder }
+            VersionRow { isDir: conflictDialog.folder; heading: "Incoming from “" + (conflictDialog.info.incomingFrom || "") + "”"; v: conflictDialog.info.incoming || ({}); highlight: conflictDialog.info.incomingNewer === true && !conflictDialog.folder }
+            GSwitch {
+                id: conflictApplyAll
+                text: conflictDialog.folder ? "Do this for all folder clashes" : "Do this for all file clashes"
+                onToggled: (on) => checked = on
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+                GButton { text: "Cancel"; onClicked: conflictDialog.answer("cancel") }
+                Item { Layout.fillWidth: true }
+                GButton { text: "Skip"; onClicked: conflictDialog.answer("skip") }
+                GButton { text: "Keep Both"; onClicked: conflictDialog.answer("rename") }
+                GButton {
+                    accent: true
+                    text: conflictDialog.folder ? "Merge" : "Replace"
+                    onClicked: conflictDialog.answer(conflictDialog.folder ? "merge" : "replace")
+                }
+            }
+        }
+    }
 
     GDialog {
         id: closeBusyDialog

@@ -38,7 +38,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.10.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -1263,6 +1263,7 @@ class Backend(QObject):
     pinnedChanged = Signal()
     updateChanged = Signal()
     viewChanged = Signal()
+    conflictChanged = Signal()
 
     _searchBatch = Signal(int, object)
     _searchDone = Signal(int)
@@ -1270,6 +1271,7 @@ class Backend(QObject):
     _opProgress = Signal(str, float)
     _opBytes = Signal(float, float, str)
     _kioDone = Signal(int, str)
+    _conflictQ = Signal(object)
     _sizeDone = Signal(str, str)
     _updResult = Signal(object)
     _updProgress = Signal(float)
@@ -1324,6 +1326,9 @@ class Backend(QObject):
         self._opProgress.connect(self._on_op_progress)
         self._opBytes.connect(self._on_op_bytes)
         self._kioDone.connect(self._on_kio_done)
+        self._conflictQ.connect(self._on_conflict)
+        self._conflict = {}
+        self._conflict_all = {}
         self._kio_active = False
         self._kio_pid = None
         self._cut_paths = set()
@@ -2393,6 +2398,7 @@ class Backend(QObject):
         self._busy = True
         self._progress = 0.0
         self._cancel = False
+        self._conflict_all = {}
         self._op_bytes = (0.0, 0.0, "")
         self._op_started = time.monotonic()
         self._op_kind = kind
@@ -2432,28 +2438,12 @@ class Backend(QObject):
                     target = os.path.join(dest, os.path.basename(s_abs))
                     if kind == "move" and os.path.dirname(s_abs) == d_abs:
                         continue
-                    target = unique_path(target)
-                    moved = False
+                    copied = []
+                    final = self._place(s_abs, target, prog, kind == "move", copied)
+                    if final:
+                        done_paths.append(final)
                     if kind == "move":
-                        try:
-                            os.rename(s_abs, target)          # same drive: instant
-                            moved = True
-                        except OSError as ex:
-                            if ex.errno != errno.EXDEV:
-                                raise
-                    if not moved:
-                        try:
-                            copy_with_progress(s_abs, target, prog)
-                        except BaseException:
-                            if os.path.lexists(target):       # don't leave half a copy behind
-                                try:
-                                    force_remove(target)
-                                except Exception:
-                                    pass
-                            raise
-                        if kind == "move":                    # only now remove the original
-                            force_remove(s_abs)
-                    done_paths.append(target)
+                        self._finish_move(s_abs, copied)
                 elif kind == "extract":
                     mode, _, then = dest.partition("+")
                     done_paths.append(extract_archive(s, mode))
@@ -2514,6 +2504,134 @@ class Backend(QObject):
         if kind == "delete" and dest == "empty-trash":
             clean_trash_info()
         self._opDone.emit(kind, {"errors": errors, "paths": done_paths, "admin": admin})
+
+    # ---------------- name clashes during copy / move
+    def _place(self, s, t, prog, move, copied):
+        """Put s at t, asking about anything already there. Returns the final path, or None if skipped.
+        `copied` collects sources that were copied (not renamed) so a move can remove them afterwards."""
+        if os.path.lexists(t):
+            if os.path.abspath(s) == os.path.abspath(t):      # copying onto itself: keep both
+                t = unique_path(t)
+            else:
+                s_dir = os.path.isdir(s) and not os.path.islink(s)
+                t_dir = os.path.isdir(t) and not os.path.islink(t)
+                choice = self._ask_conflict(s, t, s_dir and t_dir)
+                if choice == "skip":
+                    return None
+                if choice == "rename":
+                    t = unique_path(t)
+                elif choice == "merge" and s_dir and t_dir:
+                    for de in sorted(os.scandir(s), key=lambda d: d.name):
+                        self._place(de.path, os.path.join(t, de.name), prog, move, copied)
+                    return t
+                else:                                              # replace, safely
+                    if move and not s_dir and not t_dir and self._dev(s) == self._dev(os.path.dirname(t)):
+                        os.replace(s, t)
+                        return t
+                    tmp = unique_path(t + ".harbour-part")
+                    try:
+                        copy_with_progress(s, tmp, prog)
+                    except BaseException:
+                        if os.path.lexists(tmp):
+                            try:
+                                force_remove(tmp)
+                            except Exception:
+                                pass
+                        raise
+                    force_remove(t)                                # only once the new copy is complete
+                    os.rename(tmp, t)
+                    copied.append(s)
+                    return t
+        if move:
+            try:
+                os.rename(s, t)                                    # same drive: instant
+                return t
+            except OSError as ex:
+                if ex.errno != errno.EXDEV:
+                    raise
+        try:
+            copy_with_progress(s, t, prog)
+        except BaseException:
+            if os.path.lexists(t):                                 # only ever a path we created
+                try:
+                    force_remove(t)
+                except Exception:
+                    pass
+            raise
+        copied.append(s)
+        return t
+
+    def _finish_move(self, src, copied):
+        """After a move, remove what was copied; anything skipped stays where it was."""
+        for p in copied:
+            if os.path.lexists(p):
+                force_remove(p)
+        if os.path.isdir(src) and not os.path.islink(src):
+            for root, dirs, files in os.walk(src, topdown=False):
+                try:
+                    os.rmdir(root)                                 # only succeeds when empty
+                except OSError:
+                    pass
+
+    def _describe(self, p):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return {"size": "", "date": "", "url": "", "isImage": False, "icon": "text-x-generic"}
+        isdir = stat.S_ISDIR(st.st_mode)
+        if isdir:
+            try:
+                n = len(os.listdir(p))
+                size = f"{n} item{'s' if n != 1 else ''}"
+            except OSError:
+                size = "Folder"
+        else:
+            size = human_size(st.st_size)
+        e = self.make_entry(p) or {}
+        return {"size": size, "date": nice_date(st.st_mtime), "url": e.get("thumb") or e.get("url", ""),
+                "isImage": e.get("isImage", False), "icon": e.get("iconName", "text-x-generic"),
+                "newer": st.st_mtime}
+
+    def _ask_conflict(self, src, dst, both_dirs):
+        key = "dir" if both_dirs else "file"
+        if key in self._conflict_all:
+            return self._conflict_all[key]
+        a, b = self._describe(dst), self._describe(src)
+        info = {"name": os.path.basename(dst), "isDir": both_dirs,
+                "existing": a, "incoming": b,
+                "existingIn": os.path.basename(os.path.dirname(dst)) or "/",
+                "incomingFrom": os.path.basename(os.path.dirname(src)) or "/",
+                "incomingNewer": b.get("newer", 0) > a.get("newer", 0)}
+        self._conflict_event = threading.Event()
+        self._conflict_answer = None
+        self._conflictQ.emit(info)
+        while not self._conflict_event.wait(0.2):
+            if self._cancel:
+                raise Cancelled()
+        choice, apply_all = self._conflict_answer or ("cancel", False)
+        if choice == "cancel":
+            self._cancel = True
+            raise Cancelled()
+        if apply_all:
+            self._conflict_all[key] = choice
+        return choice
+
+    def _on_conflict(self, info):
+        self._conflict = info
+        self.conflictChanged.emit()
+
+    def _get_conflict(self):
+        return self._conflict
+    conflict = Property("QVariantMap", _get_conflict, notify=conflictChanged)
+
+    @Slot(str, bool)
+    def resolveConflict(self, choice, apply_all):
+        self._conflict_answer = (choice, bool(apply_all))
+        self._conflict = {}
+        self.conflictChanged.emit()
+        ev = getattr(self, "_conflict_event", None)
+        if ev:
+            ev.set()
 
     def _on_op_progress(self, kind, frac):
         if self._op_bytes[1] <= 0:              # byte-counted ops report through _on_op_bytes
