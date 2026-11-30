@@ -1348,6 +1348,85 @@ ApplicationWindow {
             }
         }
 
+        // ------------------------------------------------------------ progress card (copy / move / delete …)
+        Rectangle {
+            id: opCard
+            property bool shown: false
+            visible: opacity > 0
+            opacity: shown ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: (win.c.showDetails === true ? 360 : 20)
+            anchors.bottomMargin: 58
+            width: 400
+            height: opCol.implicitHeight + 32
+            radius: 14
+            color: win.t.menu
+            border.color: win.t.border
+            // only appear for operations that take a moment
+            Timer { id: opShowTimer; interval: 350; onTriggered: opCard.shown = fm.busy }
+            Connections {
+                target: fm
+                function onBusyChanged() {
+                    if (fm.busy && !opCard.shown && !opShowTimer.running) opShowTimer.start()
+                    if (!fm.busy) { opShowTimer.stop(); opCard.shown = false }
+                }
+            }
+            Column {
+                id: opCol
+                x: 18; y: 16
+                width: parent.width - 36
+                spacing: 8
+                Item {
+                    width: parent.width; height: 22
+                    Text { text: fm.opText; color: win.t.text; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Text {
+                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                        text: Math.round(fm.progress * 100) + "%"; color: win.t.sub; font.pixelSize: 13
+                        visible: fm.progress > 0
+                    }
+                }
+                Text {
+                    visible: fm.opFile !== ""
+                    width: parent.width
+                    text: fm.opFile
+                    color: win.t.sub; font.pixelSize: 13
+                    elide: Text.ElideMiddle
+                }
+                Rectangle {
+                    width: parent.width; height: 6; radius: 3
+                    color: win.t.track
+                    clip: true
+                    Rectangle {
+                        visible: fm.progress > 0
+                        width: parent.width * fm.progress; height: parent.height; radius: 3
+                        color: win.t.accent
+                        Behavior on width { NumberAnimation { duration: 150 } }
+                    }
+                    Rectangle {   // "working…" shimmer while the size is still being counted
+                        visible: fm.progress <= 0
+                        width: parent.width * 0.3; height: parent.height; radius: 3
+                        color: win.t.accent
+                        SequentialAnimation on x {
+                            running: opCard.shown && fm.progress <= 0
+                            loops: Animation.Infinite
+                            NumberAnimation { from: -opCol.width * 0.3; to: opCol.width; duration: 1100 }
+                        }
+                    }
+                }
+                Item {
+                    width: parent.width; height: 30
+                    Text {
+                        anchors.left: parent.left; anchors.right: cancelBtn.left; anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: fm.opDetail; color: win.t.sub; font.pixelSize: 12; elide: Text.ElideRight
+                    }
+                    GButton { id: cancelBtn; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; implicitHeight: 30; text: "Cancel"; onClicked: fm.cancelOp() }
+                }
+            }
+        }
+
         // ------------------------------------------------------------ type-to-jump
         Item {
             id: keyCatcher

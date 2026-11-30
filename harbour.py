@@ -3,6 +3,7 @@
 
 import base64
 import configparser
+import errno
 import datetime
 import json
 import os
@@ -35,7 +36,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.3"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -783,6 +784,86 @@ def force_remove(path):
         raise
 
 
+class Cancelled(Exception):
+    pass
+
+
+def tree_size(path, stop=None):
+    """Total bytes of regular files under path (doesn't follow symlinks)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    if not stat.S_ISDIR(st.st_mode):
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
+    total = 0
+    for root, _dirs, files in os.walk(path, onerror=lambda e: None):
+        if stop and stop():
+            raise Cancelled()
+        for f in files:
+            try:
+                st = os.lstat(os.path.join(root, f))
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+            except OSError:
+                pass
+    return total
+
+
+class Progress:
+    """Counts bytes for one operation and reports at most ~8 times a second."""
+    def __init__(self, total, emit, stop):
+        self.total, self.done, self.emit, self.stop = total, 0, emit, stop
+        self.name, self.last = "", 0.0
+
+    def file(self, name):
+        self.name = name
+        self.report(force=True)
+
+    def add(self, n):
+        self.done += n
+        if self.stop():
+            raise Cancelled()
+        self.report()
+
+    def report(self, force=False):
+        now = time.monotonic()
+        if force or now - self.last > 0.12:
+            self.last = now
+            self.emit(self.done, self.total, self.name)
+
+
+def copy_with_progress(src, dst, prog):
+    """Copy a file, symlink or whole folder to dst (which must not exist), counting bytes."""
+    st = os.lstat(src)
+    if stat.S_ISLNK(st.st_mode):
+        os.symlink(os.readlink(src), dst)
+        return
+    if stat.S_ISDIR(st.st_mode):
+        os.makedirs(dst)
+        for de in os.scandir(src):
+            copy_with_progress(de.path, os.path.join(dst, de.name), prog)
+        try:
+            shutil.copystat(src, dst, follow_symlinks=False)
+        except OSError:
+            pass
+        return
+    if not stat.S_ISREG(st.st_mode):
+        return                                  # sockets, fifos, devices: skip
+    prog.file(os.path.basename(src))
+    with open(src, "rb") as fi, open(dst, "xb") as fo:
+        while True:
+            chunk = fi.read(1 << 20)
+            if not chunk:
+                break
+            fo.write(chunk)
+            prog.add(len(chunk))
+    try:
+        shutil.copystat(src, dst, follow_symlinks=False)
+    except OSError:
+        pass
+
+
 def clean_trash_info():
     """Remove .trashinfo records whose item is gone (left behind by interrupted deletes)."""
     idir, fdir = os.path.join(TRASH_DIR, "info"), os.path.join(TRASH_DIR, "files")
@@ -1158,6 +1239,7 @@ class Backend(QObject):
     _searchDone = Signal(int)
     _opDone = Signal(str, object)
     _opProgress = Signal(str, float)
+    _opBytes = Signal(float, float, str)
     _sizeDone = Signal(str, str)
     _updResult = Signal(object)
     _updProgress = Signal(float)
@@ -1210,6 +1292,10 @@ class Backend(QObject):
         self._searchDone.connect(self._on_search_done)
         self._opDone.connect(self._on_op_done)
         self._opProgress.connect(self._on_op_progress)
+        self._opBytes.connect(self._on_op_bytes)
+        self._cancel = False
+        self._op_bytes = (0.0, 0.0, "")
+        self._op_started = 0.0
         self._sizeDone.connect(self.folderSizeReady)
         self._updResult.connect(self._on_upd_result)
         self._netBatch.connect(self._on_net_batch)
@@ -2232,6 +2318,10 @@ class Backend(QObject):
             return
         self._busy = True
         self._progress = 0.0
+        self._cancel = False
+        self._op_bytes = (0.0, 0.0, "")
+        self._op_started = time.monotonic()
+        self._op_kind = kind
         self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
                          "trash": "Moving to Trash", "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
         self.busyChanged.emit()
@@ -2239,8 +2329,26 @@ class Backend(QObject):
 
     def _op_worker(self, kind, srcs, dest):
         errors, done_paths, admin = [], [], []
+        stop = lambda: self._cancel
+        prog = None
+        if kind in ("copy", "move"):
+            # count bytes for anything that has to be copied (a move within one drive is just a rename)
+            try:
+                d_dev = os.stat(dest).st_dev
+                need = [p for p in srcs if kind == "copy" or os.lstat(p).st_dev != d_dev]
+                self._opBytes.emit(0.0, 0.0, "Preparing…")
+                total = sum(tree_size(p, stop) for p in need)
+            except Cancelled:
+                self._opDone.emit(kind, {"errors": [], "paths": [], "admin": [], "cancelled": True})
+                return
+            except OSError:
+                total = 0
+            prog = Progress(total, lambda d, t, n: self._opBytes.emit(float(d), float(t), n), stop)
         total = len(srcs)
         for i, s in enumerate(srcs):
+            if self._cancel:
+                self._opDone.emit(kind, {"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
+                return
             try:
                 if kind in ("copy", "move"):
                     s_abs = os.path.abspath(s)
@@ -2251,12 +2359,26 @@ class Backend(QObject):
                     if kind == "move" and os.path.dirname(s_abs) == d_abs:
                         continue
                     target = unique_path(target)
+                    moved = False
                     if kind == "move":
-                        shutil.move(s_abs, target)
-                    elif os.path.isdir(s_abs) and not os.path.islink(s_abs):
-                        shutil.copytree(s_abs, target, symlinks=True)
-                    else:
-                        shutil.copy2(s_abs, target, follow_symlinks=False)
+                        try:
+                            os.rename(s_abs, target)          # same drive: instant
+                            moved = True
+                        except OSError as ex:
+                            if ex.errno != errno.EXDEV:
+                                raise
+                    if not moved:
+                        try:
+                            copy_with_progress(s_abs, target, prog)
+                        except BaseException:
+                            if os.path.lexists(target):       # don't leave half a copy behind
+                                try:
+                                    force_remove(target)
+                                except Exception:
+                                    pass
+                            raise
+                        if kind == "move":                    # only now remove the original
+                            force_remove(s_abs)
                     done_paths.append(target)
                 elif kind == "extract":
                     mode, _, then = dest.partition("+")
@@ -2308,6 +2430,9 @@ class Backend(QObject):
                     shutil.move(s, target)
                     os.remove(info)
                     done_paths.append(target)
+            except Cancelled:
+                self._opDone.emit(kind, {"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
+                return
             except Exception as ex:
                 msg = getattr(ex, "strerror", None) or str(ex)
                 errors.append(f"{os.path.basename(s)}: {msg}")
@@ -2317,12 +2442,49 @@ class Backend(QObject):
         self._opDone.emit(kind, {"errors": errors, "paths": done_paths, "admin": admin})
 
     def _on_op_progress(self, kind, frac):
-        self._progress = frac
+        if self._op_bytes[1] <= 0:              # byte-counted ops report through _on_op_bytes
+            self._progress = frac
         self.busyChanged.emit()
+
+    def _on_op_bytes(self, done, total, name):
+        self._op_bytes = (done, total, name)
+        if total > 0:
+            self._progress = min(1.0, done / total)
+        self.busyChanged.emit()
+
+    def _get_op_detail(self):
+        done, total, _name = self._op_bytes
+        if total <= 0:
+            return ""
+        el = max(0.001, time.monotonic() - self._op_started)
+        speed = done / el
+        text = f"{human_size(done)} of {human_size(total)}"
+        if done > 0 and el > 1.5:
+            left = (total - done) / speed if speed > 0 else 0
+            mins = int(left // 60)
+            eta = "a few seconds left" if left < 10 else (f"{int(left)} s left" if left < 60 else f"about {mins} min left")
+            text += f" · {human_size(speed)}/s · {eta}"
+        return text
+    opDetail = Property(str, _get_op_detail, notify=busyChanged)
+
+    def _get_op_file(self):
+        return self._op_bytes[2]
+    opFile = Property(str, _get_op_file, notify=busyChanged)
+
+    @Slot()
+    def cancelOp(self):
+        if self._busy:
+            self._cancel = True
+            self._op_text = "Cancelling…"
+            self.busyChanged.emit()
 
     def _on_op_done(self, kind, result):
         self._busy = False
+        self._op_bytes = (0.0, 0.0, "")
         self.busyChanged.emit()
+        if result.get("cancelled"):
+            self.infoMessage.emit("Cancelled — the item being moved was left where it was"
+                                  if kind == "move" else "Cancelled")
         if result.get("admin"):
             self.adminNeeded.emit(result["admin"])
         elif result["errors"]:
