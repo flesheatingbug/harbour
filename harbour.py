@@ -37,7 +37,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.9.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -954,7 +954,7 @@ class IconProvider(QQuickImageProvider):
 
 ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
-         "tagColors", "origPath", "hidden", "isArchive", "thumb"]
+         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
 
 
@@ -999,6 +999,8 @@ class FileModel(QAbstractListModel):
             return self.b.is_starred(e["path"])
         if key == "tagColors":
             return self.b.tag_colors(e["path"])
+        if key == "isCut":
+            return e["path"] in self.b._cut_paths
         return e.get(key, "")
 
     # data management
@@ -1094,7 +1096,8 @@ class FileModel(QAbstractListModel):
     def refresh_decorations(self):
         if self._items:
             self.dataChanged.emit(self.index(0), self.index(len(self._items) - 1),
-                                  [ROLE_BASE + ROLES.index("starred"), ROLE_BASE + ROLES.index("tagColors")])
+                                  [ROLE_BASE + ROLES.index("starred"), ROLE_BASE + ROLES.index("tagColors"),
+                                   ROLE_BASE + ROLES.index("isCut")])
 
     # properties
     def _count(self):
@@ -1264,7 +1267,7 @@ class Backend(QObject):
     _opDone = Signal(str, object)
     _opProgress = Signal(str, float)
     _opBytes = Signal(float, float, str)
-    _kioDone = Signal(int)
+    _kioDone = Signal(int, str)
     _sizeDone = Signal(str, str)
     _updResult = Signal(object)
     _updProgress = Signal(float)
@@ -1321,6 +1324,8 @@ class Backend(QObject):
         self._kioDone.connect(self._on_kio_done)
         self._kio_active = False
         self._kio_pid = None
+        self._cut_paths = set()
+        QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._cancel = False
         self._op_bytes = (0.0, 0.0, "")
         self._op_started = 0.0
@@ -2303,9 +2308,21 @@ class Backend(QObject):
         md.setData("x-special/gnome-copied-files", QByteArray(gnome.encode()))
         md.setData("application/x-kde-cutselection", QByteArray(b"1" if cut else b"0"))
         md.setText("\n".join(paths))
+        self._cut_paths = set(paths) if cut else set()
         QGuiApplication.clipboard().setMimeData(md)
+        self.files.refresh_decorations()
         n = len(paths)
         self.infoMessage.emit(f"{'Cut' if cut else 'Copied'} {n} item{'s' if n != 1 else ''}")
+
+    def _clipboard_changed(self):
+        """Un-fade cut items once the clipboard holds something else."""
+        if not self._cut_paths:
+            return
+        md = QGuiApplication.clipboard().mimeData()
+        urls = {u.toLocalFile() for u in md.urls()} if md and md.hasUrls() else set()
+        if urls != self._cut_paths:
+            self._cut_paths = set()
+            self.files.refresh_decorations()
 
     @Slot(str)
     def copyText(self, text):
@@ -2535,33 +2552,69 @@ class Backend(QObject):
         threading.Thread(target=self._kio_watch, args=(pid, list(srcs), targets), daemon=True).start()
 
     def _kio_watch(self, pid, srcs, targets):
+        """Follow a KDE transfer by the data arriving at the destination (KIO writes '.part'
+        files while copying), not just by the kioclient process, which can exit early."""
         try:
             total = sum(tree_size(p) for p in srcs)
         except Exception:
             total = 0
         label = os.path.basename(srcs[0]) if len(srcs) == 1 else f"{len(srcs)} items"
-        while pid_alive(pid):
+        cross = self._op_kind == "move" and any(self._dev(p) != self._dev(os.path.dirname(targets[0])) for p in srcs)
+        last, still, started = -1, 0, time.monotonic()
+        while True:
+            if getattr(self, "_kio_pid", None) != pid:          # a newer transfer took over the card
+                return
             done = 0
             for t in targets:
-                if os.path.lexists(t):
-                    try:
-                        done += tree_size(t)
-                    except Exception:
-                        pass
+                for cand in (t, t + ".part"):
+                    if os.path.lexists(cand):
+                        try:
+                            done += tree_size(cand)
+                        except Exception:
+                            pass
             self._opBytes.emit(float(min(done, total)), float(total), label)
-            time.sleep(0.8)
-        self._kioDone.emit(pid)
+            arrived = total == 0 or done >= total
+            if self._op_kind == "move":
+                originals_gone = not any(os.path.lexists(p) for p in srcs)
+                finished = originals_gone and all(os.path.lexists(t) for t in targets) and (arrived or not cross)
+            else:
+                finished = arrived and not any(os.path.lexists(t + ".part") for t in targets) \
+                           and all(os.path.lexists(t) for t in targets)
+            if finished:
+                self._kioDone.emit(pid, "done")
+                return
+            alive = pid_alive(pid)
+            still = 0 if done != last else still + 1
+            last = done
+            # the process is gone and nothing has changed for ~6 s: it stopped (cancelled or failed)
+            if not alive and still >= 8 and time.monotonic() - started > 3:
+                self._kioDone.emit(pid, "stopped")
+                return
+            time.sleep(0.75)
 
-    def _on_kio_done(self, pid):
+    def _dev(self, p):
+        try:
+            return os.stat(p).st_dev
+        except OSError:
+            return None
+
+    def _on_kio_done(self, pid, how):
         if pid != getattr(self, "_kio_pid", None):
             return
+        done, total, _ = self._op_bytes
         self._kio_active = False
         self._op_bytes = (0.0, 0.0, "")
         self._progress = 0.0
         cancelled = self._op_text == "Cancelling…"
         self.busyChanged.emit()
         self._load(keep=True)
-        self.infoMessage.emit("Cancelled" if cancelled else "Done")
+        if cancelled:
+            self.infoMessage.emit("Cancelled")
+        elif how == "done":
+            self.infoMessage.emit(("Moved" if self._op_kind == "move" else "Copied") + (f" {human_size(total)}" if total else ""))
+        else:
+            self.errorMessage.emit(f"The transfer stopped — {human_size(done)} of {human_size(total)} arrived" if total
+                                   else "The transfer stopped")
 
     def _get_kio_active(self):
         return getattr(self, "_kio_active", False)

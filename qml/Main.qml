@@ -785,7 +785,7 @@ ApplicationWindow {
                                         isDir: model.isDir
                                         isImage: model.isImage
                                         builtin: win.c.builtinFolders === true
-                                        opacity: model.hidden ? 0.55 : 1
+                                        opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                     }
                                     Glyph {
                                         visible: model.starred
@@ -956,7 +956,7 @@ ApplicationWindow {
                                                 isDir: model.isDir
                                                 isImage: model.isImage
                                                 builtin: win.c.builtinFolders === true
-                                                opacity: model.hidden ? 0.55 : 1
+                                                opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                             }
                                             Text {
                                                 id: rowName
