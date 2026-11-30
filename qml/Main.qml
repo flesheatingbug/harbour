@@ -1398,12 +1398,13 @@ ApplicationWindow {
             color: win.t.menu
             border.color: win.t.border
             // only appear for operations that take a moment
-            Timer { id: opShowTimer; interval: 350; onTriggered: opCard.shown = fm.busy }
+            readonly property bool working: fm.busy || fm.kioActive
+            Timer { id: opShowTimer; interval: 350; onTriggered: opCard.shown = opCard.working }
             Connections {
                 target: fm
                 function onBusyChanged() {
-                    if (fm.busy && !opCard.shown && !opShowTimer.running) opShowTimer.start()
-                    if (!fm.busy) { opShowTimer.stop(); opCard.shown = false }
+                    if (opCard.working && !opCard.shown && !opShowTimer.running) opShowTimer.start()
+                    if (!opCard.working) { opShowTimer.stop(); opCard.shown = false }
                 }
             }
             Column {
@@ -1413,7 +1414,7 @@ ApplicationWindow {
                 spacing: 8
                 Item {
                     width: parent.width; height: 22
-                    Text { text: fm.opText; color: win.t.text; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: fm.opText + (fm.kioActive ? "  (KDE)" : ""); color: win.t.text; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
                     Text {
                         anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                         text: Math.round(fm.progress * 100) + "%"; color: win.t.sub; font.pixelSize: 13

@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import socket
 import shutil
 import stat
@@ -36,7 +37,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -865,6 +866,20 @@ def copy_with_progress(src, dst, prog):
         pass
 
 
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:   # guard against the PID having been reused by something else
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"kioclient" in f.read()
+    except OSError:
+        return True
+
+
 def kio_client():
     """KDE's command-line front end to KIO (kde-cli-tools)."""
     for name in ("kioclient", "kioclient6", "kioclient5"):
@@ -1249,6 +1264,7 @@ class Backend(QObject):
     _opDone = Signal(str, object)
     _opProgress = Signal(str, float)
     _opBytes = Signal(float, float, str)
+    _kioDone = Signal(int)
     _sizeDone = Signal(str, str)
     _updResult = Signal(object)
     _updProgress = Signal(float)
@@ -1302,6 +1318,9 @@ class Backend(QObject):
         self._opDone.connect(self._on_op_done)
         self._opProgress.connect(self._on_op_progress)
         self._opBytes.connect(self._on_op_bytes)
+        self._kioDone.connect(self._on_kio_done)
+        self._kio_active = False
+        self._kio_pid = None
         self._cancel = False
         self._op_bytes = (0.0, 0.0, "")
         self._op_started = 0.0
@@ -2334,12 +2353,14 @@ class Backend(QObject):
                 if not srcs:
                     return
                 urls = [self._kio_url(p) for p in srcs]
-                ok = QProcess.startDetached(kio, [kind] + urls + [self._kio_url(d_abs)], d_abs)
-                if isinstance(ok, tuple):
-                    ok = ok[0]
+                res = QProcess.startDetached(kio, [kind] + urls + [self._kio_url(d_abs)], d_abs)
+                ok, pid = (res[0], res[1]) if isinstance(res, tuple) else (bool(res), 0)
                 if ok:
-                    n = len(srcs)
-                    self.infoMessage.emit(f"{'Moving' if kind == 'move' else 'Copying'} {n} item{'s' if n != 1 else ''} — progress is in Plasma's notifications")
+                    targets = [os.path.join(d_abs, os.path.basename(os.path.abspath(p))) for p in srcs]
+                    if pid:
+                        self._track_kio(int(pid), kind, srcs, targets)
+                    else:
+                        self.infoMessage.emit(("Moving" if kind == "move" else "Copying") + " with KDE…")
                     return
         if self._busy:
             self.errorMessage.emit("Another operation is still running")
@@ -2501,6 +2522,51 @@ class Backend(QObject):
         return self._op_bytes[2]
     opFile = Property(str, _get_op_file, notify=busyChanged)
 
+    # ---- following a KDE (kioclient) transfer so Harbour can show its progress too
+    def _track_kio(self, pid, kind, srcs, targets):
+        self._kio_pid = pid
+        self._kio_active = True
+        self._op_kind = kind
+        self._op_text = ("Moving" if kind == "move" else "Copying") + "…"
+        self._op_started = time.monotonic()
+        self._op_bytes = (0.0, 0.0, "Preparing…")
+        self._progress = 0.0
+        self.busyChanged.emit()
+        threading.Thread(target=self._kio_watch, args=(pid, list(srcs), targets), daemon=True).start()
+
+    def _kio_watch(self, pid, srcs, targets):
+        try:
+            total = sum(tree_size(p) for p in srcs)
+        except Exception:
+            total = 0
+        label = os.path.basename(srcs[0]) if len(srcs) == 1 else f"{len(srcs)} items"
+        while pid_alive(pid):
+            done = 0
+            for t in targets:
+                if os.path.lexists(t):
+                    try:
+                        done += tree_size(t)
+                    except Exception:
+                        pass
+            self._opBytes.emit(float(min(done, total)), float(total), label)
+            time.sleep(0.8)
+        self._kioDone.emit(pid)
+
+    def _on_kio_done(self, pid):
+        if pid != getattr(self, "_kio_pid", None):
+            return
+        self._kio_active = False
+        self._op_bytes = (0.0, 0.0, "")
+        self._progress = 0.0
+        cancelled = self._op_text == "Cancelling…"
+        self.busyChanged.emit()
+        self._load(keep=True)
+        self.infoMessage.emit("Cancelled" if cancelled else "Done")
+
+    def _get_kio_active(self):
+        return getattr(self, "_kio_active", False)
+    kioActive = Property(bool, _get_kio_active, notify=busyChanged)
+
     def _kio_url(self, path):
         """Network folders are browsed through kio-fuse; give KDE the real smb:// / sftp:// address."""
         from urllib.parse import quote
@@ -2530,6 +2596,14 @@ class Backend(QObject):
 
     @Slot()
     def cancelOp(self):
+        if self._kio_active and self._kio_pid:
+            try:
+                os.kill(self._kio_pid, signal.SIGTERM)    # KDE aborts the job when its client goes
+            except OSError:
+                pass
+            self._op_text = "Cancelling…"
+            self.busyChanged.emit()
+            return
         if self._busy:
             self._cancel = True
             self._op_text = "Cancelling…"
