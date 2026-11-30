@@ -38,7 +38,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.10.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -1329,6 +1329,9 @@ class Backend(QObject):
         self._conflictQ.connect(self._on_conflict)
         self._conflict = {}
         self._conflict_all = {}
+        self._light_busy = False
+        self._queue = []
+        self._op_kind = ""
         self._kio_active = False
         self._kio_pid = None
         self._cut_paths = set()
@@ -2390,10 +2393,22 @@ class Backend(QObject):
                     else:
                         self.infoMessage.emit(("Moving" if kind == "move" else "Copying") + " with KDE…")
                     return
-        if self._busy:
-            self.errorMessage.emit("Another operation is still running")
-            return
         if not srcs:
+            return
+        light = kind not in ("copy", "move")
+        if light and self._busy and self._op_kind in ("copy", "move"):
+            # a quick job (delete, trash, restore…) while a transfer runs: do it alongside
+            if self._light_busy:
+                self._queue.append((kind, list(srcs), dest))
+                return
+            self._light_busy = True
+            job = {"light": True, "cancel": False}
+            threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest, job), daemon=True).start()
+            return
+        if self._busy:
+            self._queue.append((kind, list(srcs), dest))
+            if kind in ("copy", "move"):
+                self.infoMessage.emit(("Copy" if kind == "copy" else "Move") + " queued — it starts when the current one finishes")
             return
         self._busy = True
         self._progress = 0.0
@@ -2405,11 +2420,31 @@ class Backend(QObject):
         self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
                          "trash": "Moving to Trash", "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
         self.busyChanged.emit()
-        threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest), daemon=True).start()
+        job = {"light": False, "cancel": False}
+        self._main_job = job
+        threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest, job), daemon=True).start()
 
-    def _op_worker(self, kind, srcs, dest):
+    def _run_queue(self):
+        """Start the next queued job once a lane is free."""
+        progressed = True
+        while progressed and self._queue:
+            progressed = False
+            for i, (kind, srcs, dest) in enumerate(list(self._queue)):
+                light = kind not in ("copy", "move")
+                if not self._busy or (light and not self._light_busy and self._op_kind in ("copy", "move")):
+                    self._queue.pop(i)
+                    self._start_op(kind, [p for p in srcs if os.path.lexists(p)], dest)
+                    progressed = True
+                    break
+
+    def _op_worker(self, kind, srcs, dest, job=None):
+        job = job or {"light": False, "cancel": False}
         errors, done_paths, admin = [], [], []
-        stop = lambda: self._cancel
+        stop = lambda: self._cancel if not job["light"] else job["cancel"]
+
+        def finish(result):
+            result["light"] = job["light"]
+            self._opDone.emit(kind, result)
         prog = None
         if kind in ("copy", "move"):
             # count bytes for anything that has to be copied (a move within one drive is just a rename)
@@ -2419,15 +2454,15 @@ class Backend(QObject):
                 self._opBytes.emit(0.0, 0.0, "Preparing…")
                 total = sum(tree_size(p, stop) for p in need)
             except Cancelled:
-                self._opDone.emit(kind, {"errors": [], "paths": [], "admin": [], "cancelled": True})
+                finish({"errors": [], "paths": [], "admin": [], "cancelled": True})
                 return
             except OSError:
                 total = 0
             prog = Progress(total, lambda d, t, n: self._opBytes.emit(float(d), float(t), n), stop)
         total = len(srcs)
         for i, s in enumerate(srcs):
-            if self._cancel:
-                self._opDone.emit(kind, {"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
+            if stop():
+                finish({"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
                 return
             try:
                 if kind in ("copy", "move"):
@@ -2495,15 +2530,16 @@ class Backend(QObject):
                     os.remove(info)
                     done_paths.append(target)
             except Cancelled:
-                self._opDone.emit(kind, {"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
+                finish({"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
                 return
             except Exception as ex:
                 msg = getattr(ex, "strerror", None) or str(ex)
                 errors.append(f"{os.path.basename(s)}: {msg}")
-            self._opProgress.emit(kind, (i + 1) / total)
+            if not job["light"]:
+                self._opProgress.emit(kind, (i + 1) / total)
         if kind == "delete" and dest == "empty-trash":
             clean_trash_info()
-        self._opDone.emit(kind, {"errors": errors, "paths": done_paths, "admin": admin})
+        finish({"errors": errors, "paths": done_paths, "admin": admin})
 
     # ---------------- name clashes during copy / move
     def _place(self, s, t, prog, move, copied):
@@ -2828,9 +2864,13 @@ class Backend(QObject):
             self.busyChanged.emit()
 
     def _on_op_done(self, kind, result):
-        self._busy = False
-        self._op_bytes = (0.0, 0.0, "")
-        self.busyChanged.emit()
+        if result.get("light"):
+            self._light_busy = False
+        else:
+            self._busy = False
+            self._op_bytes = (0.0, 0.0, "")
+            self.busyChanged.emit()
+        QTimer.singleShot(0, self._run_queue)
         if result.get("cancelled"):
             self.infoMessage.emit("Cancelled — the item being moved was left where it was"
                                   if kind == "move" else "Cancelled")
