@@ -264,7 +264,7 @@ GDialog {
                         GSwitch {
                             visible: fm.hasKio
                             text: "Use KDE for copying and moving"
-                            desc: "Progress appears in Plasma's notifications with pause and cancel, KDE asks before overwriting, and transfers keep going after Harbour closes"
+                            desc: "Off (recommended): Harbour copies files itself, with exact progress, clear errors and Cancel. On: KDE does the transfer; its questions and errors appear in Plasma's notifications, which need the standard system tray"
                             checked: dlg.c.useKioTransfers === true
                             onToggled: (on) => fm.setCfg("useKioTransfers", on)
                         }

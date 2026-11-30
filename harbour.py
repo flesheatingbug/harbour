@@ -37,7 +37,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -94,7 +94,8 @@ DEFAULT_CFG = {
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
     "toolbar": ["view", "filter", "settings"],
-    "useKioTransfers": True,
+    "useKioTransfers": False,
+    "transferEngineV2": True,
 }
 REMOTE_SCHEMES = ("smb", "sftp", "ftp", "ftps", "webdav", "webdavs", "nfs", "fish", "mtp", "afc")
 REMOTE_RE = re.compile(r"^(%s)://" % "|".join(REMOTE_SCHEMES), re.I)
@@ -1381,8 +1382,11 @@ class Backend(QObject):
         s.setdefault("folderViews", {})
         s.setdefault("netPlaces", [])
         cfg = s.setdefault("cfg", {})
+        switch_engine = "transferEngineV2" not in cfg     # one-time: back to Harbour's own transfers
         for k, v in DEFAULT_CFG.items():
             cfg.setdefault(k, v)
+        if switch_engine:
+            cfg["useKioTransfers"] = False
         if cfg.get("startIn") == "last":
             cfg["reopenLast"] = True
         if cfg.get("updateRepo") == "flesheatingbug/glassfiles":
