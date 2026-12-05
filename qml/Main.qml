@@ -909,13 +909,16 @@ ApplicationWindow {
                                 headerPositioning: ListView.OverlayHeader
                                 ScrollBar.vertical: ScrollBar { width: 8; z: 3; policy: ScrollBar.AsNeeded }
                                 // column widths: dragged by the header dividers, saved in settings (0 = automatic)
+                                // like Dolphin: a divider is the right edge of the column on its left; dragging it
+                                // resizes only that column and shifts the ones after it. Size takes what's left.
+                                property real dragName: -1
                                 property real dragDate: -1
                                 property real dragType: -1
-                                property real dragSize: -1
-                                readonly property real colDate: list.fitCol(dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : 170))
-                                readonly property real colType: list.fitCol(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(200, width * 0.2)))
-                                readonly property real colSize: list.fitCol(dragSize >= 0 ? dragSize : (win.c.colSize > 0 ? win.c.colSize : 90))
-                                function fitCol(w) { return Math.round(Math.max(50, Math.min(w, Math.max(50, width - 220)))) }
+                                readonly property real minSize: 70
+                                readonly property real colDate: Math.round(Math.max(60, Math.min(dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : 170), width - 120 - 60 - minSize - 10)))
+                                readonly property real colType: Math.round(Math.max(60, Math.min(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(200, width * 0.2)), width - 120 - colDate - minSize - 10)))
+                                readonly property real colName: Math.round(Math.max(120, Math.min(dragName >= 0 ? dragName : (win.c.colName > 0 ? win.c.colName : width - colDate - colType - 90 - 10), width - colDate - colType - minSize - 10)))
+                                readonly property real colSize: width - colName - colDate - colType - 10
 
                                 RubberBand {
                                     view: list
@@ -946,10 +949,12 @@ ApplicationWindow {
                                             delegate: Item {
                                                 id: headCell
                                                 required property var modelData
+                                                required property int index
+                                                z: 10 - index          // each divider sits above the next cell
                                                 readonly property real w: modelData.key === "modified" ? list.colDate
                                                                         : modelData.key === "type" ? list.colType
                                                                         : modelData.key === "size" ? list.colSize
-                                                                        : list.width - list.colDate - list.colType - list.colSize - 10
+                                                                        : list.colName
                                                 width: w
                                                 height: 36
                                                 Text {
@@ -961,44 +966,54 @@ ApplicationWindow {
                                                     font.weight: Font.DemiBold
                                                 }
                                                 MouseArea { anchors.fill: parent; onClicked: fm.setSortKey(modelData.key) }
-                                                // divider on the left edge of Modified / Type / Size: drag to resize that column,
+                                                // divider on the right edge of Name / Modified / Type: drag to resize that column,
                                                 // double-click to go back to the automatic width
                                                 Item {
-                                                    visible: modelData.key !== "name"
-                                                    x: -5; width: 10; height: parent.height; z: 2
+                                                    visible: modelData.key !== "size"
+                                                    x: parent.width - 6; width: 12; height: parent.height; z: 2
                                                     Rectangle {
                                                         anchors.horizontalCenter: parent.horizontalCenter
                                                         anchors.verticalCenter: parent.verticalCenter
-                                                        width: 1; height: 18
+                                                        width: divMa.containsMouse || divMa.pressed ? 2 : 1; height: 18
                                                         color: divMa.containsMouse || divMa.pressed ? win.t.accent : win.t.line
                                                     }
                                                     MouseArea {
                                                         id: divMa
                                                         anchors.fill: parent
                                                         hoverEnabled: true
-                                                        cursorShape: Qt.SplitHCursor
+                                                        preventStealing: true
+                                                        cursorShape: Qt.SizeHorCursor
                                                         property real startX: 0
                                                         property real startW: 0
-                                                        readonly property string cfgKey: modelData.key === "modified" ? "colDate" : modelData.key === "type" ? "colType" : "colSize"
+                                                        property real maxW: 0
+                                                        readonly property string cfgKey: modelData.key === "name" ? "colName" : modelData.key === "modified" ? "colDate" : "colType"
                                                         function setDrag(v) {
-                                                            if (modelData.key === "modified") list.dragDate = v
-                                                            else if (modelData.key === "type") list.dragType = v
-                                                            else list.dragSize = v
+                                                            if (modelData.key === "name") list.dragName = v
+                                                            else if (modelData.key === "modified") list.dragDate = v
+                                                            else list.dragType = v
                                                         }
                                                         onPressed: (m) => {
                                                             startX = mapToItem(list, m.x, 0).x
                                                             startW = headCell.w
-                                                            setDrag(startW)
+                                                            maxW = startW + list.colSize - list.minSize
+                                                            // freeze the columns as they are, so only this one changes
+                                                            list.dragName = list.colName; list.dragDate = list.colDate; list.dragType = list.colType
                                                         }
                                                         onPositionChanged: (m) => {
-                                                            if (pressed) setDrag(startW - (mapToItem(list, m.x, 0).x - startX))
+                                                            if (!pressed) return
+                                                            var w = startW + (mapToItem(list, m.x, 0).x - startX)
+                                                            setDrag(Math.max(modelData.key === "name" ? 120 : 60, Math.min(maxW, w)))
                                                         }
                                                         onReleased: {
-                                                            var w = modelData.key === "modified" ? list.colDate : modelData.key === "type" ? list.colType : list.colSize
-                                                            fm.setCfg(cfgKey, Math.round(w))
-                                                            setDrag(-1)
+                                                            fm.setCfg("colName", Math.round(list.colName))
+                                                            fm.setCfg("colDate", Math.round(list.colDate))
+                                                            fm.setCfg("colType", Math.round(list.colType))
+                                                            list.dragName = -1; list.dragDate = -1; list.dragType = -1
                                                         }
-                                                        onDoubleClicked: { fm.setCfg(cfgKey, 0); setDrag(-1) }
+                                                        onDoubleClicked: {
+                                                            fm.setCfg(cfgKey, 0)
+                                                            list.dragName = -1; list.dragDate = -1; list.dragType = -1
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1016,7 +1031,7 @@ ApplicationWindow {
                                     Row {
                                         anchors.fill: parent
                                         Item {
-                                            width: list.width - list.colDate - list.colType - list.colSize - 10
+                                            width: list.colName
                                             height: parent.height
                                             FileIcon {
                                                 x: 8

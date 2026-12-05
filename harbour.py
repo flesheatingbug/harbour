@@ -38,7 +38,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.11.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -95,7 +95,7 @@ DEFAULT_CFG = {
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
     "toolbar": ["view", "filter", "settings"],
-    "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
+    "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
     "useKioTransfers": False,
     "transferEngineV2": True,
 }
