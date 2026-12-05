@@ -38,7 +38,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.11.1"
+APP_VERSION = "1.12.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -1706,9 +1706,36 @@ class Backend(QObject):
             self._load(keep=True)
             return
         if self._location:
-            self._back.append(self._location)
+            self._back.append(self._here())
             self._fwd.clear()
         self._go(loc)
+
+    def _here(self):
+        """The current place as a history entry: a folder, or a search (with its results when finished)."""
+        if not self._search_query:
+            return self._location
+        return {"loc": self._location, "q": self._search_query,
+                "paths": None if self._searching else [e["path"] for e in self.files._all]}
+
+    def _go_entry(self, entry):
+        if not isinstance(entry, dict):
+            self._go(entry)
+            return
+        loc = entry["loc"]
+        if loc.startswith("/") and not os.path.isdir(loc):
+            loc = HOME
+        self._go(loc)
+        if entry.get("paths") is not None:
+            # back to finished search results: show them straight away
+            self._search_gen += 1
+            self._search_query = entry["q"]
+            self._searching = False
+            self.files.set_entries(self._list_paths([p for p in entry["paths"] if os.path.lexists(p)]))
+            self._update_details()
+            self.locationChanged.emit()
+            self.busyChanged.emit()
+        else:
+            self.search(entry["q"])
 
     def _rememberable(self, loc):
         """Places worth reopening next time (not network shares, which may be gone)."""
@@ -1817,14 +1844,14 @@ class Backend(QObject):
     @Slot()
     def back(self):
         if self._back:
-            self._fwd.append(self._location)
-            self._go(self._back.pop())
+            self._fwd.append(self._here())
+            self._go_entry(self._back.pop())
 
     @Slot()
     def forward(self):
         if self._fwd:
-            self._back.append(self._location)
-            self._go(self._fwd.pop())
+            self._back.append(self._here())
+            self._go_entry(self._fwd.pop())
 
     @Slot()
     def up(self):
@@ -1872,6 +1899,8 @@ class Backend(QObject):
     @Slot(str)
     def search(self, query):
         query = query.strip()
+        if query and query == self._search_query:
+            return
         self._search_gen += 1
         gen = self._search_gen
         if not query:

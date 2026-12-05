@@ -278,6 +278,7 @@ ApplicationWindow {
         }
         function onLocationChanged() {
             if (fm.searchQuery === "" && searchField.text !== "") searchField.text = ""
+            else if (fm.searchQuery !== "" && searchField.text.trim() !== fm.searchQuery) searchField.text = fm.searchQuery
             crumbEdit.visible = false
             grid.positionViewAtBeginning(); list.positionViewAtBeginning()
             keyCatcher.buffer = ""
