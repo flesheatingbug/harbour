@@ -908,9 +908,14 @@ ApplicationWindow {
                                 boundsBehavior: Flickable.StopAtBounds
                                 headerPositioning: ListView.OverlayHeader
                                 ScrollBar.vertical: ScrollBar { width: 8; z: 3; policy: ScrollBar.AsNeeded }
-                                readonly property real colDate: 170
-                                readonly property real colType: Math.min(200, width * 0.2)
-                                readonly property real colSize: 90
+                                // column widths: dragged by the header dividers, saved in settings (0 = automatic)
+                                property real dragDate: -1
+                                property real dragType: -1
+                                property real dragSize: -1
+                                readonly property real colDate: list.fitCol(dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : 170))
+                                readonly property real colType: list.fitCol(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(200, width * 0.2)))
+                                readonly property real colSize: list.fitCol(dragSize >= 0 ? dragSize : (win.c.colSize > 0 ? win.c.colSize : 90))
+                                function fitCol(w) { return Math.round(Math.max(50, Math.min(w, Math.max(50, width - 220)))) }
 
                                 RubberBand {
                                     view: list
@@ -933,14 +938,19 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         Repeater {
                                             model: [
-                                                { key: "name", label: "Name", w: list.width - list.colDate - list.colType - list.colSize - 10 },
-                                                { key: "modified", label: "Modified", w: list.colDate },
-                                                { key: "type", label: "Type", w: list.colType },
-                                                { key: "size", label: "Size", w: list.colSize }
+                                                { key: "name", label: "Name" },
+                                                { key: "modified", label: "Modified" },
+                                                { key: "type", label: "Type" },
+                                                { key: "size", label: "Size" }
                                             ]
                                             delegate: Item {
+                                                id: headCell
                                                 required property var modelData
-                                                width: modelData.w
+                                                readonly property real w: modelData.key === "modified" ? list.colDate
+                                                                        : modelData.key === "type" ? list.colType
+                                                                        : modelData.key === "size" ? list.colSize
+                                                                        : list.width - list.colDate - list.colType - list.colSize - 10
+                                                width: w
                                                 height: 36
                                                 Text {
                                                     x: modelData.key === "name" ? 44 : 6
@@ -951,6 +961,46 @@ ApplicationWindow {
                                                     font.weight: Font.DemiBold
                                                 }
                                                 MouseArea { anchors.fill: parent; onClicked: fm.setSortKey(modelData.key) }
+                                                // divider on the left edge of Modified / Type / Size: drag to resize that column,
+                                                // double-click to go back to the automatic width
+                                                Item {
+                                                    visible: modelData.key !== "name"
+                                                    x: -5; width: 10; height: parent.height; z: 2
+                                                    Rectangle {
+                                                        anchors.horizontalCenter: parent.horizontalCenter
+                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        width: 1; height: 18
+                                                        color: divMa.containsMouse || divMa.pressed ? win.t.accent : win.t.line
+                                                    }
+                                                    MouseArea {
+                                                        id: divMa
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        cursorShape: Qt.SplitHCursor
+                                                        property real startX: 0
+                                                        property real startW: 0
+                                                        readonly property string cfgKey: modelData.key === "modified" ? "colDate" : modelData.key === "type" ? "colType" : "colSize"
+                                                        function setDrag(v) {
+                                                            if (modelData.key === "modified") list.dragDate = v
+                                                            else if (modelData.key === "type") list.dragType = v
+                                                            else list.dragSize = v
+                                                        }
+                                                        onPressed: (m) => {
+                                                            startX = mapToItem(list, m.x, 0).x
+                                                            startW = headCell.w
+                                                            setDrag(startW)
+                                                        }
+                                                        onPositionChanged: (m) => {
+                                                            if (pressed) setDrag(startW - (mapToItem(list, m.x, 0).x - startX))
+                                                        }
+                                                        onReleased: {
+                                                            var w = modelData.key === "modified" ? list.colDate : modelData.key === "type" ? list.colType : list.colSize
+                                                            fm.setCfg(cfgKey, Math.round(w))
+                                                            setDrag(-1)
+                                                        }
+                                                        onDoubleClicked: { fm.setCfg(cfgKey, 0); setDrag(-1) }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
