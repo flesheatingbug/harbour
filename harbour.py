@@ -2637,7 +2637,6 @@ class Backend(QObject):
                 self.openPath(p)
 
     # ---------------- search
-    @Slot(str)
     @Slot()
     def rerunSearch(self):
         """Search again with the same words (after switching "inside files" on or off)."""
@@ -2646,6 +2645,7 @@ class Backend(QObject):
             self._search_query = ""
             self.search(q)
 
+    @Slot(str)
     def search(self, query):
         query = query.strip()
         if query and query == self._search_query:
