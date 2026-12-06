@@ -5,11 +5,13 @@
 <h1 align="center">Harbour</h1>
 
 <p align="center">
-  A modern file manager for KDE Plasma 6 (CachyOS / Arch), written in Python + PySide6 + QML.
+  A modern file manager for KDE Plasma 6 (CachyOS / Arch) and Windows 10/11, written in Python + PySide6 + QML.
 </p>
 
 <p align="center">
-  <a href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip"><b>⬇ Download the latest version</b></a>
+  <a href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip"><b>⬇ Download for Linux</b></a>
+  ·
+  <a href="https://github.com/flesheatingbug/harbour/releases/latest/download/Harbour-Setup.exe"><b>⬇ Download for Windows</b></a>
   ·
   <a href="https://github.com/flesheatingbug/harbour/releases">All releases</a>
   ·
@@ -24,7 +26,18 @@
   <img src="docs/screenshot-settings.png" alt="Harbour settings: themes and accent colours" width="640">
 </p>
 
-## Download & install
+## Windows
+
+1. Download **[Harbour-Setup.exe](https://github.com/flesheatingbug/harbour/releases/latest/download/Harbour-Setup.exe)** and run it. It installs just for you, no admin needed.
+   Windows SmartScreen may warn that the app is unrecognised (it isn't code-signed): click **More info → Run anyway**.
+2. Tick **Use Harbour instead of File Explorer** in the installer to have **Win+E** and opening folders or drives start Harbour.
+   You can switch this on or off any time in **Settings › Behaviour**, and uninstalling Harbour hands both back to File Explorer.
+3. Updates install themselves from **Settings › Updates**.
+
+On Windows, Harbour uses the Recycle Bin, drive letters (with Eject for USB drives), `\\server\share` network folders
+(type one in the address bar or use Connect to Server), Windows file icons, Windows Terminal and Windows' own "Open with" chooser.
+
+## Download & install (Linux)
 
 ```bash
 sudo pacman -S pyside6
