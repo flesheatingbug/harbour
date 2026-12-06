@@ -156,12 +156,26 @@ ApplicationWindow {
         propsDialog.info = fm.properties(path)
         propsDialog.open()
     }
-    function editLocation() {
-        crumbEdit.text = fm.isRealDir ? fm.location : ""
-        crumbEdit.visible = true
-        crumbEdit.forceActiveFocus()
-        crumbEdit.selectAll()
+    // ---- the address/search bar
+    property bool addrEditing: false
+    property bool addrSetting: false       // setting the text ourselves: don't start a search
+    property string addrStart: ""
+    readonly property string crumbName: fm.breadcrumbs.length ? fm.breadcrumbs[fm.breadcrumbs.length - 1].name : fm.title
+    function looksLikePath(t) { return /^\s*(\/|~|[a-z][a-z0-9+.-]*:)/i.test(t) }
+    function startAddr(text) {
+        addrSetting = true
+        addrStart = text
+        searchField.text = text
+        addrSetting = false
+        addrEditing = true
+        searchField.forceActiveFocus()
+        searchField.selectAll()
     }
+    // click the bar / Ctrl+L: the current path, selected, ready to be typed over (or the search being edited)
+    function editLocation() { startAddr(fm.searchQuery !== "" ? fm.searchQuery : (fm.isRealDir ? fm.location : "")) }
+    // Ctrl+F: straight to searching
+    function editSearch() { startAddr(fm.searchQuery); addrStart = "" }
+    function clearSearch() { searchTimer.stop(); addrEditing = false; fm.search(""); keyCatcher.forceActiveFocus() }
     // files dropped onto a folder (or the current view)
     function handleDrop(urls, dest) {
         if (!dest || urls.length === 0 || fm.isNoopDrop(urls, dest)) return
@@ -199,7 +213,7 @@ ApplicationWindow {
             if (sel) { if (fm.isTrash) fm.restoreSelected(); else fm.openSelected() }
             return true
         case Qt.Key_Backspace: fm.up(); return true
-        case Qt.Key_Escape: if (fm.searchQuery !== "") searchField.text = ""; else files.clearSelection(); return true
+        case Qt.Key_Escape: if (fm.searchQuery !== "") win.clearSearch(); else files.clearSelection(); return true
         case Qt.Key_Left: if (alt) fm.back(); else files.moveCurrent(-1, shift); return true
         case Qt.Key_Right: if (alt) fm.forward(); else files.moveCurrent(1, shift); return true
         case Qt.Key_Up: if (alt) fm.up(); else files.moveCurrent(-step, shift); return true
@@ -215,7 +229,7 @@ ApplicationWindow {
         case Qt.Key_C: if (shift) fm.copyText(files.selectedPaths().join("\n")); else fm.copySelected(false); return true
         case Qt.Key_X: fm.copySelected(true); return true
         case Qt.Key_V: fm.paste(); return true
-        case Qt.Key_F: searchField.forceActiveFocus(); searchField.selectAll(); return true
+        case Qt.Key_F: win.editSearch(); return true
         case Qt.Key_L: win.editLocation(); return true
         case Qt.Key_H: fm.setShowHidden(!fm.showHidden); return true
         case Qt.Key_D: fm.toggleStarSelected(); return true
@@ -252,7 +266,7 @@ ApplicationWindow {
         case "settings": settingsDialog.openPage(fm.updateState === "available" || fm.updateState === "installed" ? 3 : 0); break
         }
     }
-    function focusFiles() { if (!crumbEdit.visible) keyCatcher.forceActiveFocus() }
+    function focusFiles() { if (!win.addrEditing) keyCatcher.forceActiveFocus() }
     function onItemClicked(index, m, isDir, path) {
         focusFiles()
         if (m.button === Qt.RightButton) { files.ensureSelected(index); openItemMenu(); return }
@@ -278,9 +292,7 @@ ApplicationWindow {
             if (propsDialog.opened && propsDialog.info.fullPath === path) propsDialog.sizeText = text
         }
         function onLocationChanged() {
-            if (fm.searchQuery === "" && searchField.text !== "") searchField.text = ""
-            else if (fm.searchQuery !== "" && searchField.text.trim() !== fm.searchQuery) searchField.text = fm.searchQuery
-            crumbEdit.visible = false
+            if (!searchField.activeFocus) win.addrEditing = false
             grid.positionViewAtBeginning(); list.positionViewAtBeginning()
             keyCatcher.buffer = ""
             if (fm.searchQuery === "" && !searchField.activeFocus) keyCatcher.forceActiveFocus()
@@ -516,93 +528,217 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 spacing: 0
 
-                // ---------------- title bar
+                // ---------------- title bar: navigation and one bar for both the address and search,
+                // like a web browser: type a path (/, ~, smb://…) and press Enter to go there,
+                // type anything else to search this folder
                 Item {
+                    id: titleBar
                     Layout.fillWidth: true
                     Layout.preferredHeight: 72
                     DragHandler { target: null; grabPermissions: PointerHandler.TakeOverForbidden; onActiveChanged: if (active && win.c.customTitlebar) win.startSystemMove() }
                     TapHandler { onDoubleTapped: if (win.c.customTitlebar) win.toggleMax() }
 
-                    id: titleBar
-                    // search box: centred on the whole window, wider, but never under the buttons
-                    Rectangle {
-                        id: searchBox
-                        readonly property real offset: sidebar.width + (win.framed ? 1 : 0)
-                        readonly property real room: titleButtons.x - 32
-                        width: Math.max(220, Math.min(600, room))
-                        height: 42
-                        x: Math.max(16, Math.min(titleButtons.x - 16 - width, win.width / 2 - offset - width / 2))
-                        anchors.verticalCenter: parent.verticalCenter
-                        radius: 10
-                        color: win.t.field
-                        border.color: searchField.activeFocus ? win.t.accent : win.t.fieldBorder
-                        Glyph { d: Ic.search; size: 21; x: 14; anchors.verticalCenter: parent.verticalCenter }
-                        TextField {
-                            id: searchField
-                            anchors.fill: parent
-                            anchors.leftMargin: 44
-                            anchors.rightMargin: 34
-                            placeholderText: "Search in " + (fm.searchQuery !== "" ? "folder" : fm.title) + "..."
-                            placeholderTextColor: win.t.dim
-                            color: win.t.text
-                            selectionColor: win.t.accent
-                            selectedTextColor: "white"
-                            font.pixelSize: 15
-                            background: null
-                            verticalAlignment: TextInput.AlignVCenter
-                            onTextChanged: searchTimer.restart()
-                            Keys.onEscapePressed: { text = ""; keyCatcher.forceActiveFocus() }
-                            // Enter or ↓ moves the keyboard to the results
-                            Keys.onReturnPressed: { searchTimer.stop(); fm.search(text); keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
-                            Keys.onEnterPressed: { searchTimer.stop(); fm.search(text); keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
-                            Keys.onDownPressed: { keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
-                        }
-                        Timer { id: searchTimer; interval: 300; onTriggered: fm.search(searchField.text) }
-                        Glyph {
-                            visible: searchField.text !== ""
-                            d: Ic.close; size: 16; color: win.t.sub
-                            anchors.right: parent.right; anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            MouseArea { anchors.fill: parent; anchors.margins: -6; onClicked: searchField.text = "" }
-                        }
-                    }
-
                     RowLayout {
                         id: titleButtons
-                        anchors.right: parent.right
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
                         anchors.rightMargin: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
+                        spacing: 4
 
-                        // buttons chosen in Settings › Toolbar
-                        Repeater {
-                            model: win.c.toolbar || []
-                            delegate: IconBtn {
-                                id: tb
-                                required property var modelData
-                                readonly property var info: Actions.find(modelData)
-                                visible: info !== null
-                                glyph: modelData === "view" ? (win.gridMode ? Ic.grid : Ic.list)
-                                     : modelData === "hidden" ? (fm.showHidden ? Ic.hiddenEye : Ic.eyeOff)
-                                     : (info ? info.glyph : "")
-                                filled: modelData === "view" && win.gridMode
-                                underline: modelData === "view"
-                                active: modelData === "view" || (modelData === "hidden" && fm.showHidden)
-                                        || (modelData === "details" && win.c.showDetails === true)
-                                        || (modelData === "filter" && (fm.typeFilter !== "all" || fm.showHidden))
-                                badge: modelData === "settings" && (fm.updateState === "available" || fm.updateState === "installed")
-                                enabled: !((modelData === "newFolder" || modelData === "newFile" || modelData === "terminal") && !fm.isRealDir)
-                                         && !(modelData === "paste" && !fm.canPaste)
-                                tip: info ? info.label : ""
-                                onClicked: win.runAction(modelData, tb)
+                        IconBtn { glyph: Ic.back; enabled: fm.canBack; tip: "Back (Alt+Left)"; onClicked: fm.back() }
+                        IconBtn { glyph: Ic.fwd; enabled: fm.canForward; tip: "Forward (Alt+Right)"; onClicked: fm.forward() }
+                        IconBtn { glyph: Ic.up; enabled: fm.canUp; tip: "Up (Alt+Up)"; onClicked: fm.up() }
+
+                        Rectangle {
+                            id: crumbBar
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 42
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            radius: 10
+                            color: win.t.field
+                            border.color: win.addrEditing ? win.t.accent : win.t.fieldBorder
+                            clip: true
+
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.IBeamCursor; onClicked: win.editLocation() }
+
+                                    Row {
+                                        id: crumbsRow
+                                        visible: !win.addrEditing && fm.searchQuery === ""
+                                        // long paths: keep the end (the current folder) in view
+                                        x: Math.min(10, crumbBar.width - 40 - width)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 2
+                                        Repeater {
+                                            model: fm.breadcrumbs
+                                            delegate: Row {
+                                                required property var modelData
+                                                required property int index
+                                                spacing: 2
+                                                Glyph {
+                                                    visible: index > 0
+                                                    d: Ic.chevRight; size: 16; color: win.t.dim
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                }
+                                                Rectangle {
+                                                    height: 32
+                                                    width: crumbRow.implicitWidth + 16
+                                                    radius: 6
+                                                    color: crumbDrop.containsDrag ? win.t.accentSoft : (cma.containsMouse ? win.t.hover : "transparent")
+                                                    Row {
+                                                        id: crumbRow
+                                                        anchors.centerIn: parent
+                                                        spacing: 10
+                                                        Glyph {
+                                                            visible: index === 0
+                                                            d: modelData.icon === "user-home" ? Ic.home
+                                                             : modelData.icon === "document-open-recent" ? Ic.clock
+                                                             : modelData.icon === "starred" ? Ic.star
+                                                             : modelData.icon === "user-trash" ? Ic.trash
+                                                             : modelData.icon === "network-workgroup" ? Ic.network
+                                                             : modelData.icon === "tag" ? Ic.tag : Ic.drive
+                                                            size: 20
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                        }
+                                                        Text { text: modelData.name; color: win.t.text; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
+                                                    }
+                                                    MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; onClicked: fm.navigate(modelData.path) }
+                                                    DropArea {
+                                                        id: crumbDrop
+                                                        anchors.fill: parent
+                                                        enabled: modelData.path.charAt(0) === "/"
+                                                        keys: ["text/uri-list"]
+                                                        onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), modelData.path); drop.accept(Qt.CopyAction) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+
+                            // a search in progress (not being edited): the words and where
+                            Row {
+                                visible: !win.addrEditing && fm.searchQuery !== ""
+                                x: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 10
+                                Glyph { d: Ic.search; size: 19; color: win.t.accent; anchors.verticalCenter: parent.verticalCenter }
+                                Text { text: fm.searchQuery; color: win.t.text; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
+                                Text {
+                                    text: fm.searching ? "searching " + win.crumbName + "…" : "in " + win.crumbName
+                                    color: win.t.dim; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter
+                                }
+                            }
+
+                            Glyph {
+                                visible: win.addrEditing
+                                d: win.looksLikePath(searchField.text) ? Ic.folderOpen : Ic.search
+                                size: 19; color: win.t.sub
+                                x: 14; anchors.verticalCenter: parent.verticalCenter
+                            }
+                            TextField {
+                                id: searchField
+                                visible: win.addrEditing
+                                anchors.fill: parent
+                                anchors.leftMargin: 40
+                                anchors.rightMargin: 34
+                                placeholderText: "Search " + win.crumbName + ", or type a location"
+                                placeholderTextColor: win.t.dim
+                                color: win.t.text
+                                selectionColor: win.t.accent
+                                selectedTextColor: "white"
+                                font.pixelSize: 15
+                                background: null
+                                verticalAlignment: TextInput.AlignVCenter
+                                onTextChanged: {
+                                    if (!win.addrEditing || win.addrSetting) return
+                                    if (win.looksLikePath(text) || text === win.addrStart) searchTimer.stop()
+                                    else searchTimer.restart()
+                                }
+                                onAccepted: {
+                                    searchTimer.stop()
+                                    var t = text.trim()
+                                    win.addrEditing = false
+                                    keyCatcher.forceActiveFocus()
+                                    if (t === win.addrStart && t !== "") return
+                                    if (win.looksLikePath(t)) fm.navigate(t)
+                                    else { fm.search(t); if (files.count > 0) files.moveCurrent(1, false) }
+                                }
+                                Keys.onEscapePressed: { searchTimer.stop(); win.addrEditing = false; keyCatcher.forceActiveFocus() }
+                                Keys.onDownPressed: { win.addrEditing = false; keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
+                                onActiveFocusChanged: if (!activeFocus) win.addrEditing = false
+                            }
+                            Timer {
+                                id: searchTimer
+                                interval: 300
+                                onTriggered: if (win.addrEditing && !win.looksLikePath(searchField.text)) fm.search(searchField.text)
+                            }
+                            Glyph {
+                                visible: fm.searchQuery !== "" || (win.addrEditing && searchField.text !== "")
+                                d: Ic.close; size: 16; color: win.t.sub
+                                anchors.right: parent.right; anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                MouseArea {
+                                    anchors.fill: parent; anchors.margins: -6
+                                    onClicked: {
+                                        if (win.addrEditing) { win.addrSetting = true; searchField.text = ""; win.addrSetting = false }
+                                        win.clearSearch()
+                                    }
+                                }
                             }
                         }
 
-                        Rectangle { visible: win.c.customTitlebar === true; implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+                                GButton {
+                                    visible: fm.isTrash
+                                    text: "Empty Trash"
+                                    glyph: Ic.trash
+                                    Layout.leftMargin: 8
+                                    enabled: files.count > 0
+                                    onClicked: win.confirm("Empty Trash?", "All " + files.count + " items in the Trash will be permanently deleted. This can't be undone.", "Empty Trash", () => fm.emptyTrash())
+                                }
+                                GButton {
+                                    visible: fm.location.indexOf("network:") === 0 || fm.remoteUrl !== ""
+                                    text: "Connect to Server"
+                                    glyph: Ic.plus
+                                    Layout.leftMargin: 8
+                                    onClicked: win.openConnect(fm.location.indexOf("network:smb://") === 0 ? fm.location.substring(8) + "/" : "")
+                                }
+                                IconBtn {
+                                    visible: fm.location.indexOf("network:") === 0
+                                    glyph: Ic.refresh
+                                    tip: "Look again"
+                                    onClicked: fm.refresh()
+                                }
 
-                        IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.min; implicitWidth: 44; tip: "Minimize"; onClicked: win.showMinimized() }
-                        IconBtn { visible: win.c.customTitlebar === true; glyph: win.maxed ? Ic.restore : Ic.max; glyphSize: 18; implicitWidth: 44; tip: win.maxed ? "Restore" : "Maximize"; onClicked: win.toggleMax() }
-                        IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.close; implicitWidth: 44; danger: true; tip: "Close"; onClicked: win.close() }
+                            // buttons chosen in Settings › Toolbar
+                            Repeater {
+                                model: win.c.toolbar || []
+                                delegate: IconBtn {
+                                    id: tb
+                                    required property var modelData
+                                    readonly property var info: Actions.find(modelData)
+                                    visible: info !== null
+                                    glyph: modelData === "view" ? (win.gridMode ? Ic.grid : Ic.list)
+                                         : modelData === "hidden" ? (fm.showHidden ? Ic.hiddenEye : Ic.eyeOff)
+                                         : (info ? info.glyph : "")
+                                    filled: modelData === "view" && win.gridMode
+                                    underline: modelData === "view"
+                                    active: modelData === "view" || (modelData === "hidden" && fm.showHidden)
+                                            || (modelData === "details" && win.c.showDetails === true)
+                                            || (modelData === "filter" && (fm.typeFilter !== "all" || fm.showHidden))
+                                    badge: modelData === "settings" && (fm.updateState === "available" || fm.updateState === "installed")
+                                    enabled: !((modelData === "newFolder" || modelData === "newFile" || modelData === "terminal") && !fm.isRealDir)
+                                             && !(modelData === "paste" && !fm.canPaste)
+                                    tip: info ? info.label : ""
+                                    onClicked: win.runAction(modelData, tb)
+                                }
+                            }
+
+                            Rectangle { visible: win.c.customTitlebar === true; implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+
+                            IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.min; implicitWidth: 44; tip: "Minimize"; onClicked: win.showMinimized() }
+                            IconBtn { visible: win.c.customTitlebar === true; glyph: win.maxed ? Ic.restore : Ic.max; glyphSize: 18; implicitWidth: 44; tip: win.maxed ? "Restore" : "Maximize"; onClicked: win.toggleMax() }
+                            IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.close; implicitWidth: 44; danger: true; tip: "Close"; onClicked: win.close() }
                     }
                 }
 
@@ -616,121 +752,6 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 0
-
-                        // nav row
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 52
-                            Layout.leftMargin: 14
-                            Layout.rightMargin: 16
-                            spacing: 4
-                            IconBtn { glyph: Ic.back; enabled: fm.canBack; tip: "Back (Alt+Left)"; onClicked: fm.back() }
-                            IconBtn { glyph: Ic.fwd; enabled: fm.canForward; tip: "Forward (Alt+Right)"; onClicked: fm.forward() }
-                            Rectangle { implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 4; Layout.rightMargin: 4 }
-                            IconBtn { glyph: Ic.up; enabled: fm.canUp; tip: "Up (Alt+Up)"; onClicked: fm.up() }
-
-                            Rectangle {
-                                id: crumbBar
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 42
-                                Layout.leftMargin: 10
-                                radius: 8
-                                color: win.t.field
-                                border.color: crumbEdit.visible ? win.t.accent : win.t.fieldBorder
-                                clip: true
-
-                                MouseArea { anchors.fill: parent; onClicked: win.editLocation() }
-
-                                Row {
-                                    visible: !crumbEdit.visible
-                                    x: 10
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-                                    Repeater {
-                                        model: fm.breadcrumbs
-                                        delegate: Row {
-                                            required property var modelData
-                                            required property int index
-                                            spacing: 2
-                                            Glyph {
-                                                visible: index > 0
-                                                d: Ic.chevRight; size: 16; color: win.t.dim
-                                                anchors.verticalCenter: parent.verticalCenter
-                                            }
-                                            Rectangle {
-                                                height: 32
-                                                width: crumbRow.implicitWidth + 16
-                                                radius: 6
-                                                color: crumbDrop.containsDrag ? win.t.accentSoft : (cma.containsMouse ? win.t.hover : "transparent")
-                                                Row {
-                                                    id: crumbRow
-                                                    anchors.centerIn: parent
-                                                    spacing: 10
-                                                    Glyph {
-                                                        visible: index === 0
-                                                        d: modelData.icon === "user-home" ? Ic.home
-                                                         : modelData.icon === "document-open-recent" ? Ic.clock
-                                                         : modelData.icon === "starred" ? Ic.star
-                                                         : modelData.icon === "user-trash" ? Ic.trash
-                                                         : modelData.icon === "network-workgroup" ? Ic.network
-                                                         : modelData.icon === "tag" ? Ic.tag : Ic.drive
-                                                        size: 20
-                                                        anchors.verticalCenter: parent.verticalCenter
-                                                    }
-                                                    Text { text: modelData.name; color: win.t.text; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
-                                                }
-                                                MouseArea { id: cma; anchors.fill: parent; hoverEnabled: true; onClicked: fm.navigate(modelData.path) }
-                                                DropArea {
-                                                    id: crumbDrop
-                                                    anchors.fill: parent
-                                                    enabled: modelData.path.charAt(0) === "/"
-                                                    keys: ["text/uri-list"]
-                                                    onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), modelData.path); drop.accept(Qt.CopyAction) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                TextField {
-                                    id: crumbEdit
-                                    visible: false
-                                    anchors.fill: parent
-                                    leftPadding: 14
-                                    color: win.t.text
-                                    selectionColor: win.t.accent
-                                    selectedTextColor: "white"
-                                    font.pixelSize: 15
-                                    background: null
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    onAccepted: { visible = false; keyCatcher.forceActiveFocus(); fm.navigate(text) }
-                                    Keys.onEscapePressed: { visible = false; keyCatcher.forceActiveFocus() }
-                                    onActiveFocusChanged: if (!activeFocus) visible = false
-                                }
-                            }
-
-                            GButton {
-                                visible: fm.isTrash
-                                text: "Empty Trash"
-                                glyph: Ic.trash
-                                Layout.leftMargin: 8
-                                enabled: files.count > 0
-                                onClicked: win.confirm("Empty Trash?", "All " + files.count + " items in the Trash will be permanently deleted. This can't be undone.", "Empty Trash", () => fm.emptyTrash())
-                            }
-                            GButton {
-                                visible: fm.location.indexOf("network:") === 0 || fm.remoteUrl !== ""
-                                text: "Connect to Server"
-                                glyph: Ic.plus
-                                Layout.leftMargin: 8
-                                onClicked: win.openConnect(fm.location.indexOf("network:smb://") === 0 ? fm.location.substring(8) + "/" : "")
-                            }
-                            IconBtn {
-                                visible: fm.location.indexOf("network:") === 0
-                                glyph: Ic.refresh
-                                tip: "Look again"
-                                onClicked: fm.refresh()
-                            }
-                        }
 
                         // ---------------- view area
                         Item {
@@ -2386,7 +2407,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Home"; onActivated: fm.navigate(fm.homePath) }
     Shortcut { sequences: ["F5", "Ctrl+R"]; onActivated: fm.refresh() }
     Shortcut { sequences: ["Ctrl+L", "F6"]; onActivated: win.editLocation() }
-    Shortcut { sequence: "Ctrl+F"; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
+    Shortcut { sequence: "Ctrl+F"; onActivated: win.editSearch() }
     Shortcut { sequences: ["Ctrl+H", "Alt+."]; onActivated: fm.setShowHidden(!fm.showHidden) }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.openPage(0) }
     Shortcut { sequences: ["F1", "Ctrl+/"]; onActivated: settingsDialog.openPage(5) }
@@ -2405,7 +2426,7 @@ ApplicationWindow {
                onActivated: win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected()) }
     Shortcut { sequence: "F2"; enabled: !win.typing && files.selectedCount === 1 && !fm.isTrash; onActivated: win.startRename(files.selectedPaths()[0]) }
     Shortcut { sequences: ["Return", "Enter"]; enabled: !win.typing && files.selectedCount > 0; onActivated: fm.isTrash ? fm.restoreSelected() : fm.openSelected() }
-    Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: { if (fm.searchQuery !== "") searchField.text = ""; else files.clearSelection() } }
+    Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: { if (fm.searchQuery !== "") win.clearSearch(); else files.clearSelection() } }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: fm.isRealDir; onActivated: fm.newFolder() }
     Shortcut { sequence: "Ctrl+D"; enabled: !win.typing; onActivated: fm.toggleStarSelected() }
     Shortcut { sequence: "Alt+Return"; enabled: files.selectedCount > 0; onActivated: win.showProperties(files.selectedPaths()[0]) }
