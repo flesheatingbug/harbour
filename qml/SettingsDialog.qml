@@ -228,10 +228,19 @@ GDialog {
                         }
 
                         GroupLabel { text: "Accent colour" }
+                        GSwitch {
+                            text: "Match system accent colour"
+                            desc: (fm.isWindows ? "Follows the accent colour in Windows Settings › Personalisation › Colours"
+                                                : "Follows the accent colour in KDE System Settings › Colours")
+                                  + (fm.systemAccent ? "" : " (none found, so the colour below is used)")
+                            checked: dlg.c.accentSystem === true
+                            onToggled: (on) => fm.setCfg("accentSystem", on)
+                        }
                         Flow {
                             Layout.fillWidth: true
                             Layout.leftMargin: 4
                             spacing: 10
+                            opacity: dlg.c.accentSystem === true ? 0.4 : 1
                             Repeater {
                                 model: fm.accents
                                 delegate: Rectangle {
@@ -245,7 +254,7 @@ GDialog {
                                         width: 24; height: 24; radius: 12
                                         color: modelData
                                     }
-                                    MouseArea { anchors.fill: parent; onClicked: fm.setCfg("accent", modelData) }
+                                    MouseArea { anchors.fill: parent; onClicked: { fm.setCfg("accentSystem", false); fm.setCfg("accent", modelData) } }
                                 }
                             }
                         }
@@ -305,8 +314,8 @@ GDialog {
                         }
                         GSwitch {
                             text: "Search inside files"
-                            desc: "Searching also finds words in text files and documents (Word, LibreOffice, Excel, PowerPoint"
-                                  + (fm.isWindows ? ")" : ", and PDF when pdftotext is installed)") + ". Name matches still come first"
+                            desc: "Searching also finds words in text files, PDFs and documents (Word, LibreOffice, Excel, PowerPoint). "
+                                  + (fm.pdfSearch ? "" : "For PDFs, install poppler (pdftotext). ") + "Name matches still come first"
                             checked: dlg.c.searchContents !== false
                             onToggled: (on) => fm.setCfg("searchContents", on)
                         }

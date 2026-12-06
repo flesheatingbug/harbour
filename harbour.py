@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Harbour - a modern file manager for KDE Plasma (PySide6 + QML)."""
 
+import time
+_T_START = time.time()            # for the start-up timings
 import base64
 import configparser
 import errno
@@ -130,6 +132,8 @@ DEFAULT_CFG = {
     "inheritView": True,
     "toolbar": ["view", "filter", "settings"],
     "ctxPinned": [],
+    "accentSystem": False,        # use the accent colour from KDE / Windows settings
+    "winDefault": False,          # Windows: Harbour replaces File Explorer (kept in sync at start)
     "searchContents": True,       # search also looks inside text files and documents              # right-click actions moved from More Options to the main menu
     "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
     "useKioTransfers": False,
@@ -147,6 +151,43 @@ def _rgb(c):
 def mix(a, b, t):
     ra, rb = _rgb(a), _rgb(b)
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ra, rb))
+
+
+def system_accent():
+    """The accent colour chosen in KDE / Windows settings, as #rrggbb, or "" if unknown."""
+    if IS_WIN:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM") as k:
+                v = int(winreg.QueryValueEx(k, "AccentColor")[0]) & 0xFFFFFFFF      # 0xAABBGGRR
+                return "#%02x%02x%02x" % (v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF)
+        except Exception:
+            pass
+    else:
+        kg = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "kdeglobals")
+        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+        try:
+            cp.read(kg, encoding="utf-8")
+            for sec, key in (("General", "AccentColor"), ("Colors:Selection", "BackgroundNormal"),
+                             ("Colors:View", "DecorationFocus")):
+                v = cp.get(sec, key, fallback="").strip()
+                if v.startswith("#") and len(v) >= 7:
+                    return v[:7].lower()
+                parts = [p.strip() for p in v.split(",")]
+                if len(parts) >= 3 and all(p.isdigit() for p in parts[:3]):
+                    return "#%02x%02x%02x" % tuple(min(255, int(p)) for p in parts[:3])
+        except Exception:
+            pass
+    try:     # whatever the platform theme reports
+        from PySide6.QtGui import QPalette
+        pal = QGuiApplication.palette()
+        role = getattr(QPalette.ColorRole, "Accent", QPalette.ColorRole.Highlight)
+        c = pal.color(role)
+        if c.isValid():
+            return c.name()
+    except Exception:
+        pass
+    return ""
 
 
 def build_theme(name, accent):
@@ -690,14 +731,52 @@ def document_text(path, ext, limit=40_000_000):
         xml = " ".join(parts)
         xml = re.sub(r"</w:p>|</text:p>|</a:p>|<br\s*/?>", "\n", xml)
         return unescape_xml(re.sub(r"<[^>]+>", "", xml))
-    if ext == "pdf" and size <= limit and shutil.which("pdftotext"):
-        try:
-            r = subprocess.run(["pdftotext", "-q", "-l", "200", path, "-"], capture_output=True, timeout=20,
-                               stdin=subprocess.DEVNULL)
-            return r.stdout.decode("utf-8", "ignore")
-        except Exception:
-            return None
+    if ext == "pdf" and size <= limit:
+        return pdf_text(path)
     return None
+
+
+def pdf_text(path, max_pages=200):
+    """Text of a PDF: poppler's pdftotext when installed (fast), else the bundled pypdf reader."""
+    if shutil.which("pdftotext"):
+        try:
+            r = subprocess.run(["pdftotext", "-q", "-l", str(max_pages), path, "-"], capture_output=True, timeout=20,
+                               stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if r.returncode == 0:
+                return r.stdout.decode("utf-8", "ignore")
+        except Exception:
+            pass
+    try:
+        import logging
+        from pypdf import PdfReader
+        logging.getLogger("pypdf").setLevel(logging.ERROR)
+        reader = PdfReader(path)
+        if reader.is_encrypted:
+            try:
+                reader.decrypt("")
+            except Exception:
+                return None
+        out = []
+        for i, page in enumerate(reader.pages):
+            if i >= max_pages:
+                break
+            try:
+                out.append(page.extract_text() or "")
+            except Exception:
+                continue
+        return "\n".join(out)
+    except Exception:
+        return None
+
+
+def pdf_search_available():
+    if shutil.which("pdftotext"):
+        return True
+    try:
+        import pypdf  # noqa: F401
+        return True
+    except Exception:
+        return False
 
 
 def unescape_xml(t):
@@ -1264,22 +1343,46 @@ def _win_sid():
     global _WIN_SID
     if _WIN_SID is None:
         _WIN_SID = ""
-        try:
-            r = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
-                               timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            m = re.search(r"(S-1-[0-9-]+)", r.stdout)
-            _WIN_SID = m.group(1) if m else ""
+        try:     # this user's SID, straight from the process token
+            import ctypes
+            from ctypes import wintypes
+            a32, k32 = ctypes.windll.advapi32, ctypes.windll.kernel32
+            tok = wintypes.HANDLE()
+            if a32.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(tok)):
+                need = wintypes.DWORD()
+                a32.GetTokenInformation(tok, 1, None, 0, ctypes.byref(need))
+                buf = ctypes.create_string_buffer(need.value)
+                if a32.GetTokenInformation(tok, 1, buf, need, ctypes.byref(need)):
+                    psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+                    out = wintypes.LPWSTR()
+                    if a32.ConvertSidToStringSidW(ctypes.c_void_p(psid), ctypes.byref(out)):
+                        _WIN_SID = out.value
+                        k32.LocalFree(out)
+                k32.CloseHandle(tok)
         except Exception:
             pass
     return _WIN_SID
+
+
+_TRASH_DIRS = {"at": 0.0, "dirs": []}
 
 
 def trash_dirs():
     """Folders that hold trashed items: the freedesktop Trash, or this user's Recycle Bin on each drive."""
     if not IS_WIN:
         return [os.path.join(TRASH_DIR, "files")]
+    # looked up at most every 20 s: checking every drive letter is slow with network drives
+    if time.time() - _TRASH_DIRS["at"] < 20:
+        return list(_TRASH_DIRS["dirs"])
     out, sid = [], _win_sid()
-    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+    try:
+        import ctypes
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        letters = [chr(65 + i) for i in range(26) if mask >> i & 1 and i >= 2]
+        letters = [L for L in letters if ctypes.windll.kernel32.GetDriveTypeW(f"{L}:\\") in (2, 3)]   # local disks only
+    except Exception:
+        letters = list("CDEFGHIJKLMNOPQRSTUVWXYZ")
+    for letter in letters:
         rb = f"{letter}:/$Recycle.Bin"
         if not os.path.isdir(rb):
             continue
@@ -1296,6 +1399,7 @@ def trash_dirs():
                         pass
         except OSError:
             pass
+    _TRASH_DIRS["at"], _TRASH_DIRS["dirs"] = time.time(), list(out)
     return out
 
 
@@ -1545,7 +1649,10 @@ class IconProvider(QQuickImageProvider):
         w = requestedSize.width() if requestedSize.width() > 0 else 64
         h = requestedSize.height() if requestedSize.height() > 0 else w
         if IS_WIN:
+            t = time.perf_counter()
             pm = self._win_icon(name).pixmap(w, h)
+            ICON_STATS[0] += time.perf_counter() - t
+            ICON_STATS[1] += 1
             try:
                 size.setWidth(pm.width())
                 size.setHeight(pm.height())
@@ -1594,6 +1701,11 @@ class FileModel(QAbstractListModel):
     # Qt API
     def roleNames(self):
         return {ROLE_BASE + i: QByteArray(r.encode()) for i, r in enumerate(ROLES)}
+
+    @Slot(str, result="QStringList")
+    def columnTexts(self, key):
+        """The texts shown in one Details column, to size it to fit."""
+        return [str(e.get(key) or "") for e in self._items]
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self._items)
@@ -1897,7 +2009,7 @@ class Backend(QObject):
         self._icon_cache = {}
         self._img_formats = {qba_str(f).lower() for f in QImageReader.supportedImageFormats()}
         self.state = self._load_state()
-        self._theme = build_theme(self.state["cfg"]["theme"], self.state["cfg"]["accent"])
+        self._theme = build_theme(self.state["cfg"]["theme"], self._accent())
         self._dirty = set()
         self._save_timer = QTimer(singleShot=True, interval=500)
         self._save_timer.timeout.connect(self._save_state)
@@ -1952,6 +2064,7 @@ class Backend(QObject):
         self._cut_paths = set()
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._start_server()
+        self._watch_system_accent()
         self._cancel = False
         self._op_bytes = (0.0, 0.0, "")
         self._op_started = 0.0
@@ -2064,7 +2177,7 @@ class Backend(QObject):
         if new.get("customActions") != old_ca:
             self.customActionsChanged.emit()
         cfg = new["cfg"]
-        self._theme = build_theme(cfg["theme"], cfg["accent"])
+        self._theme = build_theme(cfg["theme"], self._accent())
         self.files.folders_first = cfg["foldersFirst"]
         self.files.show_hidden = new.get("showHidden", False)
         self.cfgChanged.emit()
@@ -2274,6 +2387,10 @@ class Backend(QObject):
     def _home_path(self):
         return HOME
     homePath = Property(str, _home_path, constant=True)
+
+    def _pdf_search(self):
+        return pdf_search_available()
+    pdfSearch = Property(bool, _pdf_search, constant=True)
 
     def _config_dir(self):
         return np(str(CONFIG_DIR))
@@ -2521,6 +2638,14 @@ class Backend(QObject):
 
     # ---------------- search
     @Slot(str)
+    @Slot()
+    def rerunSearch(self):
+        """Search again with the same words (after switching "inside files" on or off)."""
+        q = self._search_query
+        if q:
+            self._search_query = ""
+            self.search(q)
+
     def search(self, query):
         query = query.strip()
         if query and query == self._search_query:
@@ -4218,8 +4343,8 @@ class Backend(QObject):
             return
         cfg[key] = value
         self._dirty.add("cfg:" + key)
-        if key in ("theme", "accent"):
-            self._theme = build_theme(cfg["theme"], cfg["accent"])
+        if key in ("theme", "accent", "accentSystem"):
+            self._theme = build_theme(cfg["theme"], self._accent())
         if key == "foldersFirst":
             self.files.folders_first = value
             self.files.resort()
@@ -4722,8 +4847,58 @@ class Backend(QObject):
         return win_default_state()
     windowsDefault = Property(bool, _get_win_default, notify=windowsDefaultChanged)
 
+    lastStart = 0.0
+
+    def _accent(self):
+        cfg = self.state["cfg"]
+        if cfg.get("accentSystem"):
+            a = system_accent()
+            if a:
+                return a
+        return cfg["accent"]
+
+    def _watch_system_accent(self):
+        """Pick up accent changes made in KDE / Windows settings while Harbour is open."""
+        self._sys_accent = system_accent()
+
+        def check():
+            if not self.state["cfg"].get("accentSystem"):
+                return
+            a = system_accent()
+            if a and a != self._sys_accent:
+                self._sys_accent = a
+                self._theme = build_theme(self.state["cfg"]["theme"], a)
+                self.cfgChanged.emit()
+        self._accent_timer = QTimer(self, interval=3000)
+        self._accent_timer.timeout.connect(check)
+        self._accent_timer.start()
+
+    def _get_system_accent(self):
+        return system_accent()
+    systemAccent = Property(str, _get_system_accent, notify=cfgChanged)
+
+    def check_windows_default(self):
+        """If Harbour is meant to be the default, make sure Windows still points at this copy
+        (after an update, a reinstall somewhere else, or something resetting it)."""
+        if not FROZEN:
+            return
+        if not self.state["cfg"].get("winDefault"):
+            if not win_default_state():
+                return
+            self.setCfg("winDefault", True)     # set before this setting existed
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_E_KEY + r"\command") as k:
+                ok = os.path.normcase(sys.executable) in os.path.normcase(str(winreg.QueryValueEx(k, "")[0]))
+        except OSError:
+            ok = False
+        if not ok:
+            win_set_default(True)
+            self.windowsDefaultChanged.emit()
+
     @Slot(bool)
     def setWindowsDefault(self, on):
+        self.setCfg("winDefault", bool(on))
         err = win_set_default(on)
         if err:
             self.errorMessage.emit(err)
@@ -5085,13 +5260,63 @@ class WinSnapFilter:
         return True, 0
 
 
+# ----------------------------------------------------------------- start-up timings
+
+STARTUP_MARKS = []
+ICON_STATS = [0.0, 0]          # time spent getting Windows icons, how many
+
+
+def mark(name):
+    STARTUP_MARKS.append((name, time.time()))
+
+
+def process_start_time():
+    """When the OS started this process (Windows), so the timings include the launcher and imports."""
+    if not IS_WIN:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ft = [wintypes.FILETIME() for _ in range(4)]
+        h = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.kernel32.GetProcessTimes(h, *[ctypes.byref(f) for f in ft]):
+            v = (ft[0].dwHighDateTime << 32) | ft[0].dwLowDateTime
+            return v / 1e7 - 11644473600
+    except Exception:
+        pass
+    return None
+
+
+def save_startup_times():
+    """Keep the last few start-up timings in the settings folder (startup.log) for troubleshooting."""
+    try:
+        t0 = process_start_time() or _T_START
+        line = time.strftime("%Y-%m-%d %H:%M:%S") + "  " + "  ".join(
+            f"{n} {t - t0:.2f}s" for n, t in [("python", _T_START)] + STARTUP_MARKS)
+        if IS_WIN:
+            line += f"  (icons {ICON_STATS[0]:.2f}s for {ICON_STATS[1]})"
+        p = CONFIG_DIR / "startup.log"
+        old = p.read_text(encoding="utf-8").splitlines()[-9:] if p.exists() else []
+        p.write_text("\n".join(old + [line]) + "\n", encoding="utf-8")
+        return STARTUP_MARKS[-1][1] - t0 if STARTUP_MARKS else 0
+    except Exception:
+        return 0
+
+
 def run_selftest(app, engine, backend):
     """--selftest: load the whole interface off-screen, click through the main views and fail on
     any QML error. Used by the automatic builds on Linux and Windows."""
     import traceback
     from PySide6.QtCore import QMetaObject, Q_ARG
     problems = []
+    for _ in range(300):
+        if any(n == "shown" for n, _t in STARTUP_MARKS):
+            break
+        app.processEvents()
+        time.sleep(0.01)
     SELFTEST_LOG.append(f"READY_AT={time.time():.3f}")
+    SELFTEST_LOG.append("STARTUP " + "  ".join(f"{n} {t - (process_start_time() or _T_START):.2f}s"
+                                              for n, t in [("python", _T_START)] + STARTUP_MARKS))
     root = engine.rootObjects()[0] if engine.rootObjects() else None
     if root is None:
         print("SELFTEST FAIL: the window did not load")
@@ -5111,6 +5336,37 @@ def run_selftest(app, engine, backend):
             if not cond:
                 raise AssertionError(what)
 
+        def write_pdf(path, text):
+            objs = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+                    None, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+            stream = f"BT /F1 12 Tf 10 50 Td ({text}) Tj ET"
+            objs[3] = f"<</Length {len(stream)}>>\nstream\n{stream}\nendstream"
+            out, offs = "%PDF-1.4\n", []
+            for i, o in enumerate(objs, 1):
+                offs.append(len(out))
+                out += f"{i} 0 obj\n{o}\nendobj\n"
+            x = len(out)
+            out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offs)
+            out += f"trailer\n<</Size {len(objs) + 1}/Root 1 0 R>>\nstartxref\n{x}\n%%EOF\n"
+            open(path, "w", encoding="latin-1").write(out)
+
+        def check_pdf_search():
+            if not pdf_search_available():
+                SELFTEST_LOG.append("note: no PDF reader here, PDF search not tested")
+                return
+            write_pdf(os.path.join(tmp, "manual.pdf"), "zebra crossing marker")
+            backend.navigate(tmp)
+            backend.setCfg("searchContents", True)
+            backend.search("zebra")
+            for _ in range(200):
+                spin(30)
+                if not backend._searching:
+                    break
+            hits = [e for e in backend.files._all if e["path"].endswith("manual.pdf")]
+            check(hits and hits[0].get("contentMatch"), "PDF text not found by search")
+            backend.search("")
+
         def spin(ms=300):
             end = time.monotonic() + ms / 1000
             while time.monotonic() < end:
@@ -5126,6 +5382,7 @@ def run_selftest(app, engine, backend):
             ("select a file", lambda: backend.files.selectPath(np(os.path.join(tmp, "notes.txt")))),
             ("show details pane", lambda: backend.setCfg("showDetails", True)),
             ("search", lambda: backend.search("note")),
+            ("search inside a PDF", lambda: check_pdf_search()),
             ("edit address bar", lambda: QMetaObject.invokeMethod(root, "editLocation")),
             ("clear search", lambda: QMetaObject.invokeMethod(root, "clearSearch")),
             ("into a folder", lambda: backend.navigate(os.path.join(tmp, "Folder A"))),
@@ -5136,6 +5393,12 @@ def run_selftest(app, engine, backend):
             ("network", lambda: backend.navigate("network:")),
             ("recent", lambda: backend.navigate("recent:")),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
+            ("system accent", lambda: (backend.setCfg("accentSystem", True),
+                                       check(not system_accent() or backend.theme["accent"] == system_accent(),
+                                             f"accent {backend.theme['accent']} != system {system_accent()}"),
+                                       backend.setCfg("accentSystem", False))),
+            ("column texts", lambda: check(len(backend.files.columnTexts("name")) == len(backend.files._items),
+                                           "column texts don't match the rows")),
             ("light theme", lambda: backend.setCfg("theme", "Light")),
             ("dark theme", lambda: backend.setCfg("theme", "Dark Grey")),
         ]
@@ -5302,7 +5565,16 @@ def main():
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
     if "--set-default" in sys.argv or "--reset-default" in sys.argv:
-        err = win_set_default("--set-default" in sys.argv)
+        on = "--set-default" in sys.argv
+        err = win_set_default(on)
+        try:     # remember the choice, so Harbour keeps it in place
+            p = CONFIG_DIR / "state.json"
+            st = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+            st.setdefault("cfg", {})["winDefault"] = on
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(st, indent=1), encoding="utf-8")
+        except Exception:
+            pass
         sys.exit(1 if err else 0)
     selftest = "--selftest" in sys.argv
     if selftest:
@@ -5318,6 +5590,7 @@ def main():
     QGuiApplication.setOrganizationName(APP_ID)
     QGuiApplication.setDesktopFileName(APP_ID)
     QQuickWindow.setDefaultAlphaBuffer(True)
+    mark("imports")
     if IS_WIN:
         # the Windows shell icons come from the widgets module
         from PySide6.QtWidgets import QApplication
@@ -5345,7 +5618,9 @@ def main():
     if not selftest and hand_off_to_running(start):
         sys.exit(0)
 
+    mark("app")
     backend = Backend(start)
+    mark("folder")
     engine = QQmlApplicationEngine()
     engine.addImageProvider("icon", IconProvider())
     ctx = engine.rootContext()
@@ -5353,6 +5628,19 @@ def main():
     ctx.setContextProperty("files", backend.files)
     qml = os.path.join(APP_DIR, "qml", "Main.qml")
     engine.load(QUrl.fromLocalFile(qml))
+    mark("interface")
+    if engine.rootObjects():
+        win = engine.rootObjects()[0]
+        first = {"done": False}
+
+        def on_frame():
+            if not first["done"]:
+                first["done"] = True
+                mark("shown")
+                backend.lastStart = save_startup_times()
+                if IS_WIN:
+                    backend.check_windows_default()
+        win.frameSwapped.connect(on_frame)
     if selftest:
         sys.exit(run_selftest(app, engine, backend))
     if not engine.rootObjects():

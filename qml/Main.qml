@@ -655,7 +655,7 @@ ApplicationWindow {
                                 visible: win.addrEditing
                                 anchors.fill: parent
                                 anchors.leftMargin: 40
-                                anchors.rightMargin: 34
+                                anchors.rightMargin: insideChip.visible ? insideChip.width + 48 : 34
                                 placeholderText: "Search " + win.crumbName + ", or type a location"
                                 placeholderTextColor: win.t.dim
                                 color: win.t.text
@@ -686,6 +686,40 @@ ApplicationWindow {
                                 id: searchTimer
                                 interval: 300
                                 onTriggered: if (win.addrEditing && !win.looksLikePath(searchField.text)) fm.search(searchField.text)
+                            }
+                            // search inside files on/off, right where you search
+                            Rectangle {
+                                id: insideChip
+                                readonly property bool on: win.c.searchContents !== false
+                                visible: fm.searchQuery !== "" || (win.addrEditing && searchField.text !== "" && !win.looksLikePath(searchField.text))
+                                anchors.right: parent.right; anchors.rightMargin: 38
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: 28; radius: 14
+                                width: insideRow.implicitWidth + 20
+                                color: on ? win.t.accentSoft : (insideMa.containsMouse ? win.t.hover : "transparent")
+                                border.color: on ? win.t.accentBorder : win.t.border
+                                Row {
+                                    id: insideRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Glyph { d: Ic.doc; size: 15; color: insideChip.on ? win.t.accentText : win.t.sub; anchors.verticalCenter: parent.verticalCenter }
+                                    Text { text: "Inside files"; color: insideChip.on ? win.t.accentText : win.t.sub; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                                }
+                                MouseArea {
+                                    id: insideMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    // keep the typing focus in the bar
+                                    onPressed: (m) => { m.accepted = true }
+                                    onClicked: {
+                                        fm.setCfg("searchContents", !insideChip.on)
+                                        fm.rerunSearch()
+                                        if (win.addrEditing) searchField.forceActiveFocus()
+                                    }
+                                }
+                                ToolTip.visible: insideMa.containsMouse
+                                ToolTip.delay: 500
+                                ToolTip.text: on ? "Also searching inside text files, PDFs and documents" : "Searching names only"
                             }
                             Glyph {
                                 visible: fm.searchQuery !== "" || (win.addrEditing && searchField.text !== "")
@@ -956,6 +990,28 @@ ApplicationWindow {
                                 readonly property real colType: Math.round(Math.max(60, Math.min(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(200, width * 0.2)), width - 120 - colDate - minSize - 10)))
                                 readonly property real colName: Math.round(Math.max(120, Math.min(dragName >= 0 ? dragName : (win.c.colName > 0 ? win.c.colName : width - colDate - colType - 90 - 10), width - colDate - colType - minSize - 10)))
                                 readonly property real colSize: width - colName - colDate - colType - 10
+                                FontMetrics { id: nameMetrics; font.pixelSize: 14 }
+                                FontMetrics { id: colMetrics; font.pixelSize: 13 }
+                                function fitColumn(key) {
+                                    var role = key === "name" ? "name" : key === "modified" ? "modifiedText" : "mimeComment"
+                                    var texts = files.columnTexts(role)
+                                    var fm_ = key === "name" ? nameMetrics : colMetrics
+                                    var w = 0
+                                    for (var i = 0; i < texts.length && i < 5000; i++) w = Math.max(w, fm_.advanceWidth(texts[i]))
+                                    // the column's own padding: icon and gaps for Name, padding for the rest
+                                    w = Math.ceil(w + (key === "name" ? 60 + 20 : 6 + 16))
+                                    // the header label must fit too
+                                    var label = key === "name" ? "Name" : key === "modified" ? "Modified" : "Type"
+                                    w = Math.max(w, colMetrics.advanceWidth(label) + 40)
+                                    // keep the other columns as they are; Size takes what's left (at least its minimum)
+                                    var others = (key === "name" ? 0 : colName) + (key === "modified" ? 0 : colDate) + (key === "type" ? 0 : colType)
+                                    w = Math.min(w, width - others - minSize - 10)
+                                    var cfgKey = key === "name" ? "colName" : key === "modified" ? "colDate" : "colType"
+                                    fm.setCfg("colName", Math.round(colName))
+                                    fm.setCfg("colDate", Math.round(colDate))
+                                    fm.setCfg("colType", Math.round(colType))
+                                    fm.setCfg(cfgKey, Math.max(key === "name" ? 120 : 60, Math.round(w)))
+                                }
 
                                 RubberBand {
                                     view: list
@@ -1047,8 +1103,9 @@ ApplicationWindow {
                                                             fm.setCfg("colType", Math.round(list.colType))
                                                             list.dragName = -1; list.dragDate = -1; list.dragType = -1
                                                         }
+                                                        // double-click: make the column just wide enough for its longest text here
                                                         onDoubleClicked: {
-                                                            fm.setCfg(cfgKey, 0)
+                                                            list.fitColumn(modelData.key)
                                                             list.dragName = -1; list.dragDate = -1; list.dragType = -1
                                                         }
                                                     }
