@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -1676,7 +1676,7 @@ class IconProvider(QQuickImageProvider):
 
 ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
-         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut"]
+         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut", "foundIn"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
 
 
@@ -2735,7 +2735,11 @@ class Backend(QObject):
     def _on_search_batch(self, gen, paths):
         if gen == self._search_gen:
             entries = self._list_paths(paths)
+            base = self._location.rstrip("/")
             for e in entries:
+                # where it was found, relative to the searched folder (two files can share a name)
+                parent = os.path.dirname(e["path"])
+                e["foundIn"] = "" if parent == base else os.path.relpath(parent, base).replace("\\", "/")
                 snip = self._search_snips.get(e["path"])
                 if snip:     # found inside the file: show where, in the Type column and details
                     e["mimeComment"] = "“" + snip + "”"

@@ -1005,8 +1005,8 @@ ApplicationWindow {
                                 property real dragDate: -1
                                 property real dragType: -1
                                 readonly property real minSize: 70
-                                readonly property real colDate: Math.round(Math.max(60, Math.min(dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : 170), width - 120 - 60 - minSize - 10)))
-                                readonly property real colType: Math.round(Math.max(60, Math.min(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(200, width * 0.2)), width - 120 - colDate - minSize - 10)))
+                                readonly property real colDate: Math.round(Math.max(60, Math.min(dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : Math.min(170, width * 0.24)), width - 120 - 60 - minSize - 10)))
+                                readonly property real colType: Math.round(Math.max(60, Math.min(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(190, width * 0.18)), width - 120 - colDate - minSize - 10)))
                                 readonly property real colName: Math.round(Math.max(120, Math.min(dragName >= 0 ? dragName : (win.c.colName > 0 ? win.c.colName : width - colDate - colType - 90 - 10), width - colDate - colType - minSize - 10)))
                                 readonly property real colSize: width - colName - colDate - colType - 10
                                 FontMetrics { id: nameMetrics; font.pixelSize: 14 }
@@ -1163,9 +1163,21 @@ ApplicationWindow {
                                                 x: 44
                                                 width: parent.width - 60
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                anchors.verticalCenterOffset: model.foundIn ? -8 : 0
                                                 text: model.name
                                                 color: win.t.text
                                                 font.pixelSize: 14
+                                                elide: Text.ElideMiddle
+                                            }
+                                            // search results: which folder it's in
+                                            Text {
+                                                visible: model.foundIn !== ""
+                                                x: 44
+                                                width: parent.width - 60
+                                                anchors.top: rowName.bottom
+                                                text: "in " + model.foundIn
+                                                color: win.t.dim
+                                                font.pixelSize: 11
                                                 elide: Text.ElideMiddle
                                             }
                                             Glyph { visible: model.starred; d: Ic.star; filled: true; size: 14; color: win.t.star; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter }
