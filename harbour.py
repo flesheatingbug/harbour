@@ -5219,18 +5219,18 @@ def run_selftest(app, engine, backend):
                         f.write("[Desktop Entry]\nType=Service\nMimeType=text/plain;\nActions=mark\n\n"
                                 "[Desktop Action mark]\nName=Harbour selftest\nExec=touch %f.apptest\n")
                 acts = backend.contextActions([target])
-                app = [a for a in acts if a["name"].endswith("Harbour selftest")]
-                check(app, f"app action not found: {[a['name'] for a in acts]}")
+                app_acts = [a for a in acts if a["name"].endswith("Harbour selftest")]
+                check(app_acts, f"app action not found: {[a['name'] for a in acts]}")
                 check(any(a["name"].endswith("Harbour selftest") for a in backend.installedActions()), "app action not in Settings list")
-                backend.setActionPinned(app[0]["id"], True)
-                check(any(a["pinned"] for a in backend.contextActions([target]) if a["id"] == app[0]["id"]), "pin didn't stick")
-                backend.runContextAction(app[0]["id"], [target])
+                backend.setActionPinned(app_acts[0]["id"], True)
+                check(any(a["pinned"] for a in backend.contextActions([target]) if a["id"] == app_acts[0]["id"]), "pin didn't stick")
+                backend.runContextAction(app_acts[0]["id"], [target])
                 for _ in range(100):
                     spin(30)
                     if os.path.exists(marker):
                         break
                 check(os.path.exists(marker), "app action did not run")
-                backend.setActionPinned(app[0]["id"], False)
+                backend.setActionPinned(app_acts[0]["id"], False)
             backend.navigate(tmp)
             spin()
             backend.files.selectPath(target)
