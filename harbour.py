@@ -4347,11 +4347,20 @@ def run_selftest(app, engine, backend):
     if root is None:
         print("SELFTEST FAIL: the window did not load")
         return 1
-    tmp = tempfile.mkdtemp(prefix="harbour-selftest-")
+    # inside home, so Move to Trash uses the user's own Trash / Recycle Bin
+    tmp = np(tempfile.mkdtemp(prefix="harbour-selftest-", dir=HOME))
     try:
+        from PySide6.QtGui import QImage
         os.makedirs(os.path.join(tmp, "Folder A", "inner"))
-        for n in ("notes.txt", "photo.png", "archive.zip", "script.sh" if not IS_WIN else "tool.bat"):
+        for n in ("notes.txt", "archive.zip", "script.sh" if not IS_WIN else "tool.bat", "gone.txt"):
             open(os.path.join(tmp, n), "w").write("x")
+        img = QImage(32, 32, QImage.Format.Format_RGB32)
+        img.fill(0x3366cc)
+        img.save(os.path.join(tmp, "photo.png"))
+
+        def check(cond, what):
+            if not cond:
+                raise AssertionError(what)
 
         def spin(ms=300):
             end = time.monotonic() + ms / 1000
@@ -4376,6 +4385,7 @@ def run_selftest(app, engine, backend):
             ("trash", lambda: backend.navigate("trash:")),
             ("network", lambda: backend.navigate("network:")),
             ("recent", lambda: backend.navigate("recent:")),
+            ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("light theme", lambda: backend.setCfg("theme", "Light")),
             ("dark theme", lambda: backend.setCfg("theme", "Dark Grey")),
         ]
@@ -4395,11 +4405,56 @@ def run_selftest(app, engine, backend):
                 break
         if not os.path.exists(os.path.join(dst, "notes.txt")):
             problems.append("copy: the file did not arrive")
+
+        def wait_idle():
+            for _ in range(300):
+                spin(20)
+                if not backend.busy:
+                    break
+            spin(200)
+        # Move to Trash, find it in the Trash with its original location, restore it
+        gone = np(os.path.join(tmp, "gone.txt"))
+        backend.navigate(tmp)
+        backend._start_op("trash", [gone], "")
+        wait_idle()
+        if os.path.exists(gone):
+            problems.append("trash: the file is still there")
+        else:
+            backend.navigate("trash:")
+            spin()
+            hit = [e for e in backend.files._all if np(e.get("origPath", "")) == gone]
+            if not hit:
+                problems.append("trash: not listed in the Trash with its original location "
+                                f"({len(backend.files._all)} items, dirs {trash_dirs()})")
+            else:
+                if hit[0]["name"] != "gone.txt":
+                    problems.append(f"trash: shown as {hit[0]['name']!r} instead of gone.txt")
+                backend._start_op("restore", [hit[0]["path"]], "")
+                wait_idle()
+                if not os.path.exists(gone):
+                    problems.append("trash: restore did not bring the file back")
+                if os.path.exists(hit[0]["path"]):
+                    problems.append("trash: the restored item is still in the Trash")
+        if IS_WIN:
+            # drive letters: crumbs, going up, the drive list
+            try:
+                backend.navigate("C:\\Windows")
+                check(backend.location == "C:/Windows", f"C:\\Windows opened as {backend.location!r}")
+                check(backend.breadcrumbs[0]["name"] == "Local Disk (C:)", f"crumbs {backend.breadcrumbs}")
+                backend.up()
+                check(backend.location == "C:/", f"up from C:/Windows went to {backend.location!r}")
+                check(not backend.canUp, "can go up from C:/")
+                check(any(d["path"] == "C:/" for d in backend.devices), f"C: missing from drives {backend.devices}")
+            except Exception as ex:
+                problems.append(f"drives: {ex}")
         spin(300)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    errors = [m for m in SELFTEST_LOG if any(k in m for k in (".qml", ".js:", "ReferenceError", "TypeError",
-                                                              "Unable to assign", "is not defined", "Cannot"))]
+    def benign(m):
+        # test machines have no icon theme (Linux) and no fonts for the off-screen backend
+        return "QFontDatabase" in m or ("Failed to get image from provider" in m and not IS_WIN)
+    errors = [m for m in SELFTEST_LOG if not benign(m) and any(k in m for k in (
+        ".qml", ".js:", "ReferenceError", "TypeError", "Unable to assign", "is not defined", "Cannot"))]
     for m in errors + problems:
         print("SELFTEST PROBLEM:", m)
     summary = f"SELFTEST {'FAIL' if errors or problems else 'OK'}: {len(errors)} QML messages, {len(problems)} step problems"
