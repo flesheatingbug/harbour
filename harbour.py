@@ -130,7 +130,8 @@ DEFAULT_CFG = {
     "sbTags": True, "sbUnmounted": True,
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
-    "toolbar": ["view", "filter"],    # Settings is the app icon at the far left of the top bar
+    "toolbarLeft": ["back", "forward", "up", "view"],   # top bar, left of the address bar (above the sidebar)
+    "toolbar": ["filter", "hidden"],                   # top bar, right of the address bar
     "ctxPinned": [],
     "accentSystem": False,        # use the accent colour from KDE / Windows settings
     "winDefault": False,          # Windows: Harbour replaces File Explorer (kept in sync at start)
@@ -2121,6 +2122,10 @@ class Backend(QObject):
         s.setdefault("netPlaces", [])
         s.setdefault("customActions", [])
         cfg = s.setdefault("cfg", {})
+        if "toolbarLeft" not in cfg and isinstance(cfg.get("toolbar"), list):
+            # the top bar got two zones: navigation and the view switch go on the left
+            cfg["toolbarLeft"] = ["back", "forward", "up", "view"]
+            cfg["toolbar"] = [x for x in cfg["toolbar"] if x not in ("view", "up", "back", "forward")]
         if not cfg.get("_iconIsSettings"):
             cfg["_iconIsSettings"] = True
             if isinstance(cfg.get("toolbar"), list) and "settings" in cfg["toolbar"]:
@@ -4366,36 +4371,72 @@ class Backend(QObject):
         self._save_timer.start()
         self.cfgChanged.emit()
 
-    def _set_toolbar(self, items):
+    # ---- top bar buttons: two zones, "left" (above the sidebar) and "right" (after the address bar)
+    def _zone_key(self, zone):
+        return "toolbarLeft" if zone == "left" else "toolbar"
+
+    def _zone(self, zone):
+        return list(self.state["cfg"].get(self._zone_key(zone)) or [])
+
+    def _set_zone(self, zone, items):
         self._sync_state()
-        self.state["cfg"]["toolbar"] = items
+        self.state["cfg"][self._zone_key(zone)] = items
         self._save_state()
         self.cfgChanged.emit()
 
-    @Slot(str)
-    def addToolbarButton(self, action_id):
-        items = list(self.state["cfg"].get("toolbar") or [])
-        if action_id and action_id not in items:
-            self._set_toolbar(items + [action_id])
+    @Slot(str, str)
+    def toolbarAdd(self, zone, action_id):
+        if not action_id or action_id in self._zone("left") + self._zone("right"):
+            return
+        self._set_zone(zone, self._zone(zone) + [action_id])
 
-    @Slot(int)
-    def removeToolbarButton(self, index):
-        items = list(self.state["cfg"].get("toolbar") or [])
+    @Slot(str, int)
+    def toolbarRemove(self, zone, index):
+        items = self._zone(zone)
         if 0 <= index < len(items):
             items.pop(index)
-            self._set_toolbar(items)
+            self._set_zone(zone, items)
 
-    @Slot(int, int)
-    def moveToolbarButton(self, index, delta):
-        items = list(self.state["cfg"].get("toolbar") or [])
-        if 0 <= index < len(items):
-            j = max(0, min(len(items) - 1, index + delta))
+    @Slot(str, int, int)
+    def toolbarMove(self, zone, index, delta):
+        """Move a button left (-1) or right (+1); past either end it jumps to the other zone."""
+        items = self._zone(zone)
+        if not 0 <= index < len(items):
+            return
+        j = index + delta
+        if zone == "left" and j >= len(items):
+            item = items.pop(index)
+            self._set_zone("left", items)
+            self._set_zone("right", [item] + self._zone("right"))
+        elif zone == "right" and j < 0:
+            item = items.pop(index)
+            self._set_zone("right", items)
+            self._set_zone("left", self._zone("left") + [item])
+        else:
+            j = max(0, min(len(items) - 1, j))
             items.insert(j, items.pop(index))
-            self._set_toolbar(items)
+            self._set_zone(zone, items)
 
     @Slot()
     def resetToolbar(self):
-        self._set_toolbar(list(DEFAULT_CFG["toolbar"]))
+        self._sync_state()
+        self.state["cfg"]["toolbarLeft"] = list(DEFAULT_CFG["toolbarLeft"])
+        self.state["cfg"]["toolbar"] = list(DEFAULT_CFG["toolbar"])
+        self._save_state()
+        self.cfgChanged.emit()
+
+    # (older names, kept for anything still calling them)
+    @Slot(str)
+    def addToolbarButton(self, action_id):
+        self.toolbarAdd("right", action_id)
+
+    @Slot(int)
+    def removeToolbarButton(self, index):
+        self.toolbarRemove("right", index)
+
+    @Slot(int, int)
+    def moveToolbarButton(self, index, delta):
+        self.toolbarMove("right", index, delta)
 
     @Slot(int, int, bool)
     def saveWindow(self, w, h, maximized):
@@ -5475,6 +5516,13 @@ def run_selftest(app, engine, backend):
                 root.setWidth(760)
                 spin(600)
                 root.grabWindow().save(shot + "-narrow.png")
+                root.setWidth(1100)
+                sd_ = root.findChild(QObject, "settingsDialog")
+                QMetaObject.invokeMethod(sd_, "openPage", Q_ARG("QVariant", 6))
+                spin(600)
+                root.grabWindow().save(shot + "-topbar-settings.png")
+                QMetaObject.invokeMethod(sd_, "close")
+                spin(300)
             except Exception as ex:
                 problems.append(f"screenshot: {ex}")
         # right-click actions: your own, an app's (KDE service menu / Windows registry), the menus

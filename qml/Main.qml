@@ -259,8 +259,31 @@ ApplicationWindow {
         return false
     }
     // what each toolbar button does (see Actions.js for the list)
+    // ---- top-bar buttons (either zone)
+    function tbGlyph(id) {
+        var info = Actions.find(id)
+        return id === "view" ? (win.gridMode ? Ic.grid : Ic.list)
+             : id === "hidden" ? (fm.showHidden ? Ic.hiddenEye : Ic.eyeOff)
+             : (info ? info.glyph : "")
+    }
+    function tbActive(id) {
+        return id === "view" || (id === "hidden" && fm.showHidden) || (id === "details" && win.c.showDetails === true)
+               || (id === "filter" && (fm.typeFilter !== "all" || fm.showHidden))
+    }
+    function tbEnabled(id) {
+        return !((id === "newFolder" || id === "newFile" || id === "terminal") && !fm.isRealDir)
+               && !(id === "paste" && !fm.canPaste)
+               && !(id === "back" && !fm.canBack) && !(id === "forward" && !fm.canForward) && !(id === "up" && !fm.canUp)
+    }
+    function tbTip(id) {
+        var info = Actions.find(id)
+        return id === "back" ? "Back (Alt+Left)" : id === "forward" ? "Forward (Alt+Right)" : id === "up" ? "Up (Alt+Up)"
+             : (info ? info.label : "")
+    }
     function runAction(id, btn) {
         switch (id) {
+        case "back": fm.back(); break
+        case "forward": fm.forward(); break
         case "view": fm.setView("viewMode", win.gridMode ? "list" : "grid"); break
         case "filter": viewMenu.popup(btn, 0, btn.height + 6); break
         case "sort": sortPopup.popup(btn, 0, btn.height + 6); break
@@ -337,6 +360,11 @@ ApplicationWindow {
                 Layout.preferredHeight: 72
                 DragHandler { target: null; grabPermissions: PointerHandler.TakeOverForbidden; onActiveChanged: if (active && win.c.customTitlebar) win.startSystemMove() }
                 TapHandler { onDoubleTapped: if (win.c.customTitlebar) win.toggleMax() }
+                TapHandler { acceptedButtons: Qt.RightButton; onTapped: topBarMenu.popup() }
+                GMenu {
+                    id: topBarMenu
+                    GMenuItem { glyph: Ic.view; text: "Customise Top Bar…"; onTriggered: settingsDialog.openPage(6) }
+                }
 
                 Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.t.line }
 
@@ -371,9 +399,32 @@ ApplicationWindow {
                         ToolTip.text: "Settings (Ctrl+,)"
                     }
 
-                    IconBtn { glyph: Ic.back; enabled: fm.canBack; tip: "Back (Alt+Left)"; onClicked: fm.back() }
-                    IconBtn { glyph: Ic.fwd; enabled: fm.canForward; tip: "Forward (Alt+Right)"; onClicked: fm.forward() }
-                    IconBtn { glyph: Ic.up; enabled: fm.canUp; tip: "Up (Alt+Up)"; onClicked: fm.up() }
+                    // left zone (Settings › Toolbar): by default Back, Forward, Up and the view switch
+                    Row {
+                        id: leftZone
+                        spacing: 4
+                        Repeater {
+                            model: win.c.toolbarLeft || []
+                            delegate: IconBtn {
+                                id: ltb
+                                required property var modelData
+                                visible: Actions.find(modelData) !== null
+                                glyph: win.tbGlyph(modelData)
+                                filled: modelData === "view" && win.gridMode
+                                underline: modelData === "view"
+                                active: win.tbActive(modelData)
+                                enabled: win.tbEnabled(modelData)
+                                badge: modelData === "settings" && (fm.updateState === "available" || fm.updateState === "installed")
+                                tip: win.tbTip(modelData)
+                                onClicked: win.runAction(modelData, ltb)
+                            }
+                        }
+                    }
+                    // the address bar starts where the file list does, in line with the sidebar's edge
+                    Item {
+                        Layout.preferredWidth: Math.max(0, win.sidebarWidth + 14 - 8
+                                                        - (14 + appBtn.implicitWidth + 8 + 4 + leftZone.implicitWidth + 4 + 4))
+                    }
 
                     Rectangle {
                         id: crumbBar
@@ -576,20 +627,14 @@ ApplicationWindow {
                             delegate: IconBtn {
                                 id: tb
                                 required property var modelData
-                                readonly property var info: Actions.find(modelData)
-                                visible: info !== null
-                                glyph: modelData === "view" ? (win.gridMode ? Ic.grid : Ic.list)
-                                     : modelData === "hidden" ? (fm.showHidden ? Ic.hiddenEye : Ic.eyeOff)
-                                     : (info ? info.glyph : "")
+                                visible: Actions.find(modelData) !== null
+                                glyph: win.tbGlyph(modelData)
                                 filled: modelData === "view" && win.gridMode
                                 underline: modelData === "view"
-                                active: modelData === "view" || (modelData === "hidden" && fm.showHidden)
-                                        || (modelData === "details" && win.c.showDetails === true)
-                                        || (modelData === "filter" && (fm.typeFilter !== "all" || fm.showHidden))
+                                active: win.tbActive(modelData)
                                 badge: modelData === "settings" && (fm.updateState === "available" || fm.updateState === "installed")
-                                enabled: !((modelData === "newFolder" || modelData === "newFile" || modelData === "terminal") && !fm.isRealDir)
-                                         && !(modelData === "paste" && !fm.canPaste)
-                                tip: info ? info.label : ""
+                                enabled: win.tbEnabled(modelData)
+                                tip: win.tbTip(modelData)
                                 onClicked: win.runAction(modelData, tb)
                             }
                         }
@@ -794,10 +839,13 @@ ApplicationWindow {
                     anchors.rightMargin: -3
                     height: parent.height
                     cursorShape: Qt.SizeHorCursor
-                    property real sx: 0
-                    onPressed: (m) => { sx = m.x; win.sidebarLive = win.sidebarWidth }
+                    // measured against the window: the handle moves with the edge, so its own
+                    // coordinates would feed the movement back in and make it jump
+                    property real startX: 0
+                    property real startW: 0
+                    onPressed: (m) => { startX = mapToItem(null, m.x, 0).x; startW = win.sidebarWidth; win.sidebarLive = startW }
                     onPositionChanged: (m) => {
-                        if (pressed) win.sidebarLive = Math.max(190, Math.min(400, win.sidebarLive + m.x - sx))
+                        if (pressed) win.sidebarLive = Math.round(Math.max(190, Math.min(420, startW + mapToItem(null, m.x, 0).x - startX)))
                     }
                     onReleased: { fm.setCfg("sidebarWidth", win.sidebarLive); win.sidebarLive = -1 }
                 }

@@ -135,7 +135,7 @@ GDialog {
                 NavItem { text: "Appearance"; glyph: Ic.palette; active: dlg.page === 0; onClicked: dlg.page = 0 }
                 NavItem { text: "Behaviour"; glyph: Ic.sliders; active: dlg.page === 1; onClicked: dlg.page = 1 }
                 NavItem { text: "Sidebar"; glyph: Ic.sidebar; active: dlg.page === 2; onClicked: dlg.page = 2 }
-                NavItem { text: "Toolbar"; glyph: Ic.view; active: dlg.page === 6; onClicked: dlg.page = 6 }
+                NavItem { text: "Top Bar"; glyph: Ic.view; active: dlg.page === 6; onClicked: dlg.page = 6 }
                 NavItem { text: "Context Menu"; glyph: Ic.more; active: dlg.page === 7; onClicked: dlg.page = 7 }
                 NavItem { text: "Updates"; glyph: Ic.download; active: dlg.page === 3; badge: fm.updateState === "available"; onClicked: dlg.page = 3 }
                 NavItem { text: "Shortcuts"; glyph: Ic.keyboard; active: dlg.page === 5; onClicked: dlg.page = 5 }
@@ -412,43 +412,64 @@ GDialog {
                         GSwitch { text: "Tags"; checked: dlg.c.sbTags === true; onToggled: (on) => fm.setCfg("sbTags", on) }
                     }
 
-                    // ======== Toolbar
+                    // ======== Toolbar (top bar: two zones around the address bar)
                     ColumnLayout {
                         visible: dlg.page === 6
                         width: parent.width
                         spacing: 4
-                        PageTitle { text: "Toolbar" }
+                        PageTitle { text: "Top Bar" }
                         Text {
                             Layout.fillWidth: true; Layout.leftMargin: 2; Layout.bottomMargin: 6
                             wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
-                            text: "Buttons shown to the right of the search bar, left to right. Settings is always reachable with Ctrl+, or the right-click menu."
-                        }
-                        GroupLabel { text: "On the toolbar" }
-                        Text {
-                            visible: (dlg.c.toolbar || []).length === 0
-                            text: "No buttons — add some below."; color: dlg.t.sub; font.pixelSize: 13; Layout.leftMargin: 14
+                            text: "Put any button on either side of the address bar. The arrows move a button left or right; "
+                                  + "past the end of one side it moves to the other. Settings is always the Harbour icon at the top left."
                         }
                         Repeater {
-                            model: dlg.c.toolbar || []
-                            delegate: Rectangle {
+                            model: [{ zone: "left", title: "Left of the address bar" }, { zone: "right", title: "Right of the address bar" }]
+                            delegate: ColumnLayout {
+                                id: zoneCol
                                 required property var modelData
-                                required property int index
-                                readonly property var info: Actions.find(modelData)
-                                visible: info !== null
+                                readonly property var items: (modelData.zone === "left" ? dlg.c.toolbarLeft : dlg.c.toolbar) || []
                                 Layout.fillWidth: true
-                                implicitHeight: 44
-                                radius: 8
-                                color: tma.containsMouse ? dlg.t.hover : "transparent"
-                                MouseArea { id: tma; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
-                                Glyph { x: 14; size: 20; d: info ? info.glyph : ""; anchors.verticalCenter: parent.verticalCenter }
-                                Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: info ? info.label : ""; color: dlg.t.text; font.pixelSize: 14 }
-                                Row {
-                                    anchors.right: parent.right; anchors.rightMargin: 6
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 2
-                                    IconBtn { glyph: Ic.arrowUp2; glyphSize: 16; enabled: index > 0; tip: "Move left"; onClicked: dlg.moveTool(index, -1) }
-                                    IconBtn { glyph: Ic.arrowDown2; glyphSize: 16; enabled: index < dlg.c.toolbar.length - 1; tip: "Move right"; onClicked: dlg.moveTool(index, 1) }
-                                    IconBtn { glyph: Ic.close; glyphSize: 16; tip: "Remove"; onClicked: dlg.removeTool(index) }
+                                spacing: 4
+                                GroupLabel { text: zoneCol.modelData.title }
+                                Text {
+                                    visible: zoneCol.items.length === 0
+                                    text: "No buttons here."; color: dlg.t.sub; font.pixelSize: 13; Layout.leftMargin: 14
+                                }
+                                Repeater {
+                                    model: zoneCol.items
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        required property int index
+                                        readonly property var info: Actions.find(modelData)
+                                        visible: info !== null
+                                        Layout.fillWidth: true
+                                        implicitHeight: 44
+                                        radius: 8
+                                        color: tma.containsMouse ? dlg.t.hover : "transparent"
+                                        MouseArea { id: tma; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                                        Glyph { x: 14; size: 20; d: info ? info.glyph : ""; anchors.verticalCenter: parent.verticalCenter }
+                                        Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: info ? info.label : ""; color: dlg.t.text; font.pixelSize: 14 }
+                                        Row {
+                                            anchors.right: parent.right; anchors.rightMargin: 6
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            spacing: 2
+                                            IconBtn {
+                                                glyph: Ic.back; glyphSize: 16
+                                                enabled: index > 0 || zoneCol.modelData.zone === "right"
+                                                tip: index === 0 && zoneCol.modelData.zone === "right" ? "Move to the left side" : "Move left"
+                                                onClicked: fm.toolbarMove(zoneCol.modelData.zone, index, -1)
+                                            }
+                                            IconBtn {
+                                                glyph: Ic.fwd; glyphSize: 16
+                                                enabled: index < zoneCol.items.length - 1 || zoneCol.modelData.zone === "left"
+                                                tip: index === zoneCol.items.length - 1 && zoneCol.modelData.zone === "left" ? "Move to the right side" : "Move right"
+                                                onClicked: fm.toolbarMove(zoneCol.modelData.zone, index, 1)
+                                            }
+                                            IconBtn { glyph: Ic.close; glyphSize: 16; tip: "Remove"; onClicked: fm.toolbarRemove(zoneCol.modelData.zone, index) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -457,26 +478,27 @@ GDialog {
                             model: Actions.all
                             delegate: Rectangle {
                                 required property var modelData
-                                visible: (dlg.c.toolbar || []).indexOf(modelData.id) < 0
+                                visible: (dlg.c.toolbar || []).indexOf(modelData.id) < 0 && (dlg.c.toolbarLeft || []).indexOf(modelData.id) < 0
                                 Layout.fillWidth: true
                                 implicitHeight: 44
                                 radius: 8
                                 color: ama.containsMouse ? dlg.t.hover : "transparent"
+                                MouseArea { id: ama; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                                 Glyph { x: 14; size: 20; d: modelData.glyph; anchors.verticalCenter: parent.verticalCenter }
                                 Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: modelData.label; color: dlg.t.text; font.pixelSize: 14 }
-                                IconBtn {
+                                Row {
                                     anchors.right: parent.right; anchors.rightMargin: 6
                                     anchors.verticalCenter: parent.verticalCenter
-                                    glyph: Ic.plus; glyphSize: 16; tip: "Add to toolbar"
-                                    onClicked: dlg.addTool(modelData.id)
+                                    spacing: 6
+                                    GButton { text: "Left"; glyph: Ic.plus; implicitHeight: 32; onClicked: fm.toolbarAdd("left", modelData.id) }
+                                    GButton { text: "Right"; glyph: Ic.plus; implicitHeight: 32; onClicked: fm.toolbarAdd("right", modelData.id) }
                                 }
-                                MouseArea { id: ama; anchors.fill: parent; anchors.rightMargin: 50; hoverEnabled: true; onDoubleClicked: dlg.addTool(modelData.id) }
                             }
                         }
                         GButton {
                             Layout.topMargin: 10
                             glyph: Ic.undo
-                            text: "Reset Toolbar"
+                            text: "Reset Top Bar"
                             onClicked: fm.resetToolbar()
                         }
                     }
