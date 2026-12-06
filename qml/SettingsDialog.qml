@@ -15,6 +15,20 @@ GDialog {
     height: Math.min(620, (Overlay.overlay ? Overlay.overlay.height : 700) - 60)
 
     function openPage(p) { page = p; open() }
+    property var installed: []
+    onPageChanged: if (page === 7) installed = fm.installedActions()
+    onOpened: if (page === 7) installed = fm.installedActions()
+    function editAction(a) {
+        actEditor.aid = a ? a.id : ""
+        actName.text = a ? a.name : ""
+        actCmd.text = a ? a.command : ""
+        actEditor.target = a ? (a.target || "both") : "both"
+        actExts.text = a ? (a.exts || "") : ""
+        actEditor.terminal = a ? a.terminal === true : false
+        actEditor.pinned = a ? a.pinned === true : true
+        actEditor.open()
+        actName.forceActiveFocus()
+    }
     function addTool(id) { fm.addToolbarButton(id) }
     function removeTool(i) { fm.removeToolbarButton(i) }
     function moveTool(i, delta) { fm.moveToolbarButton(i, delta) }
@@ -122,6 +136,7 @@ GDialog {
                 NavItem { text: "Behaviour"; glyph: Ic.sliders; active: dlg.page === 1; onClicked: dlg.page = 1 }
                 NavItem { text: "Sidebar"; glyph: Ic.sidebar; active: dlg.page === 2; onClicked: dlg.page = 2 }
                 NavItem { text: "Toolbar"; glyph: Ic.view; active: dlg.page === 6; onClicked: dlg.page = 6 }
+                NavItem { text: "Context Menu"; glyph: Ic.more; active: dlg.page === 7; onClicked: dlg.page = 7 }
                 NavItem { text: "Updates"; glyph: Ic.download; active: dlg.page === 3; badge: fm.updateState === "available"; onClicked: dlg.page = 3 }
                 NavItem { text: "Shortcuts"; glyph: Ic.keyboard; active: dlg.page === 5; onClicked: dlg.page = 5 }
                 NavItem { text: "About"; glyph: Ic.info; active: dlg.page === 4; onClicked: dlg.page = 4 }
@@ -288,6 +303,13 @@ GDialog {
                             checked: fm.windowsDefault
                             onToggled: (on) => fm.setWindowsDefault(on)
                         }
+                        GSwitch {
+                            text: "Search inside files"
+                            desc: "Searching also finds words in text files and documents (Word, LibreOffice, Excel, PowerPoint"
+                                  + (fm.isWindows ? ")" : ", and PDF when pdftotext is installed)") + ". Name matches still come first"
+                            checked: dlg.c.searchContents !== false
+                            onToggled: (on) => fm.setCfg("searchContents", on)
+                        }
                         GroupLabel { text: "Listing" }
                         GSwitch {
                             text: "Remember view for each folder"
@@ -447,6 +469,76 @@ GDialog {
                             glyph: Ic.undo
                             text: "Reset Toolbar"
                             onClicked: fm.resetToolbar()
+                        }
+                    }
+
+                    // ======== Context menu
+                    ColumnLayout {
+                        visible: dlg.page === 7
+                        width: parent.width
+                        spacing: 4
+                        PageTitle { text: "Context Menu" }
+                        Text {
+                            Layout.fillWidth: true; Layout.leftMargin: 2; Layout.bottomMargin: 6
+                            wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
+                            text: "Right-click › More Options lists what installed apps add to the menu, plus your own actions. "
+                                  + "Switch one on here (or use More Options › Show in Main Menu) to have it in the main menu."
+                        }
+                        GroupLabel { text: "Your actions" }
+                        Text {
+                            visible: fm.customActions.length === 0
+                            Layout.leftMargin: 14
+                            text: "None yet."; color: dlg.t.sub; font.pixelSize: 13
+                        }
+                        Repeater {
+                            model: fm.customActions
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 52
+                                radius: 8
+                                color: cama.containsMouse ? dlg.t.hover : "transparent"
+                                MouseArea { id: cama; anchors.fill: parent; hoverEnabled: true; onClicked: dlg.editAction(modelData) }
+                                Glyph { x: 14; size: 20; d: Ic.terminal; anchors.verticalCenter: parent.verticalCenter }
+                                Column {
+                                    x: 46; width: parent.width - 150
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    Text { text: modelData.name + (modelData.pinned ? "   · main menu" : ""); color: dlg.t.text; font.pixelSize: 14; width: parent.width; elide: Text.ElideRight }
+                                    Text { text: modelData.command; color: dlg.t.sub; font.pixelSize: 12; font.family: "monospace"; width: parent.width; elide: Text.ElideRight }
+                                }
+                                Row {
+                                    anchors.right: parent.right; anchors.rightMargin: 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    spacing: 2
+                                    IconBtn { glyph: Ic.rename; glyphSize: 16; tip: "Edit"; onClicked: dlg.editAction(modelData) }
+                                    IconBtn { glyph: Ic.trash; glyphSize: 16; tip: "Delete"; onClicked: fm.deleteCustomAction(modelData.id) }
+                                }
+                            }
+                        }
+                        GButton { Layout.topMargin: 4; glyph: Ic.plus; text: "New Action"; onClicked: dlg.editAction(null) }
+
+                        GroupLabel { text: "From installed apps" }
+                        Text {
+                            visible: dlg.installed.length === 0
+                            Layout.fillWidth: true; Layout.leftMargin: 14; wrapMode: Text.WordWrap
+                            text: "No app has added any right-click actions."; color: dlg.t.sub; font.pixelSize: 13
+                        }
+                        Repeater {
+                            model: dlg.installed
+                            delegate: GSwitch {
+                                required property var modelData
+                                text: modelData.name
+                                desc: modelData.where ? "For " + modelData.where : ""
+                                checked: modelData.pinned === true
+                                onToggled: (on) => { fm.setActionPinned(modelData.id, on); dlg.installed = fm.installedActions() }
+                            }
+                        }
+                        Text {
+                            visible: fm.isWindows
+                            Layout.fillWidth: true; Layout.leftMargin: 2; Layout.topMargin: 6
+                            wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
+                            text: "Actions for one kind of file only (for example .zip) appear in More Options when you right-click that kind of file."
                         }
                     }
 
@@ -650,7 +742,7 @@ GDialog {
                             Layout.topMargin: 10
                             spacing: 8
                             GButton { text: "GitHub page"; glyph: Ic.network; onClicked: fm.openUrl("https://github.com/" + dlg.c.updateRepo) }
-                            GButton { text: "Settings folder"; glyph: Ic.max; onClicked: { dlg.close(); fm.navigate(fm.homePath + "/.config/harbour") } }
+                            GButton { text: "Settings folder"; glyph: Ic.max; onClicked: { dlg.close(); fm.navigate(fm.configDir) } }
                         }
                         GroupLabel { text: "Reset" }
                         RowLayout {
@@ -671,4 +763,56 @@ GDialog {
         }
     }
     onClosed: { resetBtn.armed = false; resetPlacesBtn.armed = false }
+
+    // ---- editor for your own actions
+    GDialog {
+        id: actEditor
+        property string aid: ""
+        property string target: "both"
+        property bool terminal: false
+        property bool pinned: true
+        width: 560
+        function save() {
+            if (fm.saveCustomAction({ id: aid, name: actName.text, command: actCmd.text, target: target,
+                                      exts: actExts.text, terminal: terminal, pinned: pinned }) !== "")
+                close()
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 8
+            Text { text: actEditor.aid === "" ? "New action" : "Edit action"; color: dlg.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text { text: "Name in the menu"; color: dlg.t.sub; font.pixelSize: 13; Layout.topMargin: 4 }
+            GField { id: actName; Layout.fillWidth: true; placeholderText: "e.g. Open in VS Code"; onAccepted: actEditor.save() }
+            Text { text: "Command"; color: dlg.t.sub; font.pixelSize: 13; Layout.topMargin: 4 }
+            GField { id: actCmd; Layout.fillWidth: true; font.family: "monospace"; placeholderText: fm.isWindows ? "code {path}" : "code {path}"; onAccepted: actEditor.save() }
+            Text {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
+                text: "{path} the item (runs once per selected item) · {paths} all selected items at once · {name} its name · "
+                      + "{folder} the folder it's in. With none of these, the item is added at the end."
+            }
+            Text { text: "Show it for"; color: dlg.t.sub; font.pixelSize: 13; Layout.topMargin: 4 }
+            Segmented {
+                options: [{ value: "both", label: "Files and folders" }, { value: "files", label: "Files" }, { value: "folders", label: "Folders" }]
+                value: actEditor.target
+                onPicked: (v) => actEditor.target = v
+            }
+            GField {
+                id: actExts
+                visible: actEditor.target !== "folders"
+                Layout.fillWidth: true
+                placeholderText: "Only these file types (optional), e.g. jpg, png, webp"
+            }
+            GSwitch { text: "Run in a terminal"; desc: "See its output in a window that stays open"; checked: actEditor.terminal; onToggled: (on) => actEditor.terminal = on }
+            GSwitch { text: "Show in the main menu"; desc: "Off: it's under More Options"; checked: actEditor.pinned; onToggled: (on) => actEditor.pinned = on }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 6
+                spacing: 8
+                GButton { visible: actEditor.aid !== ""; danger: true; text: "Delete"; onClicked: { fm.deleteCustomAction(actEditor.aid); actEditor.close() } }
+                Item { Layout.fillWidth: true }
+                GButton { text: "Cancel"; onClicked: actEditor.close() }
+                GButton { accent: true; text: "Save"; onClicked: actEditor.save() }
+            }
+        }
+    }
 }

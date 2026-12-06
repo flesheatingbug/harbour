@@ -40,6 +40,14 @@ ApplicationWindow {
     property string menuPath: ""
     property var menuPaths: []
     property var menuEntry: ({})
+    // right-click actions from apps / your own (More Options), and the ones moved to the main menu
+    property var ctxActions: []
+    property var ctxPaths: []
+    readonly property var ctxMain: ctxActions.filter(a => a.pinned)
+    function menuIndexOf(menu, item) {
+        for (var i = 0; i < menu.count; i++) if (menu.itemAt(i) === item) return i
+        return menu.count
+    }
     readonly property bool menuRunnable: menuEntry.isDir !== true && menuPath !== "" && fm.isRunnable(menuPath)
     property var owApps: []
     property var menuTags: []
@@ -121,6 +129,8 @@ ApplicationWindow {
         owApps = menuPaths.length === 1 ? fm.appsFor(menuPath) : []
         menuArchives = fm.archiveCount(menuPaths)
         menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
+        ctxPaths = menuPaths
+        ctxActions = Ic.isLocal(menuPath) && !fm.isTrash ? fm.contextActions(menuPaths) : []
         if (!Ic.isLocal(menuPath)) netMenu.popup()
         else if (fm.isTrash) trashMenu.popup(); else itemMenu.popup()
     }
@@ -135,7 +145,11 @@ ApplicationWindow {
         files.clearSelection()
         if (fm.location.indexOf("network:") === 0) netBgMenu.popup()
         else if (fm.isTrash) bgTrashMenu.popup()
-        else if (fm.isRealDir) bgMenu.popup()
+        else if (fm.isRealDir) {
+            ctxPaths = [fm.location]
+            ctxActions = fm.contextActions(ctxPaths)
+            bgMenu.popup()
+        }
     }
     function startRename(path) {
         if (!path) return
@@ -1740,6 +1754,20 @@ ApplicationWindow {
             onTriggered: fm.openTerminal(win.menuPath)
         }
         GMenuItem { glyph: Ic.folderOpen; text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
+        GSep { id: itemCtxAnchor; visible: win.ctxMain.length > 0 }
+        Instantiator {
+            model: win.ctxMain
+            delegate: GMenuItem {
+                required property var modelData
+                text: modelData.name
+                glyph: modelData.custom ? Ic.terminal : ""
+                themeIcon: modelData.custom ? "" : (modelData.icon || "")
+                onTriggered: fm.runContextAction(modelData.id, win.ctxPaths)
+            }
+            onObjectAdded: (index, object) => itemMenu.insertItem(win.menuIndexOf(itemMenu, itemCtxAnchor) + 1 + index, object)
+            onObjectRemoved: (index, object) => itemMenu.removeItem(object)
+        }
+        MoreOptionsMenu { actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
         GSep { visible: win.menuArchives > 0 }
         GMenuItem {
             visible: win.menuArchives > 0
@@ -1850,6 +1878,20 @@ ApplicationWindow {
         GSep {}
         GMenuItem { glyph: Ic.paste; text: "Paste"; enabled: fm.canPaste; onTriggered: fm.paste() }
         GMenuItem { glyph: Ic.selectAll; text: "Select All"; onTriggered: files.selectAll() }
+        GSep { id: bgCtxAnchor; visible: win.ctxMain.length > 0 }
+        Instantiator {
+            model: win.ctxMain
+            delegate: GMenuItem {
+                required property var modelData
+                text: modelData.name
+                glyph: modelData.custom ? Ic.terminal : ""
+                themeIcon: modelData.custom ? "" : (modelData.icon || "")
+                onTriggered: fm.runContextAction(modelData.id, win.ctxPaths)
+            }
+            onObjectAdded: (index, object) => bgMenu.insertItem(win.menuIndexOf(bgMenu, bgCtxAnchor) + 1 + index, object)
+            onObjectRemoved: (index, object) => bgMenu.removeItem(object)
+        }
+        MoreOptionsMenu { actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
         GSep {}
         SortMenu {}
         ViewMenu {}
@@ -2028,7 +2070,7 @@ ApplicationWindow {
 
     // ------------------------------------------------------------ dialogs
 
-    SettingsDialog { id: settingsDialog }
+    SettingsDialog { id: settingsDialog; objectName: "settingsDialog" }
 
     // ------------------------------------------------------------ name clash while copying / moving
     component VersionRow: Rectangle {

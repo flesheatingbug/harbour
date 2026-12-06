@@ -99,3 +99,4 @@ function placeGlyph(kind) {
 
 // a real file or folder path (/home/…, C:/Users/…, //server/share) rather than a place like trash:
 function isLocal(p) { return /^(\/|[A-Za-z]:\/)/.test(String(p || "")) }
+var more = "M5.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M16.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0"

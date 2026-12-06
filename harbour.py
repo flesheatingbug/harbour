@@ -129,6 +129,8 @@ DEFAULT_CFG = {
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
     "toolbar": ["view", "filter", "settings"],
+    "ctxPinned": [],
+    "searchContents": True,       # search also looks inside text files and documents              # right-click actions moved from More Options to the main menu
     "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
     "useKioTransfers": False,
     "transferEngineV2": True,
@@ -437,6 +439,283 @@ def build_exec(exec_, path, name, icon, desktop_path):
     if not used:
         out.append(path)
     return out
+
+
+# ----------------------------------------------------------------- right-click actions from apps
+
+def expand_exec(exec_, paths):
+    """Turn a .desktop Exec line into the commands to run for these files: one command when it
+    takes several files (%F, %U), otherwise one per file."""
+    try:
+        args = shlex.split(exec_)
+    except ValueError:
+        args = exec_.split()
+    many = any(a in ("%F", "%U") for a in args)
+    runs = [paths] if many else [[p] for p in paths]
+    out = []
+    for group in runs:
+        cmd, used = [], False
+        for a in args:
+            if a in ("%F", "%f"):
+                cmd += group; used = True; continue
+            if a in ("%U", "%u"):
+                cmd += [QUrl.fromLocalFile(p).toString() for p in group]; used = True; continue
+            if len(a) == 2 and a.startswith("%") and a != "%%":
+                continue
+            if any(c in a for c in ("%f", "%F", "%u", "%U")):
+                used = True
+                a = (a.replace("%f", group[0]).replace("%F", group[0])
+                     .replace("%u", QUrl.fromLocalFile(group[0]).toString()).replace("%U", QUrl.fromLocalFile(group[0]).toString()))
+            out_a = a.replace("%%", "%")
+            cmd.append(out_a)
+        if not used:
+            cmd += group
+        out.append(cmd)
+    return out
+
+
+_SM_CACHE = {"key": None, "items": []}
+
+
+def kde_service_menus():
+    """Actions that installed apps add to Dolphin's right-click menu (KDE service menus)."""
+    dirs = [os.path.join(DATA_HOME, "kio", "servicemenus")]
+    dirs += [os.path.join(d, "kio", "servicemenus") for d in
+             os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")]
+    dirs += [os.path.join(DATA_HOME, "kservices5", "ServiceMenus"), "/usr/share/kservices5/ServiceMenus"]
+    files = []
+    for d in dirs:
+        try:
+            for n in sorted(os.listdir(d)):
+                if n.endswith(".desktop"):
+                    files.append(os.path.join(d, n))
+        except OSError:
+            pass
+    key = tuple((f, os.path.getmtime(f)) for f in files if os.path.exists(f))
+    if key == _SM_CACHE["key"]:
+        return _SM_CACHE["items"]
+    items, seen = [], set()
+    for f in files:
+        stem = os.path.basename(f)
+        if stem in seen:                     # a user copy overrides the system one
+            continue
+        seen.add(stem)
+        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+        cp.optionxform = str
+        try:
+            cp.read(f, encoding="utf-8")
+            de = cp["Desktop Entry"]
+        except Exception:
+            continue
+        if de.get("Hidden", "").lower() == "true":
+            continue
+        protos = de.get("X-KDE-Protocols", "")
+        if protos and "file" not in protos.split(","):
+            continue
+        tryexec = de.get("TryExec", "")
+        if tryexec and not shutil.which(tryexec):
+            continue
+        mimes = [m.strip() for m in de.get("MimeType", "").split(";") if m.strip()]
+        try:
+            nmin = int(de.get("X-KDE-MinNumberOfUrls", de.get("X-KDE-RequiredNumberOfUrls", "0")) or 0)
+            nmax = int(de.get("X-KDE-MaxNumberOfUrls", de.get("X-KDE-RequiredNumberOfUrls", "0")) or 0)
+        except ValueError:
+            nmin = nmax = 0
+        for act in [a.strip() for a in de.get("Actions", "").split(";") if a.strip() and a.strip() != "_SEPARATOR_"]:
+            sec = "Desktop Action " + act
+            if sec not in cp:
+                continue
+            a = cp[sec]
+            exec_ = a.get("Exec", "")
+            if not exec_:
+                continue
+            try:
+                prog = shlex.split(exec_)[0]
+            except (ValueError, IndexError):
+                continue
+            if not (os.path.isabs(prog) and os.path.exists(prog)) and not shutil.which(prog):
+                continue
+            items.append({"id": "kde:" + stem + "#" + act, "name": a.get("Name", act), "icon": a.get("Icon", "") or de.get("Icon", ""),
+                          "exec": exec_, "mimes": mimes, "min": nmin, "max": nmax,
+                          "group": de.get("X-KDE-Submenu", "")})
+    _SM_CACHE["key"], _SM_CACHE["items"] = key, items
+    return items
+
+
+def mime_matches(wanted, names, isdir):
+    for w in wanted:
+        if w in ("all/all", "application/octet-stream" if not isdir else "-") or (w == "all/allfiles" and not isdir):
+            return True
+        if w.endswith("/*") and any(n.startswith(w[:-1]) for n in names):
+            return True
+        if w in names:
+            return True
+    return False
+
+
+_WIN_SKIP_VERBS = {"open", "opennewwindow", "openinharbour", "explore", "find", "print", "printto", "runas",
+                   "runasuser", "properties", "pintohome", "pintostartscreen", "opennewprocess", "opennewtab",
+                   "openas", "edit", "play", "preview"}
+
+
+def _win_indirect(text):
+    if not text.startswith("@"):
+        return text
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(512)
+        if ctypes.windll.shlwapi.SHLoadIndirectString(text, buf, 512, None) == 0:
+            return buf.value
+    except Exception:
+        pass
+    return ""
+
+
+def win_shell_verbs(path, isdir):
+    """Classic right-click entries other apps registered for this file or folder (Windows)."""
+    import winreg
+    keys = []
+    if isdir:
+        keys = ["Directory\\shell", "Folder\\shell", "AllFilesystemObjects\\shell"]
+        if is_root(path):
+            keys.insert(0, "Drive\\shell")
+    else:
+        ext = os.path.splitext(path)[1].lower()
+        keys = ["*\\shell", "AllFilesystemObjects\\shell"]
+        if ext:
+            keys.append("SystemFileAssociations\\" + ext + "\\shell")
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, ext) as k:
+                    progid = winreg.QueryValueEx(k, "")[0]
+                    if progid:
+                        keys.append(progid + "\\shell")
+                    try:
+                        perceived = winreg.QueryValueEx(k, "PerceivedType")[0]
+                        keys.append("SystemFileAssociations\\" + perceived + "\\shell")
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+    out, seen = [], set()
+    for base in keys:
+        try:
+            root = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, base)
+        except OSError:
+            continue
+        with root:
+            i = 0
+            while True:
+                try:
+                    verb = winreg.EnumKey(root, i)
+                except OSError:
+                    break
+                i += 1
+                if verb.lower() in _WIN_SKIP_VERBS or verb.lower() in seen:
+                    continue
+                try:
+                    with winreg.OpenKey(root, verb) as vk:
+                        vals = {}
+                        j = 0
+                        while True:
+                            try:
+                                n, v, _t = winreg.EnumValue(vk, j)
+                            except OSError:
+                                break
+                            vals[n] = v
+                            j += 1
+                        if "ProgrammaticAccessOnly" in vals or "LegacyDisable" in vals:
+                            continue
+                        with winreg.OpenKey(vk, "command") as ck:
+                            cmd = winreg.QueryValueEx(ck, "")[0]
+                except OSError:
+                    continue
+                if not cmd:
+                    continue
+                name = _win_indirect(str(vals.get("MUIVerb") or vals.get("") or verb)).replace("&", "")
+                if not name:
+                    continue
+                seen.add(verb.lower())
+                out.append({"id": "win:" + base + "\\" + verb, "name": name, "icon": "", "exec": cmd})
+    return out
+
+
+def win_run_verb(cmd, path):
+    """Run a registry command line, filling in the file the way Explorer does."""
+    cmd = os.path.expandvars(cmd)
+    wp = path.replace("/", "\\")
+    for ph in ('"%1"', '"%V"', '"%L"', '"%l"', '"%v"'):
+        cmd = cmd.replace(ph, '"' + wp + '"')
+    for ph in ("%1", "%V", "%L", "%l", "%v"):
+        cmd = cmd.replace(ph, '"' + wp + '"')
+    cmd = cmd.replace("%*", "").replace("%W", '"' + os.path.dirname(wp) + '"')
+    subprocess.Popen(cmd, cwd=os.path.dirname(wp) if not os.path.isdir(wp) else wp, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+# ----------------------------------------------------------------- searching inside files
+
+TEXT_EXTS = {"txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "xml", "html", "htm", "css", "js", "ts",
+             "py", "sh", "bash", "zsh", "fish", "c", "h", "cpp", "hpp", "cc", "cs", "java", "kt", "go", "rs", "rb",
+             "php", "pl", "lua", "sql", "ini", "cfg", "conf", "toml", "yaml", "yml", "tex", "srt", "vtt", "bat",
+             "cmd", "ps1", "nfo", "desktop", "qml", "vue", "svelte", "jsx", "tsx", "dart", "swift", "m", "r", "org"}
+OFFICE_PARTS = {"docx": ("word/document.xml",), "odt": ("content.xml",), "ods": ("content.xml",),
+                "odp": ("content.xml",), "xlsx": ("xl/sharedStrings.xml",), "pptx": ("ppt/slides/",),
+                "epub": (".xhtml", ".html")}
+
+
+def document_text(path, ext, limit=40_000_000):
+    """The searchable text of a file Harbour knows how to read, or None."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    if ext in TEXT_EXTS:
+        if size > 8_000_000:
+            return None
+        with open(path, "rb") as f:
+            raw = f.read()
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return raw.decode("utf-16", "ignore")
+        if b"\x00" in raw[:4096]:
+            return None
+        return raw.decode("utf-8", "ignore")
+    if ext in OFFICE_PARTS and size <= limit:
+        parts = []
+        try:
+            with zipfile.ZipFile(path) as z:
+                for n in z.namelist():
+                    if any(n.startswith(p) or n.endswith(p) for p in OFFICE_PARTS[ext]):
+                        parts.append(z.read(n).decode("utf-8", "ignore"))
+        except Exception:
+            return None
+        xml = " ".join(parts)
+        xml = re.sub(r"</w:p>|</text:p>|</a:p>|<br\s*/?>", "\n", xml)
+        return unescape_xml(re.sub(r"<[^>]+>", "", xml))
+    if ext == "pdf" and size <= limit and shutil.which("pdftotext"):
+        try:
+            r = subprocess.run(["pdftotext", "-q", "-l", "200", path, "-"], capture_output=True, timeout=20,
+                               stdin=subprocess.DEVNULL)
+            return r.stdout.decode("utf-8", "ignore")
+        except Exception:
+            return None
+    return None
+
+
+def unescape_xml(t):
+    return (t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&apos;", "'")
+            .replace("&amp;", "&"))
+
+
+def content_snippet(text, q):
+    """A short piece of text around the first match, or None when the words aren't in it."""
+    low = text.lower()
+    i = low.find(q)
+    if i < 0:
+        i = text.casefold().find(q)
+        if i < 0:
+            return None
+    a, b = max(0, i - 40), min(len(text), i + len(q) + 60)
+    snip = " ".join(text[a:b].split())
+    return ("…" if a > 0 else "") + snip + ("…" if b < len(text) else "")
 
 
 def recent_paths(limit=200):
@@ -1147,6 +1426,10 @@ def trash_original(path):
     return name, None
 
 
+# Win+E opens File Explorer at "This PC", "Home" or "Quick access" depending on Explorer's
+# "Open File Explorer to" setting; each has its own shell entry, so all three are redirected
+WIN_E_CLSIDS = ("{52205fd8-5dfb-447d-801a-d0b52f2e83e1}", "{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
+                "{679f85cb-0220-4080-b29b-5540cc05aab6}")
 WIN_E_KEY = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow"
 WIN_FOLDER_KEYS = (r"Software\Classes\Directory\shell", r"Software\Classes\Drive\shell")
 
@@ -1192,9 +1475,10 @@ def win_set_default(on, exe=None):
             exe = exe or _win_exe()
             if not exe:
                 return "Install Harbour with Harbour-Setup.exe to make it the default"
-            with winreg.CreateKey(hk, WIN_E_KEY + r"\command") as k:
-                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'"{exe}"')
-                winreg.SetValueEx(k, "DelegateExecute", 0, winreg.REG_SZ, "")
+            for clsid in WIN_E_CLSIDS:
+                with winreg.CreateKey(hk, "Software\\Classes\\CLSID\\" + clsid + r"\shell\opennewwindow\command") as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'"{exe}"')
+                    winreg.SetValueEx(k, "DelegateExecute", 0, winreg.REG_SZ, "")
             for base in WIN_FOLDER_KEYS:
                 with winreg.CreateKey(hk, base) as k:
                     winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "openinharbour")
@@ -1204,7 +1488,14 @@ def win_set_default(on, exe=None):
                 with winreg.CreateKey(hk, base + r"\openinharbour\command") as k:
                     winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'"{exe}" "%1"')
         else:
-            delete_tree(hk, r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}")
+            for clsid in WIN_E_CLSIDS:
+                delete_tree(hk, "Software\\Classes\\CLSID\\" + clsid + r"\shell\opennewwindow")
+                # remove the now-empty parents we created (never touches Windows' own HKLM entries)
+                for sub in (r"\shell", ""):
+                    try:
+                        winreg.DeleteKey(hk, "Software\\Classes\\CLSID\\" + clsid + sub)
+                    except OSError:
+                        pass
             for base in WIN_FOLDER_KEYS:
                 delete_tree(hk, base + r"\openinharbour")
                 try:
@@ -1626,6 +1917,7 @@ class Backend(QObject):
 
         self._location = ""
         self._back, self._fwd = [], []
+        self._search_snips = {}
         self._search_query = ""
         self._search_gen = 0
         self._searching = False
@@ -1644,6 +1936,7 @@ class Backend(QObject):
 
         self._searchBatch.connect(self._on_search_batch)
         self._searchDone.connect(self._on_search_done)
+        self._drivesScanned.connect(self._on_drives_scanned)
         self._opDone.connect(self._on_op_done)
         self._opProgress.connect(self._on_op_progress)
         self._opBytes.connect(self._on_op_bytes)
@@ -1713,6 +2006,7 @@ class Backend(QObject):
             s["places"] = places[:-1] + extra + places[-1:]   # pins go just above Trash
         s.setdefault("folderViews", {})
         s.setdefault("netPlaces", [])
+        s.setdefault("customActions", [])
         cfg = s.setdefault("cfg", {})
         switch_engine = "transferEngineV2" not in cfg     # one-time: back to Harbour's own transfers
         for k, v in DEFAULT_CFG.items():
@@ -1765,7 +2059,10 @@ class Backend(QObject):
                 new["sortKey"], new["sortDesc"] = self.state.get("sortKey", "name"), self.state.get("sortDesc", False)
         old_pins, old_tags = self.state.get("places"), self.state.get("tags")
         old_net = self.state.get("netPlaces")
+        old_ca = self.state.get("customActions")
         self.state = new
+        if new.get("customActions") != old_ca:
+            self.customActionsChanged.emit()
         cfg = new["cfg"]
         self._theme = build_theme(cfg["theme"], cfg["accent"])
         self.files.folders_first = cfg["foldersFirst"]
@@ -1977,6 +2274,10 @@ class Backend(QObject):
     def _home_path(self):
         return HOME
     homePath = Property(str, _home_path, constant=True)
+
+    def _config_dir(self):
+        return np(str(CONFIG_DIR))
+    configDir = Property(str, _config_dir, constant=True)
 
     def _home_url(self):
         return QUrl.fromLocalFile(HOME).toString()
@@ -2235,6 +2536,7 @@ class Backend(QObject):
                 self.busyChanged.emit()
             return
         self._search_query = query
+        self._search_snips = {}
         self._searching = True
         self.files.set_entries([], keep_selection=False)
         self.locationChanged.emit()
@@ -2245,6 +2547,7 @@ class Backend(QObject):
                          daemon=True).start()
 
     def _search_worker(self, gen, base, q, show_hidden):
+        found = set()
         batch, total, last = [], 0, time.time()
         for root, dirs, files in os.walk(base, onerror=lambda e: None):
             if gen != self._search_gen:
@@ -2253,20 +2556,62 @@ class Backend(QObject):
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
             for n in dirs + files:
                 if q in n.casefold() and (show_hidden or not n.startswith(".")):
-                    batch.append(os.path.join(root, n))
+                    batch.append(np(os.path.join(root, n)))
             if batch and (len(batch) >= 200 or time.time() - last > 0.3):
                 self._searchBatch.emit(gen, batch)
+                found.update(batch)
                 total += len(batch)
                 batch, last = [], time.time()
                 if total >= 3000:
                     break
         if batch:
             self._searchBatch.emit(gen, batch)
+            found.update(batch)
+        # second pass: inside text files and documents (names first, so those show up straight away)
+        if self.state["cfg"].get("searchContents", True) and len(q) >= 2:
+            hits, last = [], time.time()
+            for root, dirs, files in os.walk(base, onerror=lambda e: None):
+                if gen != self._search_gen:
+                    return
+                if not show_hidden:
+                    dirs[:] = [d for d in dirs if not d.startswith(".")]
+                dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__", ".cache", "$Recycle.Bin")]
+                for n in files:
+                    if gen != self._search_gen:
+                        return
+                    p = np(os.path.join(root, n))
+                    if p in found or (not show_hidden and n.startswith(".")):
+                        continue
+                    ext = os.path.splitext(n)[1][1:].lower()
+                    if ext not in TEXT_EXTS and ext not in OFFICE_PARTS and ext != "pdf":
+                        continue
+                    try:
+                        text = document_text(p, ext)
+                    except OSError:
+                        continue
+                    snip = content_snippet(text, q) if text else None
+                    if snip:
+                        self._search_snips[p] = snip
+                        hits.append(p)
+                if hits and (len(hits) >= 50 or time.time() - last > 0.4):
+                    self._searchBatch.emit(gen, hits)
+                    total += len(hits)
+                    hits, last = [], time.time()
+                    if total >= 3500:
+                        break
+            if hits:
+                self._searchBatch.emit(gen, hits)
         self._searchDone.emit(gen)
 
     def _on_search_batch(self, gen, paths):
         if gen == self._search_gen:
-            self.files.append_entries(self._list_paths(paths))
+            entries = self._list_paths(paths)
+            for e in entries:
+                snip = self._search_snips.get(e["path"])
+                if snip:     # found inside the file: show where, in the Type column and details
+                    e["mimeComment"] = "“" + snip + "”"
+                    e["contentMatch"] = snip
+            self.files.append_entries(entries)
 
     def _on_search_done(self, gen):
         if gen == self._search_gen:
@@ -2498,6 +2843,31 @@ class Backend(QObject):
     cloud = Property("QVariantList", _get_cloud, notify=devicesChanged)
 
     def _scan_devices_win(self):
+        """Listing drives can stall for seconds on a disconnected network drive, so it runs
+        in the background and the sidebar fills in when it's done."""
+        if getattr(self, "_win_scan_running", False):
+            return
+        self._win_scan_running = True
+
+        def work():
+            try:
+                res = self._collect_drives_win()
+            except Exception:
+                res = None
+            self._drivesScanned.emit(res)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_drives_scanned(self, res):
+        self._win_scan_running = False
+        if not res:
+            return
+        devs, cloud, net = res
+        changed = (devs != self._devices or cloud != self._cloud or net != self._network)
+        self._devices, self._cloud, self._network = devs, cloud, net
+        if changed:
+            self.devicesChanged.emit()
+
+    def _collect_drives_win(self):
         import ctypes
         devs, net, cloud = [], [], []
         for v in QStorageInfo.mountedVolumes():
@@ -2531,10 +2901,7 @@ class Backend(QObject):
         od = np(os.environ.get("OneDrive", ""))
         if od and os.path.isdir(od) and not any(c["path"] == od for c in cloud):
             cloud.insert(0, {"name": "OneDrive", "path": od, "icon": "folder-cloud", "freeText": "", "used": 0})
-        changed = (devs != self._devices or cloud != self._cloud or net != self._network)
-        self._devices, self._cloud, self._network = devs, cloud, net
-        if changed:
-            self.devicesChanged.emit()
+        return devs, cloud, net
 
     def _scan_devices(self):
         if IS_WIN:
@@ -4161,6 +4528,195 @@ class Backend(QObject):
     isWindows = Property(bool, _is_windows, constant=True)
 
     windowsDefaultChanged = Signal()
+    customActionsChanged = Signal()
+    _drivesScanned = Signal(object)
+
+    # ---------------- right-click actions: from apps, and the user's own
+    def _custom_for(self, paths):
+        out = []
+        for a in self.state.get("customActions", []):
+            target, exts = a.get("target", "both"), [e.strip().lower().lstrip(".") for e in a.get("exts", "").split(",") if e.strip()]
+            ok = True
+            for p in paths:
+                isdir = os.path.isdir(p)
+                if (target == "files" and isdir) or (target == "folders" and not isdir):
+                    ok = False
+                elif exts and not isdir and os.path.splitext(p)[1].lower().lstrip(".") not in exts:
+                    ok = False
+                if not ok:
+                    break
+            if ok:
+                out.append({"id": a["id"], "name": a.get("name") or "Untitled", "icon": "", "custom": True})
+        return out
+
+    def _app_actions_for(self, paths):
+        if not paths:
+            return []
+        if IS_WIN:
+            common = None
+            for p in paths:
+                vs = {v["id"]: v for v in win_shell_verbs(p, os.path.isdir(p))}
+                common = vs if common is None else {k: v for k, v in common.items() if k in vs}
+            return sorted((common or {}).values(), key=lambda v: v["name"].lower())
+        info = []
+        for p in paths:
+            isdir = os.path.isdir(p)
+            if isdir:
+                names = ["inode/directory"]
+            else:
+                mt = self.mdb.mimeTypeForFile(p)
+                names = [mt.name()] + list(mt.allAncestors())
+            info.append((names, isdir))
+        n = len(paths)
+        out = []
+        for it in kde_service_menus():
+            if it["min"] and n < it["min"] or it["max"] and n > it["max"]:
+                continue
+            if all(mime_matches(it["mimes"], names, isdir) for names, isdir in info):
+                out.append(it)
+        return sorted(out, key=lambda v: ((v["group"] or "").lower(), v["name"].lower()))
+
+    @Slot("QVariantList", result="QVariantList")
+    def contextActions(self, paths):
+        """Everything for More Options: your own actions first, then the ones apps added."""
+        paths = [np(str(p)) for p in (paths.toVariant() if hasattr(paths, "toVariant") else paths) if is_local(str(p))]
+        if not paths:
+            return []
+        pinned = set(self.state["cfg"].get("ctxPinned", []))
+        out = self._custom_for(paths)
+        for a in self._app_actions_for(paths):
+            label = (a["group"] + " › " + a["name"]) if a.get("group") else a["name"]
+            out.append({"id": a["id"], "name": label, "icon": a.get("icon", ""), "custom": False})
+        for a in out:
+            a["pinned"] = a["id"] in pinned
+        return out
+
+    @Slot(str, "QVariantList")
+    def runContextAction(self, action_id, paths):
+        paths = [np(str(p)) for p in (paths.toVariant() if hasattr(paths, "toVariant") else paths) if is_local(str(p))]
+        if not paths:
+            return
+        try:
+            if action_id.startswith("custom:"):
+                a = next((x for x in self.state.get("customActions", []) if x["id"] == action_id), None)
+                if a:
+                    self._run_custom(a, paths)
+                return
+            if IS_WIN:
+                for p in paths:
+                    v = next((x for x in win_shell_verbs(p, os.path.isdir(p)) if x["id"] == action_id), None)
+                    if v:
+                        win_run_verb(v["exec"], p)
+                return
+            it = next((x for x in kde_service_menus() if x["id"] == action_id), None)
+            if not it:
+                self.errorMessage.emit("That action isn't installed any more")
+                return
+            folder = paths[0] if os.path.isdir(paths[0]) else os.path.dirname(paths[0])
+            for cmd in expand_exec(it["exec"], paths):
+                QProcess.startDetached(cmd[0], cmd[1:], folder)
+        except Exception as ex:
+            self.errorMessage.emit(f"Couldn't run it: {ex}")
+
+    def _run_custom(self, a, paths):
+        cmd = a.get("command", "").strip()
+        if not cmd:
+            return
+        q = (lambda p: '"' + p.replace("/", "\\") + '"') if IS_WIN else shlex.quote
+        per_item = "{paths}" not in cmd
+        groups = [[p] for p in paths] if per_item else [paths]
+        for g in groups:
+            first = g[0]
+            folder = first if os.path.isdir(first) else os.path.dirname(first)
+            line = (cmd.replace("{paths}", " ".join(q(p) for p in g)).replace("{path}", q(first))
+                    .replace("{name}", q(os.path.basename(first.rstrip("/"))))
+                    .replace("{folder}", q(folder)))
+            if per_item and not any(t in cmd for t in ("{path}", "{name}", "{folder}")):
+                line += " " + q(first)
+            if a.get("terminal"):
+                self._terminal_line(line, folder)
+            elif IS_WIN:
+                subprocess.Popen(line, shell=True, cwd=folder.replace("/", "\\"), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            else:
+                QProcess.startDetached("bash", ["-c", line], folder)
+
+    def _terminal_line(self, line, folder):
+        """Run a command line in a terminal window that stays open afterwards."""
+        if IS_WIN:
+            subprocess.Popen(["cmd", "/c", "start", "", "cmd", "/k", line], cwd=folder.replace("/", "\\"), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return
+        shell = os.environ.get("SHELL") or "/bin/bash"
+        wrapped = ["bash", "-c", line + '; echo; echo "[exited with code $?]"; exec ' + shlex.quote(shell)]
+        for term, args in (("konsole", ["--workdir", folder, "-e"]), ("kitty", ["--directory", folder]),
+                           ("alacritty", ["--working-directory", folder, "-e"]), ("foot", ["-D", folder]),
+                           ("gnome-terminal", ["--working-directory", folder, "--"]), ("xterm", ["-e"])):
+            if shutil.which(term):
+                QProcess.startDetached(term, args + wrapped, folder)
+                return
+        self.errorMessage.emit("No terminal emulator found")
+
+    @Slot(str, bool)
+    def setActionPinned(self, action_id, on):
+        cur = [x for x in self.state["cfg"].get("ctxPinned", []) if x != action_id]
+        if on:
+            cur.append(action_id)
+        self.setCfg("ctxPinned", cur)
+
+    def _get_custom_actions(self):
+        pinned = set(self.state["cfg"].get("ctxPinned", []))
+        return [dict(a, pinned=a["id"] in pinned) for a in self.state.get("customActions", [])]
+    customActions = Property("QVariantList", _get_custom_actions, notify=customActionsChanged)
+
+    @Slot("QVariantMap", result=str)
+    def saveCustomAction(self, a):
+        a = a.toVariant() if hasattr(a, "toVariant") else dict(a)
+        self._sync_state()
+        name = str(a.get("name", "")).strip()
+        command = str(a.get("command", "")).strip()
+        if not name or not command:
+            self.errorMessage.emit("Give the action a name and a command")
+            return ""
+        acts = self.state.setdefault("customActions", [])
+        aid = str(a.get("id") or "") or "custom:" + str(int(time.time() * 1000))
+        item = {"id": aid, "name": name, "command": command, "target": str(a.get("target") or "both"),
+                "exts": str(a.get("exts") or ""), "terminal": bool(a.get("terminal"))}
+        for i, x in enumerate(acts):
+            if x["id"] == aid:
+                acts[i] = item
+                break
+        else:
+            acts.append(item)
+        self._save_state()
+        self.setActionPinned(aid, bool(a.get("pinned")))
+        self.customActionsChanged.emit()
+        return aid
+
+    @Slot(str)
+    def deleteCustomAction(self, aid):
+        self._sync_state()
+        self.state["customActions"] = [x for x in self.state.get("customActions", []) if x["id"] != aid]
+        self._save_state()
+        self.setActionPinned(aid, False)
+        self.customActionsChanged.emit()
+
+    @Slot(result="QVariantList")
+    def installedActions(self):
+        """Every app action Harbour knows about, for Settings › Context Menu."""
+        pinned = set(self.state["cfg"].get("ctxPinned", []))
+        if IS_WIN:
+            items = {}
+            for p, isdir in ((HOME + "/x.txt", False), (HOME, True)):
+                for v in win_shell_verbs(p, isdir):
+                    items.setdefault(v["id"], {"id": v["id"], "name": v["name"],
+                                               "where": "Folders" if isdir else "Files"})
+            out = list(items.values())
+        else:
+            out = [{"id": it["id"], "name": (it["group"] + " › " + it["name"]) if it["group"] else it["name"],
+                    "where": ", ".join(m.split("/")[-1] for m in it["mimes"][:3]) + ("…" if len(it["mimes"]) > 3 else "")}
+                   for it in kde_service_menus()]
+        for a in out:
+            a["pinned"] = a["id"] in pinned
+        return sorted(out, key=lambda a: a["name"].lower())
 
     def _get_win_default(self):
         return win_default_state()
@@ -4449,12 +5005,93 @@ def apply_kde_icon_theme():
     QIcon.setThemeName(theme)
 
 
+# ----------------------------------------------------------------- Windows: snapping with our own title bar
+
+class WinSnapFilter:
+    """Harbour draws its own title bar, which Windows treats as a borderless window — and Snap,
+    Win+arrow keys and FancyZones ignore those. This gives the window the normal resizable /
+    maximisable styles again and removes the system frame they bring, so it looks the same."""
+
+    def __init__(self, app, window):
+        import ctypes
+        from ctypes import wintypes
+        from PySide6.QtCore import QAbstractNativeEventFilter
+        self.ct, self.wt = ctypes, wintypes
+        self.u32 = ctypes.windll.user32
+        self.u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        self.u32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+        self.u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        self.u32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        self.window, self.hwnd = window, None
+        outer = self
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wintypes.DWORD)]
+        self.RECT, self.MONITORINFO = RECT, MONITORINFO
+
+        class Filter(QAbstractNativeEventFilter):
+            def nativeEventFilter(self, event_type, message):
+                try:
+                    return outer.on_message(event_type, message)
+                except Exception:
+                    return False, 0
+        self.filter = Filter()
+        app.installNativeEventFilter(self.filter)
+
+    def frameless(self):
+        return bool(self.window.flags() & Qt.WindowType.FramelessWindowHint)
+
+    def apply(self):
+        """(Re)apply the window styles; called after showing and when the title bar setting changes."""
+        if not self.frameless():
+            self.hwnd = None
+            return
+        hwnd = int(self.window.winId())
+        self.hwnd = hwnd
+        WS_POPUP, WS_CAPTION, WS_THICKFRAME = 0x80000000, 0x00C00000, 0x00040000
+        WS_MINIMIZEBOX, WS_MAXIMIZEBOX, WS_SYSMENU = 0x00020000, 0x00010000, 0x00080000
+        st = self.u32.GetWindowLongPtrW(hwnd, -16) & 0xFFFFFFFF
+        new = (st & ~WS_POPUP) | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+        if new != st:
+            self.u32.SetWindowLongPtrW(hwnd, -16, self.ct.c_ssize_t(self.ct.c_int32(new).value).value)
+            # SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+            self.u32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010)
+        try:     # Windows 11: rounded corners and the usual shadow
+            dwm = self.ct.windll.dwmapi
+            pref = self.ct.c_int(2)
+            dwm.DwmSetWindowAttribute(hwnd, 33, self.ct.byref(pref), 4)
+        except Exception:
+            pass
+
+    def on_message(self, event_type, message):
+        if self.hwnd is None or bytes(event_type) != b"windows_generic_MSG":
+            return False, 0
+        msg = self.wt.MSG.from_address(int(message))
+        if msg.hWnd != self.hwnd or msg.message != 0x0083 or not msg.wParam:      # WM_NCCALCSIZE
+            return False, 0
+        # no system frame: the whole window is ours. When maximised, keep it inside the work
+        # area (Windows would otherwise push the edges off-screen by the frame thickness).
+        if self.u32.IsZoomed(msg.hWnd):
+            rect = self.RECT.from_address(msg.lParam)
+            mon = self.u32.MonitorFromWindow(msg.hWnd, 2)
+            info = self.MONITORINFO()
+            info.cbSize = self.ct.sizeof(self.MONITORINFO)
+            if self.u32.GetMonitorInfoW(mon, self.ct.byref(info)):
+                rect.left, rect.top, rect.right, rect.bottom = (info.rcWork.left, info.rcWork.top,
+                                                                info.rcWork.right, info.rcWork.bottom)
+        return True, 0
+
+
 def run_selftest(app, engine, backend):
     """--selftest: load the whole interface off-screen, click through the main views and fail on
     any QML error. Used by the automatic builds on Linux and Windows."""
     import traceback
     from PySide6.QtCore import QMetaObject, Q_ARG
     problems = []
+    SELFTEST_LOG.append(f"READY_AT={time.time():.3f}")
     root = engine.rootObjects()[0] if engine.rootObjects() else None
     if root is None:
         print("SELFTEST FAIL: the window did not load")
@@ -4548,6 +5185,67 @@ def run_selftest(app, engine, backend):
                     problems.append("trash: restore did not bring the file back")
                 if os.path.exists(hit[0]["path"]):
                     problems.append("trash: the restored item is still in the Trash")
+        # right-click actions: your own, an app's (KDE service menu / Windows registry), the menus
+        try:
+            from PySide6.QtCore import QObject as _QO
+            target = np(os.path.join(tmp, "notes.txt"))
+            aid = backend.saveCustomAction({"name": "Selftest action", "command": "echo hi > ran.txt",
+                                            "target": "files", "exts": "txt", "terminal": False, "pinned": True})
+            acts = backend.contextActions([target])
+            check(any(a["id"] == aid and a["pinned"] for a in acts), f"own action missing: {acts}")
+            check(not any(a["id"] == aid for a in backend.contextActions([np(os.path.join(tmp, "Folder A"))])),
+                  "own action for .txt files shown for a folder")
+            backend.runContextAction(aid, [target])
+            for _ in range(100):
+                spin(30)
+                if os.path.exists(os.path.join(tmp, "ran.txt")):
+                    break
+            check(os.path.exists(os.path.join(tmp, "ran.txt")), "own action did not run")
+            backend.deleteCustomAction(aid)
+            check(not backend.customActions, "own action not deleted")
+            if os.environ.get("CI"):
+                marker = target + ".apptest"
+                if IS_WIN:
+                    import winreg
+                    key = r"Software\Classes\*\shell\HarbourSelftest"
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+                        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Harbour selftest")
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + r"\command") as k:
+                        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, 'cmd /c echo x > "%1.apptest"')
+                else:
+                    smdir = os.path.join(DATA_HOME, "kio", "servicemenus")
+                    os.makedirs(smdir, exist_ok=True)
+                    with open(os.path.join(smdir, "harbour-selftest.desktop"), "w") as f:
+                        f.write("[Desktop Entry]\nType=Service\nMimeType=text/plain;\nActions=mark\n\n"
+                                "[Desktop Action mark]\nName=Harbour selftest\nExec=touch %f.apptest\n")
+                acts = backend.contextActions([target])
+                app = [a for a in acts if a["name"].endswith("Harbour selftest")]
+                check(app, f"app action not found: {[a['name'] for a in acts]}")
+                check(any(a["name"].endswith("Harbour selftest") for a in backend.installedActions()), "app action not in Settings list")
+                backend.setActionPinned(app[0]["id"], True)
+                check(any(a["pinned"] for a in backend.contextActions([target]) if a["id"] == app[0]["id"]), "pin didn't stick")
+                backend.runContextAction(app[0]["id"], [target])
+                for _ in range(100):
+                    spin(30)
+                    if os.path.exists(marker):
+                        break
+                check(os.path.exists(marker), "app action did not run")
+                backend.setActionPinned(app[0]["id"], False)
+            backend.navigate(tmp)
+            spin()
+            backend.files.selectPath(target)
+            QMetaObject.invokeMethod(root, "openItemMenu")
+            spin()
+            QMetaObject.invokeMethod(root, "openBgMenu")
+            spin()
+            sd = root.findChild(_QO, "settingsDialog")
+            check(sd is not None, "settings dialog not found")
+            QMetaObject.invokeMethod(sd, "openPage", Q_ARG("QVariant", 7))
+            spin()
+            QMetaObject.invokeMethod(sd, "editAction", Q_ARG("QVariant", None))
+            spin()
+        except Exception as ex:
+            problems.append(f"context menu: {ex}")
         if IS_WIN:
             # drive letters: crumbs, going up, the drive list
             try:
@@ -4557,6 +5255,10 @@ def run_selftest(app, engine, backend):
                 backend.up()
                 check(backend.location == "C:/", f"up from C:/Windows went to {backend.location!r}")
                 check(not backend.canUp, "can go up from C:/")
+                for _ in range(100):
+                    if any(d["path"] == "C:/" for d in backend.devices):
+                        break
+                    spin(50)
                 check(any(d["path"] == "C:/" for d in backend.devices), f"C: missing from drives {backend.devices}")
             except Exception as ex:
                 problems.append(f"drives: {ex}")
@@ -4584,7 +5286,9 @@ def run_selftest(app, engine, backend):
     out = os.environ.get("HARBOUR_SELFTEST_OUT")
     if out:     # the packaged Windows app has no console, so the build reads the report from a file
         with open(out, "w", encoding="utf-8") as f:
-            f.write("\n".join(["SELFTEST PROBLEM: " + m for m in errors + problems] + SELFTEST_LOG[-200:] + [summary]) + "\n")
+            f.write("\n".join(["SELFTEST PROBLEM: " + m for m in errors + problems]
+                               + [m for m in SELFTEST_LOG if m.startswith("READY_AT=")]
+                               + SELFTEST_LOG[-200:] + [summary]) + "\n")
     return 1 if errors or problems else 0
 
 
@@ -4653,6 +5357,14 @@ def main():
         sys.exit(run_selftest(app, engine, backend))
     if not engine.rootObjects():
         sys.exit(1)
+    if IS_WIN and QGuiApplication.platformName() == "windows":
+        try:
+            snap = WinSnapFilter(app, engine.rootObjects()[0])
+            QTimer.singleShot(0, snap.apply)
+            backend.cfgChanged.connect(lambda: QTimer.singleShot(60, snap.apply))
+            engine.rootObjects()[0].visibleChanged.connect(lambda _v: QTimer.singleShot(0, snap.apply))
+        except Exception as ex:
+            print("snap support unavailable:", ex)
     sys.exit(app.exec())
 
 
