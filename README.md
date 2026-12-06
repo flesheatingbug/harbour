@@ -45,9 +45,9 @@ Uninstall: `./install.sh --uninstall`
 ## Features
 
 - **Settings** (gear icon or Ctrl+,): 6 themes (Dark Grey default, Graphite, Midnight Blue, Nord, OLED Black, Light), 10 accent colours, icon size, single/double-click, drop behaviour, start folder, folders on top, sidebar sections
-- **Drag & drop**: drag files onto folders, the breadcrumb bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
+- **Drag & drop**: drag files onto folders, the address bar, sidebar places, drives, Quick access cards, Trash (trashes) or a tag (tags them); drag to/from other apps. Drops ask Move / Copy / Link (configurable)
 - **Editable sidebar**: Places (Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Trash), Remote, Recent Files / Recent Locations, Devices and Tags. Drag folders onto “Places” to add them; right-click to rename, reorder or remove; or edit everything in Settings › Sidebar
-- **Customisable toolbar**: pick and order the buttons next to the search bar in Settings › Toolbar
+- **Customisable toolbar**: pick and order the buttons next to the address bar in Settings › Toolbar
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
 - **Reopens where you left off**: Harbour starts in the last folder you had open (Settings › Behaviour › Reopen the last folder)
 - **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
@@ -65,7 +65,8 @@ Uninstall: `./install.sh --uninstall`
 - **Details pane**: preview, type/size, location, modified/created, image dimensions, tags, Open / Open with / Share / Properties
 - **File ops**: cut/copy/paste (clipboard compatible with Dolphin), rename, new folder/file, move to Trash, restore, delete permanently, empty Trash, drag files in from other apps
 - **Tags** are also written to `user.xdg.tags` so Dolphin sees them
-- **Search** (recursive in the current folder, live as you type), sort by name/date/size/type, filter by type, show hidden
+- **One bar for address and search**, like a web browser: it shows the breadcrumbs; click it and type a path (`/`, `~`, `smb://`) to go there, or anything else to search the current folder as you type. Back returns to search results
+- Sort by name/date/size/type, filter by type, show hidden, resizable Details columns
 - Frameless window with custom title bar (toggle in View options if you prefer KWin's)
 
 ## Shortcuts
