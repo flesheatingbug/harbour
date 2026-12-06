@@ -33,6 +33,7 @@ RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "makedefault"; Description: "Use Harbour instead of File Explorer (Win+E and opening folders)"; GroupDescription: "Default file manager:"; Flags: unchecked
 
 [Files]
 Source: "..\..\dist\Harbour\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -42,5 +43,12 @@ Name: "{userprograms}\Harbour"; Filename: "{app}\Harbour.exe"
 Name: "{userdesktop}\Harbour"; Filename: "{app}\Harbour.exe"; Tasks: desktopicon
 
 [Run]
+; make Harbour the default — only when chosen in the installer window, never during a quiet
+; in-app update (so turning it off in Settings stays off)
+Filename: "{app}\Harbour.exe"; Parameters: "--set-default"; Tasks: makedefault; Check: not WizardSilent; Flags: runhidden waituntilterminated
 ; also runs after a quiet in-app update, so Harbour comes straight back
 Filename: "{app}\Harbour.exe"; Description: "Start Harbour"; Flags: nowait postinstall
+
+[UninstallRun]
+; give Win+E and folders back to File Explorer
+Filename: "{app}\Harbour.exe"; Parameters: "--reset-default"; Flags: runhidden waituntilterminated; RunOnceId: "ResetDefault"

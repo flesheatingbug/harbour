@@ -281,6 +281,13 @@ GDialog {
                             checked: dlg.c.reopenLast === true
                             onToggled: (on) => fm.setCfg("reopenLast", on)
                         }
+                        GSwitch {
+                            visible: fm.isWindows
+                            text: "Use Harbour instead of File Explorer"
+                            desc: "Win+E and opening folders or drives start Harbour. Turn off to give them back to File Explorer"
+                            checked: fm.windowsDefault
+                            onToggled: (on) => fm.setWindowsDefault(on)
+                        }
                         GroupLabel { text: "Listing" }
                         GSwitch {
                             text: "Remember view for each folder"

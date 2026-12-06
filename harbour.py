@@ -1091,6 +1091,30 @@ def trash_forget(path):
             pass
 
 
+def freedesktop_trash(path):
+    """Move to the home Trash ourselves (when Qt won't): only on the same drive as home."""
+    try:
+        files, info = os.path.join(TRASH_DIR, "files"), os.path.join(TRASH_DIR, "info")
+        os.makedirs(files, mode=0o700, exist_ok=True)
+        os.makedirs(info, mode=0o700, exist_ok=True)
+        if os.lstat(path).st_dev != os.stat(files).st_dev:
+            return False
+        base = os.path.basename(path.rstrip("/"))
+        name, n = base, 1
+        while os.path.lexists(os.path.join(files, name)) or os.path.lexists(os.path.join(info, name + ".trashinfo")):
+            n += 1
+            stem, ext = os.path.splitext(base)
+            name = f"{stem}.{n}{ext}"
+        from urllib.parse import quote
+        with open(os.path.join(info, name + ".trashinfo"), "x", encoding="utf-8") as f:
+            f.write("[Trash Info]\nPath=" + quote(os.path.abspath(path)) + "\nDeletionDate=" +
+                    datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S") + "\n")
+        os.rename(path, os.path.join(files, name))
+        return True
+    except OSError:
+        return False
+
+
 def clean_trash_info():
     """Remove .trashinfo records whose item is gone (left behind by interrupted deletes)."""
     if IS_WIN:
@@ -1121,6 +1145,77 @@ def trash_original(path):
     if top == name:
         return (os.path.basename(orig.rstrip("/")) or name) if orig else name, meta
     return name, None
+
+
+WIN_E_KEY = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow"
+WIN_FOLDER_KEYS = (r"Software\Classes\Directory\shell", r"Software\Classes\Drive\shell")
+
+
+def _win_exe():
+    return sys.executable if FROZEN else ""
+
+
+def win_default_state():
+    """True when Win+E and folders open in Harbour (set by the installer or in Settings)."""
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_E_KEY + r"\command") as k:
+            return "harbour" in str(winreg.QueryValueEx(k, "")[0]).lower()
+    except OSError:
+        return False
+
+
+def win_set_default(on, exe=None):
+    """Make Harbour the file manager for Win+E and for opening folders and drives, or hand
+    both back to File Explorer. Per user (HKCU), no admin needed. Returns an error or ""."""
+    if not IS_WIN:
+        return "Only on Windows"
+    import winreg
+
+    def delete_tree(root, path):
+        try:
+            with winreg.OpenKey(root, path, 0, winreg.KEY_ALL_ACCESS) as k:
+                while True:
+                    try:
+                        sub = winreg.EnumKey(k, 0)
+                    except OSError:
+                        break
+                    delete_tree(root, path + "\\" + sub)
+            winreg.DeleteKey(root, path)
+        except OSError:
+            pass
+    hk = winreg.HKEY_CURRENT_USER
+    try:
+        if on:
+            exe = exe or _win_exe()
+            if not exe:
+                return "Install Harbour with Harbour-Setup.exe to make it the default"
+            with winreg.CreateKey(hk, WIN_E_KEY + r"\command") as k:
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'"{exe}"')
+                winreg.SetValueEx(k, "DelegateExecute", 0, winreg.REG_SZ, "")
+            for base in WIN_FOLDER_KEYS:
+                with winreg.CreateKey(hk, base) as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "openinharbour")
+                with winreg.CreateKey(hk, base + r"\openinharbour") as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "Open in Harbour")
+                    winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, f'"{exe}",0')
+                with winreg.CreateKey(hk, base + r"\openinharbour\command") as k:
+                    winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'"{exe}" "%1"')
+        else:
+            delete_tree(hk, r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}")
+            for base in WIN_FOLDER_KEYS:
+                delete_tree(hk, base + r"\openinharbour")
+                try:
+                    with winreg.OpenKey(hk, base, 0, winreg.KEY_ALL_ACCESS) as k:
+                        if winreg.QueryValueEx(k, "")[0] == "openinharbour":
+                            winreg.DeleteValue(k, "")
+                except OSError:
+                    pass
+        return ""
+    except OSError as ex:
+        return str(ex)
 
 
 def strip_password(url):
@@ -2794,6 +2889,8 @@ class Backend(QObject):
                 elif kind == "trash":
                     r = QFile.moveToTrash(s)
                     ok = r[0] if isinstance(r, tuple) else bool(r)
+                    if not ok and not IS_WIN:
+                        ok = freedesktop_trash(s)
                     if not ok:
                         raise OSError("Could not move to Trash")
                 elif kind == "delete":
@@ -4063,6 +4160,21 @@ class Backend(QObject):
         return IS_WIN
     isWindows = Property(bool, _is_windows, constant=True)
 
+    windowsDefaultChanged = Signal()
+
+    def _get_win_default(self):
+        return win_default_state()
+    windowsDefault = Property(bool, _get_win_default, notify=windowsDefaultChanged)
+
+    @Slot(bool)
+    def setWindowsDefault(self, on):
+        err = win_set_default(on)
+        if err:
+            self.errorMessage.emit(err)
+        else:
+            self.infoMessage.emit("Win+E and folders now open in Harbour" if on else "Win+E and folders open in File Explorer again")
+        self.windowsDefaultChanged.emit()
+
     @Slot()
     def checkForUpdates(self):
         self._check_updates(False)
@@ -4368,6 +4480,7 @@ def run_selftest(app, engine, backend):
                 app.processEvents()
                 time.sleep(0.01)
 
+        backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
             ("details view", lambda: backend.setCfg("viewMode", "list")),
@@ -4447,6 +4560,14 @@ def run_selftest(app, engine, backend):
                 check(any(d["path"] == "C:/" for d in backend.devices), f"C: missing from drives {backend.devices}")
             except Exception as ex:
                 problems.append(f"drives: {ex}")
+            # default file manager on and off again (per-user registry)
+            try:
+                check(win_set_default(True, exe="C:/Program Files/Harbour/Harbour.exe") == "", "couldn't set default")
+                check(win_default_state(), "default not set after turning it on")
+                check(win_set_default(False) == "", "couldn't reset default")
+                check(not win_default_state(), "still default after resetting")
+            except Exception as ex:
+                problems.append(f"default file manager: {ex}")
         spin(300)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -4454,7 +4575,8 @@ def run_selftest(app, engine, backend):
         # test machines have no icon theme (Linux) and no fonts for the off-screen backend
         return "QFontDatabase" in m or ("Failed to get image from provider" in m and not IS_WIN)
     errors = [m for m in SELFTEST_LOG if not benign(m) and any(k in m for k in (
-        ".qml", ".js:", "ReferenceError", "TypeError", "Unable to assign", "is not defined", "Cannot"))]
+        ".qml", ".js:", "ReferenceError", "TypeError", "Unable to assign", "is not defined", "Cannot",
+        "Harbour error"))]
     for m in errors + problems:
         print("SELFTEST PROBLEM:", m)
     summary = f"SELFTEST {'FAIL' if errors or problems else 'OK'}: {len(errors)} QML messages, {len(problems)} step problems"
@@ -4470,6 +4592,14 @@ SELFTEST_LOG = []
 
 
 def main():
+    # the packaged Windows app has no console: give print() somewhere harmless to go
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
+    if "--set-default" in sys.argv or "--reset-default" in sys.argv:
+        err = win_set_default("--set-default" in sys.argv)
+        sys.exit(1 if err else 0)
     selftest = "--selftest" in sys.argv
     if selftest:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
