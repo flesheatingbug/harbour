@@ -130,7 +130,7 @@ DEFAULT_CFG = {
     "sbTags": True, "sbUnmounted": True,
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
     "inheritView": True,
-    "toolbar": ["view", "filter", "settings"],
+    "toolbar": ["view", "filter"],    # Settings is the app icon at the far left of the top bar
     "ctxPinned": [],
     "accentSystem": False,        # use the accent colour from KDE / Windows settings
     "winDefault": False,          # Windows: Harbour replaces File Explorer (kept in sync at start)
@@ -2121,6 +2121,10 @@ class Backend(QObject):
         s.setdefault("netPlaces", [])
         s.setdefault("customActions", [])
         cfg = s.setdefault("cfg", {})
+        if not cfg.get("_iconIsSettings"):
+            cfg["_iconIsSettings"] = True
+            if isinstance(cfg.get("toolbar"), list) and "settings" in cfg["toolbar"]:
+                cfg["toolbar"] = [x for x in cfg["toolbar"] if x != "settings"]
         switch_engine = "transferEngineV2" not in cfg     # one-time: back to Harbour's own transfers
         for k, v in DEFAULT_CFG.items():
             cfg.setdefault(k, v)
@@ -5509,6 +5513,27 @@ def run_selftest(app, engine, backend):
             spin()
         except Exception as ex:
             problems.append(f"context menu: {ex}")
+        shot = os.environ.get("HARBOUR_SELFTEST_SHOT")
+        if shot:     # a picture of the window, for checking the layout
+            try:
+                root.setWidth(1100)
+                root.setHeight(700)
+                backend.navigate(tmp)
+                backend.setCfg("viewMode", "list")
+                spin(800)
+                root.grabWindow().save(shot + "-list.png")
+                backend.navigate(tmp)
+                backend.search("note")
+                spin(800)
+                QMetaObject.invokeMethod(root, "editLocation")
+                spin(500)
+                root.grabWindow().save(shot + "-search.png")
+                QMetaObject.invokeMethod(root, "clearSearch")
+                root.setWidth(760)
+                spin(600)
+                root.grabWindow().save(shot + "-narrow.png")
+            except Exception as ex:
+                problems.append(f"screenshot: {ex}")
         if IS_WIN:
             # drive letters: crumbs, going up, the drive list
             try:

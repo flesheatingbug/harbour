@@ -26,7 +26,15 @@ jobs:
           sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0 >/dev/null
           pip install -q PySide6 pypdf
       - name: Self-test (whole interface, off-screen)
-        run: python harbour.py --selftest
+        run: |
+          sudo apt-get install -y -qq fonts-noto-core >/dev/null || true
+          mkdir -p shots
+          HARBOUR_SELFTEST_SHOT=shots/harbour python harbour.py --selftest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/
 
   build-windows:
     runs-on: windows-latest
