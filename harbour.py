@@ -38,7 +38,7 @@ from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
 APP_ID = "harbour"
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.13.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = str(Path.home())
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
@@ -3127,6 +3127,59 @@ class Backend(QObject):
                            ("gnome-terminal", ["--working-directory", path]), ("xterm", [])):
             if shutil.which(term):
                 QProcess.startDetached(term, args, path)
+                return
+        self.errorMessage.emit("No terminal emulator found")
+
+    RUN_EXT = {".sh": ["bash"], ".bash": ["bash"], ".zsh": ["zsh"], ".fish": ["fish"],
+               ".py": ["python3"], ".pl": ["perl"], ".rb": ["ruby"], ".js": ["node"]}
+
+    @Slot(str, result=bool)
+    def isRunnable(self, path):
+        """Programs, scripts and AppImages that make sense to run in a terminal."""
+        if not path.startswith("/") or not os.path.isfile(path):
+            return False
+        low = path.lower()
+        if low.endswith(".appimage") or os.path.splitext(low)[1] in self.RUN_EXT:
+            return True
+        if not os.access(path, os.X_OK):
+            return False
+        try:
+            with open(path, "rb") as f:
+                head = f.read(4)
+        except OSError:
+            return False
+        return head[:2] == b"#!" or head == b"\x7fELF"
+
+    @Slot(str)
+    def runInTerminal(self, path):
+        """Run a program or script in a terminal that stays open afterwards, so its output can be read."""
+        if not os.path.isfile(path):
+            return
+        folder = os.path.dirname(path)
+        ext = os.path.splitext(path.lower())[1]
+        if os.access(path, os.X_OK):
+            prog = [path]
+        elif ext in self.RUN_EXT and shutil.which(self.RUN_EXT[ext][0]):
+            prog = self.RUN_EXT[ext] + [path]
+        elif path.lower().endswith(".appimage"):
+            try:                                         # AppImages have to be executable to run
+                os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+            except OSError as ex:
+                self.errorMessage.emit(f"Can't make it executable: {ex.strerror or ex}")
+                return
+            prog = [path]
+        else:
+            self.errorMessage.emit("This file isn't a program or script")
+            return
+        line = " ".join(shlex.quote(p) for p in prog)
+        shell = os.environ.get("SHELL") or "/bin/bash"
+        # run it, then leave an interactive shell in that folder (works the same in every terminal)
+        wrapped = ["bash", "-c", line + '; echo; echo "[exited with code $?]"; exec ' + shlex.quote(shell)]
+        for term, args in (("konsole", ["--workdir", folder, "-e"]), ("kitty", ["--directory", folder]),
+                           ("alacritty", ["--working-directory", folder, "-e"]), ("foot", ["-D", folder]),
+                           ("gnome-terminal", ["--working-directory", folder, "--"]), ("xterm", ["-e"])):
+            if shutil.which(term):
+                QProcess.startDetached(term, args + wrapped, folder)
                 return
         self.errorMessage.emit("No terminal emulator found")
 

@@ -40,6 +40,7 @@ ApplicationWindow {
     property string menuPath: ""
     property var menuPaths: []
     property var menuEntry: ({})
+    readonly property bool menuRunnable: menuEntry.isDir !== true && menuPath !== "" && fm.isRunnable(menuPath)
     property var owApps: []
     property var menuTags: []
     property var menuDevice: ({})
@@ -1710,7 +1711,13 @@ ApplicationWindow {
                 onObjectRemoved: (index, object) => owSub.removeItem(object)
             }
         }
-        GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: win.menuEntry.isDir === true; onTriggered: fm.openTerminal(win.menuPath) }
+        GMenuItem { glyph: Ic.terminal; text: "Run in Terminal"; visible: win.menuPaths.length === 1 && win.menuRunnable; onTriggered: fm.runInTerminal(win.menuPath) }
+        GMenuItem {
+            glyph: Ic.terminal
+            text: win.menuEntry.isDir === true ? "Open Terminal Here" : "Open Terminal in Folder"
+            visible: win.menuPaths.length === 1 && String(win.menuPath).charAt(0) === "/"
+            onTriggered: fm.openTerminal(win.menuPath)
+        }
         GMenuItem { glyph: Ic.folderOpen; text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
         GSep { visible: win.menuArchives > 0 }
         GMenuItem {
