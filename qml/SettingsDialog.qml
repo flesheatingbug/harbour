@@ -22,7 +22,7 @@ GDialog {
     FolderDialog {
         id: addPlaceDialog
         title: "Add a folder to Places"
-        currentFolder: "file://" + fm.homePath
+        currentFolder: fm.homeUrl
         onAccepted: fm.pinPaths([selectedFolder.toString()])
     }
 

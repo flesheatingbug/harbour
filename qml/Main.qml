@@ -121,7 +121,7 @@ ApplicationWindow {
         owApps = menuPaths.length === 1 ? fm.appsFor(menuPath) : []
         menuArchives = fm.archiveCount(menuPaths)
         menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
-        if (menuPath.charAt(0) !== "/") netMenu.popup()
+        if (!Ic.isLocal(menuPath)) netMenu.popup()
         else if (fm.isTrash) trashMenu.popup(); else itemMenu.popup()
     }
     function openConnect(addr) {
@@ -161,7 +161,7 @@ ApplicationWindow {
     property bool addrSetting: false       // setting the text ourselves: don't start a search
     property string addrStart: ""
     readonly property string crumbName: fm.breadcrumbs.length ? fm.breadcrumbs[fm.breadcrumbs.length - 1].name : fm.title
-    function looksLikePath(t) { return /^\s*(\/|~|[a-z][a-z0-9+.-]*:)/i.test(t) }
+    function looksLikePath(t) { return /^\s*"?(\/|~|\\\\|[a-z][a-z0-9+.-]*:)/i.test(t) }
     function startAddr(text) {
         addrSetting = true
         addrStart = text
@@ -606,7 +606,7 @@ ApplicationWindow {
                                                     DropArea {
                                                         id: crumbDrop
                                                         anchors.fill: parent
-                                                        enabled: modelData.path.charAt(0) === "/"
+                                                        enabled: Ic.isLocal(modelData.path)
                                                         keys: ["text/uri-list"]
                                                         onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), modelData.path); drop.accept(Qt.CopyAction) }
                                                     }
@@ -890,7 +890,7 @@ ApplicationWindow {
                                         anchors.margins: 4
                                         hoverEnabled: true
                                         preventStealing: true
-                                        drag.target: model.path.charAt(0) !== "/" ? null : dragProxy
+                                        drag.target: !Ic.isLocal(model.path) ? null : dragProxy
                                         drag.threshold: 12
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                                         onPressed: (m) => {
@@ -914,7 +914,7 @@ ApplicationWindow {
                                     DropArea {
                                         id: cellDrop
                                         anchors.fill: parent
-                                        enabled: model.isDir && !model.selected && !fm.isTrash && model.path.charAt(0) === "/"
+                                        enabled: model.isDir && !model.selected && !fm.isTrash && Ic.isLocal(model.path)
                                         keys: ["text/uri-list"]
                                         onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), model.path); drop.accept(Qt.CopyAction) }
                                     }
@@ -1102,7 +1102,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         preventStealing: true
-                                        drag.target: model.path.charAt(0) !== "/" ? null : rowDragProxy
+                                        drag.target: !Ic.isLocal(model.path) ? null : rowDragProxy
                                         drag.threshold: 12
                                         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                                         onPressed: (m) => {
@@ -1119,7 +1119,7 @@ ApplicationWindow {
                                     DropArea {
                                         id: rowDrop
                                         anchors.fill: parent
-                                        enabled: model.isDir && !model.selected && !fm.isTrash && model.path.charAt(0) === "/"
+                                        enabled: model.isDir && !model.selected && !fm.isTrash && Ic.isLocal(model.path)
                                         keys: ["text/uri-list"]
                                         onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), model.path); drop.accept(Qt.CopyAction) }
                                     }
@@ -1736,7 +1736,7 @@ ApplicationWindow {
         GMenuItem {
             glyph: Ic.terminal
             text: win.menuEntry.isDir === true ? "Open Terminal Here" : "Open Terminal in Folder"
-            visible: win.menuPaths.length === 1 && String(win.menuPath).charAt(0) === "/"
+            visible: win.menuPaths.length === 1 && Ic.isLocal(win.menuPath)
             onTriggered: fm.openTerminal(win.menuPath)
         }
         GMenuItem { glyph: Ic.folderOpen; text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
@@ -1949,8 +1949,8 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: win.menuDevice.mounted === true; onTriggered: fm.openTerminal(win.menuDevice.path) }
         GMenuItem { glyph: Ic.pin; text: "Add to Places"; visible: win.menuDevice.mounted === true; onTriggered: fm.pinPaths([win.menuDevice.path]) }
         GSep { visible: win.menuDevice.canUnmount === true }
-        GMenuItem { glyph: Ic.eject; text: "Unmount"; visible: win.menuDevice.canUnmount === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, false) }
-        GMenuItem { glyph: Ic.eject; text: "Safely Remove"; visible: win.menuDevice.canUnmount === true && win.menuDevice.removable === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, true) }
+        GMenuItem { glyph: Ic.eject; text: "Unmount"; visible: win.menuDevice.canUnmount === true && !fm.isWindows; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, false) }
+        GMenuItem { glyph: Ic.eject; text: fm.isWindows ? "Eject" : "Safely Remove"; visible: win.menuDevice.canUnmount === true && win.menuDevice.removable === true; onTriggered: fm.unmountDevice(win.menuDevice.device, win.menuDevice.path, true) }
         GSep { visible: win.menuDevice.mounted === true }
         GMenuItem { glyph: Ic.info; text: "Properties"; visible: win.menuDevice.mounted === true; onTriggered: win.showProperties(win.menuDevice.path) }
     }
@@ -1958,7 +1958,7 @@ ApplicationWindow {
     GMenu {
         id: placeMenu
         property var place: ({})
-        readonly property bool real: (place.path || "").charAt(0) === "/"
+        readonly property bool real: Ic.isLocal(place.path)
         GMenuItem { glyph: Ic.folderOpen; text: "Open"; onTriggered: fm.navigate(placeMenu.place.path) }
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: placeMenu.real; onTriggered: fm.openTerminal(placeMenu.place.path) }
         GMenuItem {
@@ -2200,7 +2200,7 @@ ApplicationWindow {
     FolderDialog {
         id: restoreToDialog
         title: "Restore to…"
-        currentFolder: "file://" + fm.homePath
+        currentFolder: fm.homeUrl
         onAccepted: fm.restoreSelectedTo(selectedFolder.toString())
     }
 

@@ -37,11 +37,45 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
 from PySide6.QtQuickControls2 import QQuickStyle
 
+IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
 APP_VERSION = "1.14.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
-HOME = str(Path.home())
-CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID
+HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
+CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
+              else Path(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config"))) / APP_ID)
+UID = os.getuid() if hasattr(os, "getuid") else 0
+FROZEN = bool(getattr(sys, "frozen", False))          # the packaged Windows app
+APP_DIR = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+
+
+def np(p):
+    """Paths the way Harbour keeps them: forward slashes on Windows too (C:/Users/…, //server/share)."""
+    if IS_WIN and p:
+        p = p.replace("\\", "/")
+        if re.fullmatch(r"[A-Za-z]:", p):
+            p += "/"
+        if re.match(r"^[a-z]:/", p):
+            p = p[0].upper() + p[1:]
+    return p
+
+
+def is_local(p):
+    """A real folder or file path (not trash:, network:, tag:… places)."""
+    return bool(p) and (p.startswith("/") or (IS_WIN and re.match(r"^[A-Za-z]:/", p) is not None))
+
+
+def is_root(p):
+    if p == "/":
+        return True
+    return IS_WIN and (re.fullmatch(r"[A-Za-z]:/?", p) is not None or re.fullmatch(r"//[^/]+/[^/]+/?", p) is not None)
+
+
+def parent_dir(p):
+    """The folder above p, or p itself at the top of a drive."""
+    if is_root(p):
+        return p
+    return np(os.path.dirname(p.rstrip("/"))) or "/"
 DATA_HOME = os.environ.get("XDG_DATA_HOME", os.path.join(HOME, ".local", "share"))
 TRASH_DIR = os.path.join(DATA_HOME, "Trash")
 
@@ -234,8 +268,26 @@ def read_user_dirs():
     defaults = {"DESKTOP": "Desktop", "DOCUMENTS": "Documents", "DOWNLOAD": "Downloads",
                 "MUSIC": "Music", "PICTURES": "Pictures", "VIDEOS": "Videos",
                 "TEMPLATES": "Templates", "PUBLICSHARE": "Public"}
+    if IS_WIN:
+        try:
+            import winreg
+            names = {"DESKTOP": "Desktop", "DOCUMENTS": "Personal", "MUSIC": "My Music",
+                     "PICTURES": "My Pictures", "VIDEOS": "My Video", "TEMPLATES": "Templates",
+                     "DOWNLOAD": "{374DE290-123F-4565-9164-39C4925E467B}"}
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as key:
+                for k, n in names.items():
+                    try:
+                        v = winreg.QueryValueEx(key, n)[0]
+                        if v and os.path.isdir(v):
+                            dirs[k] = np(v).rstrip("/")
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+        dirs.setdefault("PUBLICSHARE", np(os.environ.get("PUBLIC", "C:/Users/Public")))
     for k, d in defaults.items():
-        dirs.setdefault(k, os.path.join(HOME, d))
+        dirs.setdefault(k, HOME + "/" + d)
     return dirs
 
 
@@ -549,8 +601,31 @@ def discover_hosts():
     return sorted(found.values(), key=lambda h: (h["name"].lower(), h["scheme"]))
 
 
+def win_share_path(url):
+    """smb://[user[:pass]@]server/share/dir -> //server/share/dir, connecting with `net use`
+    first when a user name is given. Returns (path, error)."""
+    m = re.match(r"^smb://(?:([^@/]*)@)?([^/]+)(/.*)?$", url)
+    if not m:
+        return None, "Windows can only open SMB shares (smb://server/share)"
+    cred, host, rest = m.group(1), m.group(2), (m.group(3) or "/").rstrip("/")
+    unc = "//" + host + rest
+    if cred and rest.count("/") >= 1 and rest != "":
+        user, _, pw = cred.partition(":")
+        share = "\\\\" + host + "\\" + rest.strip("/").split("/")[0]
+        try:
+            r = subprocess.run(["net", "use", share] + ([unquote(pw)] if pw else []) + ["/user:" + unquote(user)],
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if r.returncode != 0 and "1219" not in (r.stdout + r.stderr):
+                return None, (r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else "Couldn't connect"
+        except Exception as ex:
+            return None, str(ex)
+    return unc, None
+
+
 def kiofuse_mount(url):
     """Ask KDE's kio-fuse to expose a remote URL as a local folder. Returns (path, error)."""
+    if IS_WIN:
+        return win_share_path(url)
     cmds = [["gdbus", "call", "--session", "--dest", "org.kde.KIOFuse", "--object-path", "/org/kde/KIOFuse",
              "--method", "org.kde.KIOFuse.VFS.mountUrl", url],
             ["qdbus6", "org.kde.KIOFuse", "/org/kde/KIOFuse", "org.kde.KIOFuse.VFS.mountUrl", url],
@@ -570,7 +645,7 @@ def kiofuse_mount(url):
         if r.returncode == 0:
             m = re.search(r"'(/[^']+)'", out)
             path = m.group(1) if m else (out.splitlines()[-1].strip() if out else "")
-            if path.startswith("/") and os.path.isdir(path):
+            if is_local(path) and os.path.isdir(path):
                 return path, None
             err = "The server was reached but the folder couldn't be opened"
         else:
@@ -589,6 +664,18 @@ def kiofuse_mount(url):
 
 def smb_shares(host):
     """List shares on an SMB host. Returns (names, error)."""
+    if IS_WIN:
+        try:
+            r = subprocess.run(["net", "view", "\\\\" + host, "/all"], capture_output=True, text=True,
+                               timeout=20, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            shares = []
+            for line in r.stdout.splitlines():
+                mm = re.match(r"^(\S.*?)\s{2,}(Disk|Platte|Disque|Disco)\b", line)
+                if mm and not mm.group(1).endswith("$"):
+                    shares.append(mm.group(1).strip())
+            return (shares, None) if shares else (None, (r.stderr or "No shared folders found").strip())
+        except Exception as ex:
+            return None, str(ex)
     if shutil.which("smbclient"):
         try:
             r = subprocess.run(["smbclient", "-L", "//" + host, "-N", "-g"], capture_output=True, text=True, timeout=15)
@@ -760,7 +847,7 @@ def force_remove(path):
             os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
             os.remove(path)
         return
-    uid = os.getuid()
+    uid = UID
     foreign = None
 
     def fix(p):
@@ -891,8 +978,123 @@ def kio_client():
     return None
 
 
+_WIN_SID = None
+
+
+def _win_sid():
+    global _WIN_SID
+    if _WIN_SID is None:
+        _WIN_SID = ""
+        try:
+            r = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                               timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            m = re.search(r"(S-1-[0-9-]+)", r.stdout)
+            _WIN_SID = m.group(1) if m else ""
+        except Exception:
+            pass
+    return _WIN_SID
+
+
+def trash_dirs():
+    """Folders that hold trashed items: the freedesktop Trash, or this user's Recycle Bin on each drive."""
+    if not IS_WIN:
+        return [os.path.join(TRASH_DIR, "files")]
+    out, sid = [], _win_sid()
+    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        rb = f"{letter}:/$Recycle.Bin"
+        if not os.path.isdir(rb):
+            continue
+        if sid and os.path.isdir(f"{rb}/{sid}"):
+            out.append(f"{rb}/{sid}")
+            continue
+        try:
+            for de in os.scandir(rb):
+                if de.name.startswith("S-1-5-21") and os.access(de.path, os.R_OK):
+                    try:
+                        os.listdir(de.path)
+                        out.append(np(de.path))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return out
+
+
+def _trash_top(path):
+    """(trash folder, top-level item name) for something inside the Trash, else (None, None)."""
+    p = np(os.path.abspath(path))
+    for d in trash_dirs():
+        d = np(d)
+        if p.lower().startswith(d.lower() + "/") if IS_WIN else p.startswith(d + os.sep):
+            return d, p[len(d) + 1:].split("/")[0]
+    return None, None
+
+
+def _win_recycle_info(rpath):
+    """Read a Recycle Bin $I record: (original path, deletion time, $I path)."""
+    d, b = os.path.split(rpath)
+    ipath = np(os.path.join(d, "$I" + b[2:]))
+    with open(ipath, "rb") as f:
+        data = f.read()
+    ver = int.from_bytes(data[0:8], "little")
+    ft = int.from_bytes(data[16:24], "little")
+    if ver >= 2:
+        n = int.from_bytes(data[24:28], "little")
+        orig = data[28:28 + n * 2].decode("utf-16-le", "ignore")
+    else:
+        orig = data[24:24 + 520].decode("utf-16-le", "ignore")
+    return np(orig.split("\x00", 1)[0]), ft / 1e7 - 11644473600, ipath
+
+
+def trash_meta(folder, top):
+    """(original path, deletion timestamp, record file) of a top-level Trash item; blanks if unknown."""
+    try:
+        if IS_WIN:
+            return _win_recycle_info(folder + "/" + top)
+        info = os.path.join(TRASH_DIR, "info", top + ".trashinfo")
+        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
+        cp.optionxform = str
+        cp.read(info, encoding="utf-8")
+        ti = cp["Trash Info"]
+        dd = ti.get("DeletionDate", "")
+        return unquote(ti.get("Path", "")), (datetime.datetime.fromisoformat(dd).timestamp() if dd else 0), info
+    except Exception:
+        return "", 0, (None if IS_WIN else os.path.join(TRASH_DIR, "info", top + ".trashinfo"))
+
+
+def trash_items():
+    """Top-level items in the Trash: [(path, original path, deletion time)]."""
+    out = []
+    for d in trash_dirs():
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            if IS_WIN and not n.startswith("$R"):
+                continue
+            orig, ts, _meta = trash_meta(np(d), n)
+            out.append((np(os.path.join(d, n)), orig, ts))
+    return out
+
+
+def trash_forget(path):
+    """Drop the record that goes with a top-level Trash item once the item itself is gone or restored."""
+    d, top = _trash_top(path)
+    if not d or top != os.path.basename(np(path).rstrip("/")):
+        return
+    _o, _t, meta = trash_meta(d, top)
+    if meta and os.path.exists(meta) and not os.path.lexists(path):
+        try:
+            os.remove(meta)
+        except OSError:
+            pass
+
+
 def clean_trash_info():
     """Remove .trashinfo records whose item is gone (left behind by interrupted deletes)."""
+    if IS_WIN:
+        return
     idir, fdir = os.path.join(TRASH_DIR, "info"), os.path.join(TRASH_DIR, "files")
     try:
         for de in os.scandir(idir):
@@ -906,24 +1108,19 @@ def clean_trash_info():
 
 
 def in_trash(path):
-    return os.path.abspath(path).startswith(os.path.join(TRASH_DIR, "files") + os.sep)
+    return _trash_top(path)[0] is not None
 
 
 def trash_original(path):
-    """(original file name, .trashinfo path) for an item in the Trash."""
-    top = os.path.relpath(os.path.abspath(path), os.path.join(TRASH_DIR, "files")).split(os.sep)[0]
-    info = os.path.join(TRASH_DIR, "info", top + ".trashinfo")
-    name = os.path.basename(path)
-    try:
-        cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
-        cp.optionxform = str
-        cp.read(info, encoding="utf-8")
-        orig = unquote(cp["Trash Info"].get("Path", ""))
-        if orig and top == os.path.basename(path):
-            name = os.path.basename(orig.rstrip("/")) or name
-    except Exception:
-        pass
-    return name, info if top == os.path.basename(path) else None
+    """(original file name, record file) for an item in the Trash."""
+    d, top = _trash_top(path)
+    name = os.path.basename(np(path).rstrip("/"))
+    if not d:
+        return name, None
+    orig, _ts, meta = trash_meta(d, top)
+    if top == name:
+        return (os.path.basename(orig.rstrip("/")) or name) if orig else name, meta
+    return name, None
 
 
 def strip_password(url):
@@ -936,10 +1133,39 @@ class IconProvider(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Pixmap)
 
+    _win_cache = {}
+
+    def _win_icon(self, name):
+        from PySide6.QtWidgets import QFileIconProvider
+        prov = QFileIconProvider()
+        if name.startswith("path:"):
+            try:
+                path = base64.urlsafe_b64decode(name[5:].encode()).decode()
+            except Exception:
+                path = ""
+            ext = os.path.splitext(path)[1].lower()
+            key = path if ext in (".exe", ".lnk", ".ico", ".url", ".msi", ".appref-ms", ".cpl", ".scr", "") else ext
+            if key not in self._win_cache:
+                self._win_cache[key] = prov.icon(QFileInfo(path))
+            return self._win_cache[key]
+        t = QFileIconProvider.IconType
+        kind = (t.Drive if name.startswith("drive") else t.Network if name.startswith(("network", "folder-remote"))
+                else t.Trash if name.startswith("user-trash") else t.Computer if name == "computer"
+                else t.Folder if name.startswith(("folder", "user-", "inode")) else t.File)
+        return prov.icon(kind)
+
     def requestPixmap(self, id_, size, requestedSize):
         name = id_.split("?")[0]
         w = requestedSize.width() if requestedSize.width() > 0 else 64
         h = requestedSize.height() if requestedSize.height() > 0 else w
+        if IS_WIN:
+            pm = self._win_icon(name).pixmap(w, h)
+            try:
+                size.setWidth(pm.width())
+                size.setHeight(pm.height())
+            except Exception:
+                pass
+            return pm
         icon = QIcon.fromTheme(name)
         if icon.isNull():
             fallback = "folder" if name.startswith(("folder", "user-")) else "text-x-generic"
@@ -1476,6 +1702,7 @@ class Backend(QObject):
         return icon
 
     def make_entry(self, path, name=None, st=None):
+        path = np(path)
         if name is None:
             name = os.path.basename(path.rstrip("/")) or path
         if st is None:
@@ -1501,11 +1728,14 @@ class Backend(QObject):
             "relTime": rel_time(st.st_mtime), "iconName": icon,
             "isImage": (not isdir) and mime.startswith("image/") and suffix in self._img_formats,
             "isVideo": mime.startswith("video/"), "mime": mime, "mimeComment": comment,
-            "origPath": "", "hidden": name.startswith("."),
+            "origPath": "", "hidden": name.startswith(".") or bool(getattr(st, "st_file_attributes", 0) & 2),
             "isArchive": (not isdir) and archive_stem(name) is not None,
         }
         # versioned URL so an edited image gets a fresh thumbnail instead of the cached one
         entry["thumb"] = entry["url"] + "?v=" + str(st.st_mtime_ns) if entry["isImage"] else ""
+        if IS_WIN and not isdir:
+            # Windows has no icon theme: ask the shell for the file's own icon
+            entry["iconName"] = "path:" + base64.urlsafe_b64encode(path.encode()).decode()
         return entry
 
     def _list_dir(self, path):
@@ -1529,31 +1759,14 @@ class Backend(QObject):
 
     def _list_trash(self):
         out = []
-        fdir = os.path.join(TRASH_DIR, "files")
-        idir = os.path.join(TRASH_DIR, "info")
-        try:
-            it = list(os.scandir(fdir))
-        except OSError:
-            return out
-        for de in it:
-            e = self.make_entry(de.path, de.name)
+        for path, orig, ts in trash_items():
+            e = self.make_entry(path, os.path.basename(orig.rstrip("/")) if (IS_WIN and orig) else None)
             if not e:
                 continue
             e["hidden"] = False
-            try:
-                cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
-                cp.optionxform = str
-                cp.read(os.path.join(idir, de.name + ".trashinfo"), encoding="utf-8")
-                info = cp["Trash Info"]
-                e["origPath"] = unquote(info.get("Path", ""))
-                dd = info.get("DeletionDate", "")
-                if dd:
-                    t = datetime.datetime.fromisoformat(dd).timestamp()
-                    e["modified"] = t
-                    e["modifiedText"] = nice_date(t)
-                    e["relTime"] = rel_time(t)
-            except Exception:
-                pass
+            e["origPath"] = orig
+            if ts:
+                e["modified"], e["modifiedText"], e["relTime"] = ts, nice_date(ts), rel_time(ts)
             out.append(e)
         return out
 
@@ -1610,9 +1823,20 @@ class Backend(QObject):
                 acc += "/" + part
                 crumbs.append({"name": part, "path": acc, "icon": ""})
             return crumbs
-        if not loc.startswith("/"):
+        if not is_local(loc):
             return [{"name": self._get_title(), "path": loc, "icon": self._place_icon(loc)}]
         crumbs = []
+        m = re.match(r"^([A-Za-z]:)/", loc) if IS_WIN else None
+        u = re.match(r"^//[^/]+/[^/]+", loc) if IS_WIN else None
+        if IS_WIN and not (loc == HOME or loc.startswith(HOME + "/")) and (m or u):
+            root = m.group(1) + "/" if m else u.group(0)
+            crumbs.append({"name": ("Local Disk (" + m.group(1) + ")") if m else root.replace("/", "\\"),
+                           "path": root, "icon": "drive-harddisk" if m else "network-server"})
+            acc = root.rstrip("/")
+            for part in [p for p in loc[len(root):].split("/") if p]:
+                acc = acc + "/" + part
+                crumbs.append({"name": part, "path": acc, "icon": ""})
+            return crumbs
         if loc == HOME or loc.startswith(HOME + "/"):
             crumbs.append({"name": "Home", "path": HOME, "icon": "user-home"})
             rest = loc[len(HOME):].strip("/")
@@ -1640,7 +1864,7 @@ class Backend(QObject):
     canForward = Property(bool, _can_fwd, notify=locationChanged)
 
     def _can_up(self):
-        return self._location.startswith("/") and self._location != "/"
+        return is_local(self._location) and not is_root(self._location)
     canUp = Property(bool, _can_up, notify=locationChanged)
 
     def _is_home(self):
@@ -1652,12 +1876,16 @@ class Backend(QObject):
     isTrash = Property(bool, _is_trash, notify=locationChanged)
 
     def _is_real(self):
-        return self._location.startswith("/")
+        return is_local(self._location)
     isRealDir = Property(bool, _is_real, notify=locationChanged)
 
     def _home_path(self):
         return HOME
     homePath = Property(str, _home_path, constant=True)
+
+    def _home_url(self):
+        return QUrl.fromLocalFile(HOME).toString()
+    homeUrl = Property(str, _home_url, constant=True)
 
     def _version(self):
         return APP_VERSION
@@ -1683,7 +1911,7 @@ class Backend(QObject):
 
     @Slot(str)
     def navigate(self, loc):
-        loc = (loc or "").strip()
+        loc = np((loc or "").strip().strip('"'))
         if loc.startswith("file://"):
             loc = QUrl(loc).toLocalFile()
         if loc.startswith("~"):
@@ -1691,8 +1919,8 @@ class Backend(QObject):
         if REMOTE_RE.match(loc):
             self._open_remote(loc)
             return
-        if loc.startswith("/"):
-            loc = os.path.normpath(loc)
+        if is_local(loc):
+            loc = np(os.path.normpath(loc))
             if not os.path.isdir(loc):
                 if os.path.exists(loc):
                     self.openPath(loc)
@@ -1722,7 +1950,7 @@ class Backend(QObject):
             self._go(entry)
             return
         loc = entry["loc"]
-        if loc.startswith("/") and not os.path.isdir(loc):
+        if is_local(loc) and not os.path.isdir(loc):
             loc = HOME
         self._go(loc)
         if entry.get("paths") is not None:
@@ -1739,8 +1967,8 @@ class Backend(QObject):
 
     def _rememberable(self, loc):
         """Places worth reopening next time (not network shares, which may be gone)."""
-        if loc.startswith("/"):
-            return not self._remote_root_for(loc) and not loc.startswith(f"/run/user/{os.getuid()}/")
+        if is_local(loc):
+            return not self._remote_root_for(loc) and not loc.startswith(f"/run/user/{UID}/")
         return loc in ("recent:", "recentdirs:", "starred:", "trash:") or loc.startswith("tag:")
 
     def _start_location(self):
@@ -1750,13 +1978,13 @@ class Backend(QObject):
             return HOME
         if last.startswith("tag:"):
             return last if any(t["name"] == last[4:] for t in self.state["tags"]) else HOME
-        if not last.startswith("/"):
+        if not is_local(last):
             return last
         # folder deleted or renamed since: open the nearest folder above it that still exists
         p = last
-        while p != "/" and not (os.path.isdir(p) and os.access(p, os.R_OK | os.X_OK)):
-            p = os.path.dirname(p.rstrip("/")) or "/"
-        return p if p != "/" or last == "/" else HOME
+        while not is_root(p) and not (os.path.isdir(p) and os.access(p, os.R_OK | os.X_OK)):
+            p = parent_dir(p)
+        return p if not is_root(p) or last == p else HOME
 
     def _go(self, loc):
         prev = self._location
@@ -1764,7 +1992,7 @@ class Backend(QObject):
         if self._rememberable(loc):
             self.state["cfg"]["lastLocation"] = loc
             self._dirty.add("cfg:lastLocation")
-            if loc.startswith("/"):
+            if is_local(loc):
                 rd = [p for p in self.state["recentDirs"] if p != loc]
                 self.state["recentDirs"] = ([loc] + rd)[:30]
                 self._dirty.add("rd:")
@@ -1773,12 +2001,12 @@ class Backend(QObject):
         self._search_gen += 1
         self._searching = False
         self._clear_watches()
-        if loc.startswith("/"):
+        if is_local(loc):
             self.watcher.addPath(loc)
         elif loc == "trash:":
-            fdir = os.path.join(TRASH_DIR, "files")
-            if os.path.isdir(fdir):
-                self.watcher.addPath(fdir)
+            for fdir in trash_dirs():
+                if os.path.isdir(fdir):
+                    self.watcher.addPath(fdir)
         self._apply_view(resort=False)
         self._load(keep=False)
         # when going up, select the folder we came from
@@ -1793,7 +2021,7 @@ class Backend(QObject):
             return
         loc = self._location
         try:
-            if loc.startswith("/"):
+            if is_local(loc):
                 entries = self._list_dir(loc)
             elif loc == "recent:":
                 entries = self._list_paths(recent_paths())
@@ -1818,7 +2046,7 @@ class Backend(QObject):
             for e in entries:
                 e["hidden"] = False
         self.files.set_entries(entries, keep_selection=keep)
-        self._watch_images(entries if loc.startswith("/") else [])
+        self._watch_images(entries if is_local(loc) else [])
         if loc == HOME or keep:
             self._scan_quick_access()
         self._update_details()
@@ -1856,7 +2084,7 @@ class Backend(QObject):
     @Slot()
     def up(self):
         if self._can_up():
-            self.navigate(os.path.dirname(self._location.rstrip("/")) or "/")
+            self.navigate(parent_dir(self._location))
 
     @Slot()
     def refresh(self):
@@ -1878,7 +2106,7 @@ class Backend(QObject):
 
     @Slot(str)
     def openPath(self, path):
-        if not path.startswith("/") or os.path.isdir(path):
+        if not is_local(path) or os.path.isdir(path):
             self.navigate(path)
             return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
@@ -1916,7 +2144,7 @@ class Backend(QObject):
         self.files.set_entries([], keep_selection=False)
         self.locationChanged.emit()
         self.busyChanged.emit()
-        base = self._location if self._location.startswith("/") else HOME
+        base = self._location if is_local(self._location) else HOME
         show_hidden = self.files.show_hidden
         threading.Thread(target=self._search_worker, args=(gen, base, query.casefold(), show_hidden),
                          daemon=True).start()
@@ -2000,17 +2228,17 @@ class Backend(QObject):
                "sortKey": self.state.get("sortKey", "name"), "sortDesc": self.state.get("sortDesc", False)}
         fv = self._folder_view() if cfg["perFolderView"] else None
         eff["inheritedFrom"] = ""
-        if cfg["perFolderView"] and cfg["inheritView"] and self._location.startswith("/"):
+        if cfg["perFolderView"] and cfg["inheritView"] and is_local(self._location):
             # subfolders without their own view take it from the nearest customised folder above,
             # layered from the top down so a parent's icon size and a grandparent's sorting both apply
             views = self.state["folderViews"]
-            chain, p = [], os.path.dirname(self._location.rstrip("/")) or "/"
+            chain, p = [], parent_dir(self._location)
             while True:
                 if p in views and views[p]:
                     chain.append(p)
-                if p == "/":
+                if is_root(p):
                     break
-                p = os.path.dirname(p) or "/"
+                p = parent_dir(p)
             for p in reversed(chain):
                 eff.update(views[p])
             if chain:
@@ -2085,7 +2313,7 @@ class Backend(QObject):
 
     def _update_details(self):
         e = self.files.entry(self.files._current) if self.files._sel else None
-        if e is None and self._location.startswith("/") and not self._search_query:
+        if e is None and is_local(self._location) and not self._search_query:
             e = self.make_entry(self._location)
             if e:
                 e["isCurrentFolder"] = True
@@ -2095,7 +2323,7 @@ class Backend(QObject):
             return
         d = dict(e)
         p = e["path"]
-        if not p.startswith("/"):
+        if not is_local(p):
             d.update({"location": "Network", "locationPath": "", "createdText": "—", "dimensions": "",
                       "typeLine": e["mimeComment"], "tags": [], "starred": False, "isCurrentFolder": False,
                       "contains": "", "isRemote": True})
@@ -2174,7 +2402,49 @@ class Backend(QObject):
         return self._cloud
     cloud = Property("QVariantList", _get_cloud, notify=devicesChanged)
 
+    def _scan_devices_win(self):
+        import ctypes
+        devs, net, cloud = [], [], []
+        for v in QStorageInfo.mountedVolumes():
+            try:
+                if not v.isValid() or not v.isReady():
+                    continue
+                root = np(v.rootPath())
+            except Exception:
+                continue
+            if not re.fullmatch(r"[A-Za-z]:/", root):
+                continue
+            try:
+                dtype = ctypes.windll.kernel32.GetDriveTypeW(root)
+            except Exception:
+                dtype = 3
+            total, free = v.bytesTotal(), v.bytesAvailable()
+            label = v.name() or ("Network Drive" if dtype == 4 else "USB Drive" if dtype == 2 else "Local Disk")
+            item = {"name": f"{label} ({root[:2]})", "path": root, "fs": qba_str(v.fileSystemType()),
+                    "device": root[:2], "mounted": True, "removable": dtype in (2, 5),
+                    "canUnmount": dtype in (2, 5),
+                    "icon": "network-server" if dtype == 4 else "drive-removable-media" if dtype in (2, 5) else "drive-harddisk",
+                    "used": (1 - free / total) if total else 0,
+                    "freeText": f"{human_size(free)} free of {human_size(total)}" if total else ""}
+            (net if dtype == 4 else devs).append(item)
+        devs.sort(key=lambda d: d["path"])
+        for label in ("OneDrive", "Dropbox", "Google Drive", "iCloudDrive", "Nextcloud", "MEGA", "Proton Drive"):
+            p = HOME + "/" + label
+            if os.path.isdir(p):
+                cloud.append({"name": "iCloud Drive" if label == "iCloudDrive" else label, "path": p,
+                              "icon": "folder-cloud", "freeText": "", "used": 0})
+        od = np(os.environ.get("OneDrive", ""))
+        if od and os.path.isdir(od) and not any(c["path"] == od for c in cloud):
+            cloud.insert(0, {"name": "OneDrive", "path": od, "icon": "folder-cloud", "freeText": "", "used": 0})
+        changed = (devs != self._devices or cloud != self._cloud or net != self._network)
+        self._devices, self._cloud, self._network = devs, cloud, net
+        if changed:
+            self.devicesChanged.emit()
+
     def _scan_devices(self):
+        if IS_WIN:
+            self._scan_devices_win()
+            return
         devs, net, cloud, by_dev = [], [], [], {}
         for v in QStorageInfo.mountedVolumes():
             try:
@@ -2261,7 +2531,7 @@ class Backend(QObject):
     @Slot()
     def toggleStarSelected(self):
         self._sync_state()
-        paths = self.files.selectedPaths() or ([self._location] if self._location.startswith("/") else [])
+        paths = self.files.selectedPaths() or ([self._location] if is_local(self._location) else [])
         if not paths:
             return
         star = not all(self.is_starred(p) for p in paths)
@@ -2338,7 +2608,7 @@ class Backend(QObject):
     # ---------------- clipboard & file operations
     def _can_paste(self):
         md = QGuiApplication.clipboard().mimeData()
-        return bool(md and md.hasUrls() and self._location.startswith("/"))
+        return bool(md and md.hasUrls() and is_local(self._location))
     canPaste = Property(bool, _can_paste, notify=clipboardChanged)
 
     @Slot(bool)
@@ -2375,7 +2645,7 @@ class Backend(QObject):
 
     @Slot()
     def paste(self):
-        if not self._location.startswith("/"):
+        if not is_local(self._location):
             return
         md = QGuiApplication.clipboard().mimeData()
         if not md or not md.hasUrls():
@@ -2533,31 +2803,26 @@ class Backend(QObject):
                         if in_trash(s):
                             admin.append(s)
                         raise OSError(f"permission denied — {na}")
-                    if s.startswith(os.path.join(TRASH_DIR, "files") + "/"):
-                        info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
-                        if os.path.exists(info):
-                            os.remove(info)
+                    trash_forget(s)
                 elif kind == "restore_to":
                     name, info = trash_original(s)
-                    if os.path.abspath(dest).startswith(os.path.join(TRASH_DIR, "files")):
+                    if in_trash(dest) or any(np(dest) == np(d) for d in trash_dirs()):
                         raise OSError("can't restore into the Trash")
                     target = unique_path(os.path.join(dest, name))
                     shutil.move(s, target)
                     if info and os.path.exists(info):
                         os.remove(info)
-                    done_paths.append(target)
+                    done_paths.append(np(target))
                 elif kind == "restore":
-                    info = os.path.join(TRASH_DIR, "info", os.path.basename(s) + ".trashinfo")
-                    cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
-                    cp.optionxform = str
-                    cp.read(info, encoding="utf-8")
-                    orig = unquote(cp["Trash Info"].get("Path", ""))
+                    d_, top_ = _trash_top(s)
+                    orig, _ts, info = trash_meta(d_, top_) if d_ else ("", 0, None)
                     if not orig:
                         raise OSError("Original location unknown")
                     os.makedirs(os.path.dirname(orig), exist_ok=True)
                     target = unique_path(orig)
                     shutil.move(s, target)
-                    os.remove(info)
+                    if info and os.path.exists(info):
+                        os.remove(info)
                     done_paths.append(target)
             except Cancelled:
                 finish({"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
@@ -2924,7 +3189,7 @@ class Backend(QObject):
 
     @Slot("QVariantList", bool)
     def dropUrls(self, urls, move):
-        if not self._location.startswith("/"):
+        if not is_local(self._location):
             self.errorMessage.emit("Can't drop files here")
             return
         srcs = [QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u) for u in urls]
@@ -2975,6 +3240,9 @@ class Backend(QObject):
     def adminDelete(self, paths):
         """Remove Trash items that belong to another user, via pkexec (KDE asks for the password).
         Restricted to items inside the Trash."""
+        if IS_WIN:
+            self.errorMessage.emit("Windows won't let Harbour delete this — try emptying the Recycle Bin from the desktop")
+            return
         fdir = os.path.join(TRASH_DIR, "files")
         targets = [os.path.abspath(str(p)) for p in paths]
         targets = [p for p in targets if p.startswith(fdir + os.sep) and os.path.dirname(p) == fdir]
@@ -3010,11 +3278,7 @@ class Backend(QObject):
 
     @Slot()
     def emptyTrash(self):
-        fdir = os.path.join(TRASH_DIR, "files")
-        try:
-            paths = [de.path for de in os.scandir(fdir)]
-        except OSError:
-            paths = []
+        paths = [p for p, _o, _t in trash_items()]
         if not paths:
             clean_trash_info()
             self._load(keep=False)
@@ -3058,7 +3322,7 @@ class Backend(QObject):
         return self._new_item(False)
 
     def _new_item(self, folder):
-        if not self._location.startswith("/"):
+        if not is_local(self._location):
             return ""
         target = unique_path(os.path.join(self._location, "New Folder" if folder else "New File.txt"))
         try:
@@ -3077,6 +3341,8 @@ class Backend(QObject):
     # ---------------- open with, terminal, share
     @Slot(str, result="QVariantList")
     def appsFor(self, path):
+        if IS_WIN:
+            return [] if os.path.isdir(path) else [{"id": "__choose__", "name": "Choose an app…", "icon": "application-x-executable"}]
         if os.path.isdir(path):
             mime = "inode/directory"
             names = [mime]
@@ -3109,6 +3375,9 @@ class Backend(QObject):
 
     @Slot(str, str)
     def openWith(self, desktop_id, path):
+        if IS_WIN:
+            subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", path.replace("/", "\\")], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return
         p = find_desktop(desktop_id)
         d = parse_desktop(p) if p else None
         if not d:
@@ -3122,6 +3391,13 @@ class Backend(QObject):
     @Slot(str)
     def openTerminal(self, path):
         path = path if os.path.isdir(path) else os.path.dirname(path)
+        if IS_WIN:
+            win_path = path.replace("/", "\\")
+            if shutil.which("wt"):
+                subprocess.Popen(["wt", "-d", win_path], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            else:
+                subprocess.Popen(["cmd", "/c", "start", "", "powershell", "-NoExit"], cwd=win_path, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return
         for term, args in (("konsole", ["--workdir", path]), ("kitty", ["--directory", path]),
                            ("alacritty", ["--working-directory", path]), ("foot", ["-D", path]),
                            ("gnome-terminal", ["--working-directory", path]), ("xterm", [])):
@@ -3133,11 +3409,16 @@ class Backend(QObject):
     RUN_EXT = {".sh": ["bash"], ".bash": ["bash"], ".zsh": ["zsh"], ".fish": ["fish"],
                ".py": ["python3"], ".pl": ["perl"], ".rb": ["ruby"], ".js": ["node"]}
 
+    WIN_RUN = {".exe": [], ".com": [], ".bat": [], ".cmd": [], ".ps1": ["powershell", "-ExecutionPolicy", "Bypass", "-File"],
+               ".py": ["python"]}
+
     @Slot(str, result=bool)
     def isRunnable(self, path):
         """Programs, scripts and AppImages that make sense to run in a terminal."""
-        if not path.startswith("/") or not os.path.isfile(path):
+        if not is_local(path) or not os.path.isfile(path):
             return False
+        if IS_WIN:
+            return os.path.splitext(path.lower())[1] in self.WIN_RUN
         low = path.lower()
         if low.endswith(".appimage") or os.path.splitext(low)[1] in self.RUN_EXT:
             return True
@@ -3154,6 +3435,17 @@ class Backend(QObject):
     def runInTerminal(self, path):
         """Run a program or script in a terminal that stays open afterwards, so its output can be read."""
         if not os.path.isfile(path):
+            return
+        if IS_WIN:
+            ext = os.path.splitext(path.lower())[1]
+            if ext not in self.WIN_RUN:
+                self.errorMessage.emit("This file isn't a program or script")
+                return
+            wp = path.replace("/", "\\")
+            line = subprocess.list2cmdline(self.WIN_RUN[ext] + [wp])
+            folder = os.path.dirname(wp)
+            # cmd /k keeps the window open afterwards so the output can be read
+            subprocess.Popen(["cmd", "/c", "start", "", "cmd", "/k", line], cwd=folder, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             return
         folder = os.path.dirname(path)
         ext = os.path.splitext(path.lower())[1]
@@ -3286,7 +3578,7 @@ class Backend(QObject):
                 if e:
                     e["name"], e["iconName"], e["mimeComment"] = d["name"], "network-server", "Mounted share"
                     entries.append(e)
-            gvfs = f"/run/user/{os.getuid()}/gvfs"
+            gvfs = f"/run/user/{UID}/gvfs"
             try:
                 for de in os.scandir(gvfs):
                     e = self.make_entry(de.path)
@@ -3535,7 +3827,7 @@ class Backend(QObject):
             path = p.get("path", "")
             ok = path == "trash:" or os.path.isdir(path)
             out.append({"name": p.get("name") or os.path.basename(path.rstrip("/")) or path, "path": path,
-                        "kind": place_kind(path), "icon": self._folder_icon(path) if path.startswith("/") else "user-trash",
+                        "kind": place_kind(path), "icon": self._folder_icon(path) if is_local(path) else "user-trash",
                         "missing": not ok})
         return out
     pinned = Property("QVariantList", _get_pinned, notify=pinnedChanged)   # the editable "Places" list
@@ -3552,7 +3844,8 @@ class Backend(QObject):
         added = 0
         for u in items:
             p = QUrl(u).toLocalFile() if str(u).startswith("file:") else str(u)
-            p = p.rstrip("/") or "/"
+            p = np(p)
+            p = p if is_root(p) else (p.rstrip("/") or "/")
             if os.path.isdir(p) and p not in have:
                 at = next((i for i, x in enumerate(places) if x["path"] == "trash:"), len(places))
                 places.insert(at, {"path": p, "name": os.path.basename(p) or p})
@@ -3720,6 +4013,17 @@ class Backend(QObject):
 
     @Slot(str, str, bool)
     def unmountDevice(self, dev, mountpoint, power_off):
+        if IS_WIN:
+            if self._location == mountpoint or self._location.startswith(mountpoint):
+                self.navigate(HOME)
+            self._clear_watches()
+            drive = mountpoint[:2] + "\\"
+            ps = ("(New-Object -ComObject Shell.Application).Namespace(17).ParseName('" + drive +
+                  "').InvokeVerb('Eject')")
+            subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self.infoMessage.emit("Ejecting " + mountpoint[:2] + " — wait for Windows to say it's safe to remove")
+            QTimer.singleShot(2500, self._scan_devices)
+            return
         if mountpoint and mountpoint != "/" and (self._location == mountpoint or self._location.startswith(mountpoint + "/")):
             self.navigate(HOME)
         self._clear_watches()
@@ -3730,7 +4034,7 @@ class Backend(QObject):
                 self.infoMessage.emit("Safe to remove")
             else:
                 self.infoMessage.emit("Unmounted")
-            if self._location.startswith("/"):
+            if is_local(self._location):
                 self.watcher.addPath(self._location)
         self._run_udisks(["unmount", "-b", dev], ok, "Unmount failed — is something still using it?")
 
@@ -3752,8 +4056,12 @@ class Backend(QObject):
     appIcon = Property(str, _get_app_icon, constant=True)
 
     def _get_app_dir(self):
-        return os.path.dirname(os.path.abspath(__file__))
+        return APP_DIR
     appDir = Property(str, _get_app_dir, constant=True)
+
+    def _is_windows(self):
+        return IS_WIN
+    isWindows = Property(bool, _is_windows, constant=True)
 
     @Slot()
     def checkForUpdates(self):
@@ -3779,7 +4087,11 @@ class Backend(QObject):
             if m:
                 tag = unquote(m.group(1))
                 asset = f"https://github.com/{repo}/releases/download/{tag}/{APP_ID}.zip"
-                if not url_exists(asset):
+                if FROZEN:
+                    asset = f"https://github.com/{repo}/releases/download/{tag}/Harbour-Setup.exe"
+                    if not url_exists(asset):
+                        asset = ""
+                elif not url_exists(asset):
                     asset = f"https://github.com/{repo}/archive/refs/tags/{tag}.zip"
                 candidates.append({"version": tag.lstrip("vV"), "notes": "", "published": "",
                                    "url": f"https://github.com/{repo}/releases/tag/{tag}",
@@ -3793,8 +4105,9 @@ class Backend(QObject):
         except Exception as ex:
             self._updResult.emit({"state": "error", "message": f"Couldn't reach GitHub: {getattr(ex, 'reason', None) or ex}"})
             return
-        # 2) newest code on the main branch (may lag a few minutes behind a push)
-        for branch in ("main", "master"):
+        # 2) newest code on the main branch (may lag a few minutes behind a push) — not for the
+        #    packaged Windows app, which can only take a built installer
+        for branch in (() if FROZEN else ("main", "master")):
             try:
                 with http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/{APP_ID}.py") as r:
                     head = r.read(8192).decode("utf-8", "ignore")
@@ -3853,6 +4166,23 @@ class Backend(QObject):
 
     def _install_worker(self, app_dir, info):
         try:
+            if FROZEN:
+                # download the installer; it runs (quietly) when Harbour restarts
+                dest = os.path.join(tempfile.gettempdir(), "Harbour-Setup.exe")
+                with http_get(info["zip"], timeout=60) as r, open(dest, "wb") as f:
+                    total = int(r.headers.get("Content-Length") or 0)
+                    done = 0
+                    while True:
+                        chunk = r.read(65536)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            self._updProgress.emit(min(1.0, done / total))
+                self._pending_installer = dest
+                self._updResult.emit(dict(info, state="installed"))
+                return
             if os.path.isdir(os.path.join(app_dir, ".git")):
                 r = subprocess.run(["git", "-C", app_dir, "pull", "--ff-only"], capture_output=True,
                                    text=True, timeout=180)
@@ -3903,6 +4233,8 @@ class Backend(QObject):
 
     def _post_update(self, app_dir):
         """Keep the menu icon and launcher in sync after an in-app update."""
+        if IS_WIN:
+            return
         try:
             svg = os.path.join(app_dir, APP_ID + ".svg")
             if os.path.isfile(svg):
@@ -3921,8 +4253,18 @@ class Backend(QObject):
 
     @Slot()
     def restartApp(self):
+        if FROZEN:
+            self._save_state()
+            inst = getattr(self, "_pending_installer", "")
+            if inst and os.path.isfile(inst):
+                # the installer replaces the app and starts it again when it's done
+                subprocess.Popen([inst, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
+            else:
+                QProcess.startDetached(sys.executable, [self._location] if is_local(self._location) else [])
+            QGuiApplication.quit()
+            return
         args = [os.path.abspath(__file__)]
-        if self._location.startswith("/"):
+        if is_local(self._location):
             args.append(self._location)
         self._save_state()
         QProcess.startDetached(sys.executable, args)
@@ -3961,7 +4303,7 @@ class Backend(QObject):
         self.infoMessage.emit("Opening in your browser — the link is also on your clipboard")
 
 
-SOCKET_NAME = f"harbour-{os.getuid()}"
+SOCKET_NAME = f"harbour-{UID if not IS_WIN else os.environ.get('USERNAME', 'user')}"
 
 
 def hand_off_to_running(start):
@@ -3983,7 +4325,7 @@ def hand_off_to_running(start):
 
 def apply_kde_icon_theme():
     """When not running under the Plasma platform theme, pick up the user's icon theme."""
-    if QIcon.themeName() and QIcon.themeName() != "hicolor":
+    if IS_WIN or (QIcon.themeName() and QIcon.themeName() != "hicolor"):
         return
     kg = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "kdeglobals")
     cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
@@ -3995,15 +4337,112 @@ def apply_kde_icon_theme():
     QIcon.setThemeName(theme)
 
 
+def run_selftest(app, engine, backend):
+    """--selftest: load the whole interface off-screen, click through the main views and fail on
+    any QML error. Used by the automatic builds on Linux and Windows."""
+    import traceback
+    from PySide6.QtCore import QMetaObject, Q_ARG
+    problems = []
+    root = engine.rootObjects()[0] if engine.rootObjects() else None
+    if root is None:
+        print("SELFTEST FAIL: the window did not load")
+        return 1
+    tmp = tempfile.mkdtemp(prefix="harbour-selftest-")
+    try:
+        os.makedirs(os.path.join(tmp, "Folder A", "inner"))
+        for n in ("notes.txt", "photo.png", "archive.zip", "script.sh" if not IS_WIN else "tool.bat"):
+            open(os.path.join(tmp, n), "w").write("x")
+
+        def spin(ms=300):
+            end = time.monotonic() + ms / 1000
+            while time.monotonic() < end:
+                app.processEvents()
+                time.sleep(0.01)
+
+        steps = [
+            ("open temp folder", lambda: backend.navigate(tmp)),
+            ("details view", lambda: backend.setCfg("viewMode", "list")),
+            ("icon view", lambda: backend.setCfg("viewMode", "grid")),
+            ("details view again", lambda: backend.setCfg("viewMode", "list")),
+            ("select a file", lambda: backend.files.selectPath(np(os.path.join(tmp, "notes.txt")))),
+            ("show details pane", lambda: backend.setCfg("showDetails", True)),
+            ("search", lambda: backend.search("note")),
+            ("edit address bar", lambda: QMetaObject.invokeMethod(root, "editLocation")),
+            ("clear search", lambda: QMetaObject.invokeMethod(root, "clearSearch")),
+            ("into a folder", lambda: backend.navigate(os.path.join(tmp, "Folder A"))),
+            ("back", backend.back),
+            ("up", backend.up),
+            ("home", lambda: backend.navigate(HOME)),
+            ("trash", lambda: backend.navigate("trash:")),
+            ("network", lambda: backend.navigate("network:")),
+            ("recent", lambda: backend.navigate("recent:")),
+            ("light theme", lambda: backend.setCfg("theme", "Light")),
+            ("dark theme", lambda: backend.setCfg("theme", "Dark Grey")),
+        ]
+        for name, fn in steps:
+            try:
+                fn()
+            except Exception:
+                problems.append(f"{name}: " + traceback.format_exc().strip().splitlines()[-1])
+            spin()
+        # the copy/move/trash engine on this system
+        src = np(os.path.join(tmp, "notes.txt"))
+        dst = np(os.path.join(tmp, "Folder A"))
+        backend.dropUrlsTo([src], dst, "copy")
+        for _ in range(200):
+            spin(20)
+            if not backend.busy:
+                break
+        if not os.path.exists(os.path.join(dst, "notes.txt")):
+            problems.append("copy: the file did not arrive")
+        spin(300)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    errors = [m for m in SELFTEST_LOG if any(k in m for k in (".qml", ".js:", "ReferenceError", "TypeError",
+                                                              "Unable to assign", "is not defined", "Cannot"))]
+    for m in errors + problems:
+        print("SELFTEST PROBLEM:", m)
+    summary = f"SELFTEST {'FAIL' if errors or problems else 'OK'}: {len(errors)} QML messages, {len(problems)} step problems"
+    print(summary)
+    out = os.environ.get("HARBOUR_SELFTEST_OUT")
+    if out:     # the packaged Windows app has no console, so the build reads the report from a file
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("\n".join(["SELFTEST PROBLEM: " + m for m in errors + problems] + SELFTEST_LOG[-200:] + [summary]) + "\n")
+    return 1 if errors or problems else 0
+
+
+SELFTEST_LOG = []
+
+
 def main():
+    selftest = "--selftest" in sys.argv
+    if selftest:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        os.environ.setdefault("QT_QUICK_BACKEND", "software")
+        from PySide6.QtCore import qInstallMessageHandler
+
+        def handler(mode, ctx, msg):
+            SELFTEST_LOG.append(msg)
+            sys.stderr.write(msg + "\n")
+        qInstallMessageHandler(handler)
     QGuiApplication.setApplicationName("Harbour")
     QGuiApplication.setOrganizationName(APP_ID)
     QGuiApplication.setDesktopFileName(APP_ID)
     QQuickWindow.setDefaultAlphaBuffer(True)
-    app = QGuiApplication(sys.argv)
+    if IS_WIN:
+        # the Windows shell icons come from the widgets module
+        from PySide6.QtWidgets import QApplication
+        app = QApplication(sys.argv)
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("flesheatingbug.harbour")
+        except Exception:
+            pass
+    else:
+        app = QGuiApplication(sys.argv)
     # the window decides when to quit, so a running copy/move can finish after it closes
     app.setQuitOnLastWindowClosed(False)
-    icon_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), APP_ID + ".svg")
+    icon_file = os.path.join(APP_DIR, APP_ID + ".svg")
     app.setWindowIcon(QIcon(icon_file) if os.path.exists(icon_file) else QIcon.fromTheme("system-file-manager"))
     QQuickStyle.setStyle("Basic")
     apply_kde_icon_theme()
@@ -4011,10 +4450,10 @@ def main():
     start = None
     for a in sys.argv[1:]:
         if not a.startswith("-"):
-            start = QUrl(a).toLocalFile() if a.startswith("file:") else os.path.abspath(os.path.expanduser(a))
+            start = np(QUrl(a).toLocalFile() if a.startswith("file:") else os.path.abspath(os.path.expanduser(a)))
             break
 
-    if hand_off_to_running(start):
+    if not selftest and hand_off_to_running(start):
         sys.exit(0)
 
     backend = Backend(start)
@@ -4023,8 +4462,10 @@ def main():
     ctx = engine.rootContext()
     ctx.setContextProperty("fm", backend)
     ctx.setContextProperty("files", backend.files)
-    qml = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qml", "Main.qml")
+    qml = os.path.join(APP_DIR, "qml", "Main.qml")
     engine.load(QUrl.fromLocalFile(qml))
+    if selftest:
+        sys.exit(run_selftest(app, engine, backend))
     if not engine.rootObjects():
         sys.exit(1)
     sys.exit(app.exec())

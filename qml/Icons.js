@@ -95,3 +95,7 @@ function placeGlyph(kind) {
     default: return folder
     }
 }
+
+
+// a real file or folder path (/home/…, C:/Users/…, //server/share) rather than a place like trash:
+function isLocal(p) { return /^(\/|[A-Za-z]:\/)/.test(String(p || "")) }
