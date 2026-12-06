@@ -5452,6 +5452,27 @@ def run_selftest(app, engine, backend):
                     problems.append("trash: restore did not bring the file back")
                 if os.path.exists(hit[0]["path"]):
                     problems.append("trash: the restored item is still in the Trash")
+        shot = os.environ.get("HARBOUR_SELFTEST_SHOT")
+        if shot:     # a picture of the window, for checking the layout
+            try:
+                root.setWidth(1100)
+                root.setHeight(700)
+                backend.navigate(tmp)
+                backend.setCfg("viewMode", "list")
+                spin(800)
+                root.grabWindow().save(shot + "-list.png")
+                backend.navigate(tmp)
+                backend.search("note")
+                spin(800)
+                QMetaObject.invokeMethod(root, "editLocation")
+                spin(500)
+                root.grabWindow().save(shot + "-search.png")
+                QMetaObject.invokeMethod(root, "clearSearch")
+                root.setWidth(760)
+                spin(600)
+                root.grabWindow().save(shot + "-narrow.png")
+            except Exception as ex:
+                problems.append(f"screenshot: {ex}")
         # right-click actions: your own, an app's (KDE service menu / Windows registry), the menus
         try:
             from PySide6.QtCore import QObject as _QO
@@ -5513,27 +5534,6 @@ def run_selftest(app, engine, backend):
             spin()
         except Exception as ex:
             problems.append(f"context menu: {ex}")
-        shot = os.environ.get("HARBOUR_SELFTEST_SHOT")
-        if shot:     # a picture of the window, for checking the layout
-            try:
-                root.setWidth(1100)
-                root.setHeight(700)
-                backend.navigate(tmp)
-                backend.setCfg("viewMode", "list")
-                spin(800)
-                root.grabWindow().save(shot + "-list.png")
-                backend.navigate(tmp)
-                backend.search("note")
-                spin(800)
-                QMetaObject.invokeMethod(root, "editLocation")
-                spin(500)
-                root.grabWindow().save(shot + "-search.png")
-                QMetaObject.invokeMethod(root, "clearSearch")
-                root.setWidth(760)
-                spin(600)
-                root.grabWindow().save(shot + "-narrow.png")
-            except Exception as ex:
-                problems.append(f"screenshot: {ex}")
         if IS_WIN:
             # drive letters: crumbs, going up, the drive list
             try:
