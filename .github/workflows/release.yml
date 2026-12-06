@@ -30,11 +30,14 @@ jobs:
           sudo apt-get install -y -qq fonts-noto-core >/dev/null || true
           mkdir -p shots
           HARBOUR_SELFTEST_SHOT=shots/harbour python harbour.py --selftest
-      - uses: actions/upload-artifact@v4
+      - name: Keep the screenshots on the ci-shots branch
         if: always()
-        with:
-          name: screenshots
-          path: shots/
+        run: |
+          cd shots && [ -n "$(ls -A)" ] || exit 0
+          git init -q && git checkout -q -b ci-shots
+          git -c user.name=ci -c user.email=ci@localhost add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "screenshots ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
   build-windows:
     runs-on: windows-latest

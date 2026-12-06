@@ -515,7 +515,7 @@ ApplicationWindow {
                                 anchors.centerIn: parent
                                 spacing: 6
                                 Glyph { d: Ic.doc; size: 15; color: insideChip.on ? win.t.accentText : win.t.sub; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: "Inside files"; color: insideChip.on ? win.t.accentText : win.t.sub; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                                Text { visible: crumbBar.width > 460; text: "Inside files"; color: insideChip.on ? win.t.accentText : win.t.sub; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
                             }
                             MouseArea {
                                 id: insideMa
