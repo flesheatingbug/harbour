@@ -100,3 +100,5 @@ function placeGlyph(kind) {
 // a real file or folder path (/home/…, C:/Users/…, //server/share) rather than a place like trash:
 function isLocal(p) { return /^(\/|[A-Za-z]:\/)/.test(String(p || "")) }
 var more = "M5.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M16.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0"
+var newTab = "M3.5 19.5v-13h7l1.5 2.5h8.5v10.5z M15 11.5v5 M12.5 14h5"
+var chevLeft = "M14 7l-5 5 5 5"

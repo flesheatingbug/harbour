@@ -16,6 +16,8 @@ Rectangle {
     property bool acceptDrops: false
     property string actionGlyph: ""
     property string actionTip: ""
+    // middle-click opens this place in a new tab
+    property string tabPath: ""
     signal clicked()
     signal rightClicked()
     signal actionClicked()
@@ -94,8 +96,12 @@ Rectangle {
         id: ma
         anchors.fill: parent
         hoverEnabled: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onClicked: (m) => m.button === Qt.RightButton ? si.rightClicked() : si.clicked()
+        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+        onClicked: (m) => {
+            if (m.button === Qt.MiddleButton) { if (si.tabPath !== "") fm.openTab(si.tabPath, false) }
+            else if (m.button === Qt.RightButton) si.rightClicked()
+            else si.clicked()
+        }
     }
     Rectangle {
         visible: si.actionGlyph !== "" && (ma.containsMouse || actMa.containsMouse || si.active)

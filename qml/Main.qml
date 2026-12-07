@@ -27,6 +27,9 @@ ApplicationWindow {
     // true only while a text box has the keyboard (search, address bar, rename, dialogs…)
     readonly property bool typing: activeFocusItem !== null && activeFocusItem !== undefined
                                    && activeFocusItem.cursorPosition !== undefined
+    // tabs: the tab bar sits above the top bar (always, or only with two or more tabs)
+    readonly property bool tabBarShown: c.tabBar !== "multi" || fm.tabs.length > 1
+    readonly property bool winButtonsInTop: c.customTitlebar === true && !tabBarShown
     readonly property bool gridMode: fm.view.viewMode !== "list"
     readonly property int gridCols: grid.cellWidth > 0 ? Math.max(1, Math.floor(grid.width / grid.cellWidth)) : 1
 
@@ -307,7 +310,7 @@ ApplicationWindow {
     function onItemClicked(index, m, isDir, path) {
         focusFiles()
         if (m.button === Qt.RightButton) { files.ensureSelected(index); openItemMenu(); return }
-        if (m.button === Qt.MiddleButton) { if (isDir) fm.navigate(path); return }
+        if (m.button === Qt.MiddleButton) { if (isDir) fm.openTab(path, false); return }
         var ctrl = !!(m.modifiers & Qt.ControlModifier), shift = !!(m.modifiers & Qt.ShiftModifier)
         files.click(index, ctrl, shift)
         if (c.singleClick === true && !ctrl && !shift) fm.activate(index)
@@ -354,10 +357,18 @@ ApplicationWindow {
             // ---------------- title bar: navigation and one bar for both the address and search,
             // like a web browser: type a path (/, ~, smb://…) and press Enter to go there,
             // type anything else to search this folder
+            TabStrip {
+                id: tabStrip
+                w: win
+                visible: win.tabBarShown
+                Layout.fillWidth: true
+                Layout.preferredHeight: 42
+            }
+
             Item {
                 id: titleBar
                 Layout.fillWidth: true
-                Layout.preferredHeight: 72
+                Layout.preferredHeight: win.tabBarShown ? 60 : 72
                 DragHandler { target: null; grabPermissions: PointerHandler.TakeOverForbidden; onActiveChanged: if (active && win.c.customTitlebar) win.startSystemMove() }
                 TapHandler { onDoubleTapped: if (win.c.customTitlebar) win.toggleMax() }
                 TapHandler { acceptedButtons: Qt.RightButton; onTapped: topBarMenu.popup() }
@@ -639,11 +650,11 @@ ApplicationWindow {
                             }
                         }
 
-                        Rectangle { visible: win.c.customTitlebar === true; implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
+                        Rectangle { visible: win.winButtonsInTop; implicitWidth: 1; implicitHeight: 22; color: win.t.line; Layout.leftMargin: 6; Layout.rightMargin: 6 }
 
-                        IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.min; implicitWidth: 44; tip: "Minimize"; onClicked: win.showMinimized() }
-                        IconBtn { visible: win.c.customTitlebar === true; glyph: win.maxed ? Ic.restore : Ic.max; glyphSize: 18; implicitWidth: 44; tip: win.maxed ? "Restore" : "Maximize"; onClicked: win.toggleMax() }
-                        IconBtn { visible: win.c.customTitlebar === true; glyph: Ic.close; implicitWidth: 44; danger: true; tip: "Close"; onClicked: win.close() }
+                        IconBtn { visible: win.winButtonsInTop; glyph: Ic.min; implicitWidth: 44; tip: "Minimize"; onClicked: win.showMinimized() }
+                        IconBtn { visible: win.winButtonsInTop; glyph: win.maxed ? Ic.restore : Ic.max; glyphSize: 18; implicitWidth: 44; tip: win.maxed ? "Restore" : "Maximize"; onClicked: win.toggleMax() }
+                        IconBtn { visible: win.winButtonsInTop; glyph: Ic.close; implicitWidth: 44; danger: true; tip: "Close"; onClicked: win.close() }
                 }
             }
 
@@ -718,6 +729,7 @@ ApplicationWindow {
                                     implicitHeight: 40
                                     acceptDrops: modelData.missing !== true
                                     active: fm.location === modelData.path && (modelData.kind !== "home" || fm.searchQuery === "")
+                                    tabPath: modelData.missing === true ? "" : modelData.path
                                     onClicked: fm.navigate(modelData.path)
                                     onFilesDropped: (urls) => modelData.kind === "trash" ? fm.trashPaths(urls) : win.handleDrop(urls, modelData.path)
                                     onRightClicked: { placeMenu.place = modelData; placeMenu.popup() }
@@ -763,9 +775,9 @@ ApplicationWindow {
                                 text: "Recent"; color: win.t.sub; font.pixelSize: 13; font.weight: Font.DemiBold
                                 Layout.leftMargin: 14; Layout.topMargin: 12; Layout.bottomMargin: 2
                             }
-                            SideItem { visible: win.c.sbRecent === true; label: "Recent Files"; glyph: Ic.clock; implicitHeight: 40; active: fm.location === "recent:"; onClicked: fm.navigate("recent:") }
-                            SideItem { visible: win.c.sbRecent === true; label: "Recent Locations"; glyph: Ic.recentFolder; implicitHeight: 40; active: fm.location === "recentdirs:"; onClicked: fm.navigate("recentdirs:") }
-                            SideItem { visible: win.c.sbStarred === true; label: "Starred"; glyph: Ic.star; implicitHeight: 40; active: fm.location === "starred:"; onClicked: fm.navigate("starred:") }
+                            SideItem { visible: win.c.sbRecent === true; label: "Recent Files"; glyph: Ic.clock; implicitHeight: 40; active: fm.location === "recent:"; tabPath: "recent:"; onClicked: fm.navigate("recent:") }
+                            SideItem { visible: win.c.sbRecent === true; label: "Recent Locations"; glyph: Ic.recentFolder; implicitHeight: 40; active: fm.location === "recentdirs:"; tabPath: "recentdirs:"; onClicked: fm.navigate("recentdirs:") }
+                            SideItem { visible: win.c.sbStarred === true; label: "Starred"; glyph: Ic.star; implicitHeight: 40; active: fm.location === "starred:"; tabPath: "starred:"; onClicked: fm.navigate("starred:") }
 
 
                             Text {
@@ -805,6 +817,7 @@ ApplicationWindow {
                                     themeIcon: modelData.icon
                                     acceptDrops: true
                                     active: fm.location === modelData.path
+                                    tabPath: modelData.path
                                     onClicked: fm.navigate(modelData.path)
                                     onFilesDropped: (urls) => win.handleDrop(urls, modelData.path)
                                 }
@@ -1866,6 +1879,12 @@ ApplicationWindow {
     GMenu {
         id: itemMenu
         GMenuItem { glyph: Ic.folderOpen; text: win.menuPaths.length > 1 ? "Open " + win.menuPaths.length + " items" : "Open"; onTriggered: fm.openSelected() }
+        GMenuItem {
+            glyph: Ic.newTab
+            text: win.menuPaths.length > 1 ? "Open in New Tabs" : "Open in New Tab"
+            visible: win.menuEntry.isDir === true && win.menuPaths.length <= 10
+            onTriggered: win.menuPaths.forEach(p => fm.openTab(p, false))
+        }
         GMenu {
             id: owSub
             title: "Open With"
@@ -2036,8 +2055,9 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.refresh; text: "Refresh"; onTriggered: fm.refresh() }
         GSep {}
         GMenuItem { glyph: Ic.pin; text: fm.pinned.length >= 0 && fm.isPinned(fm.location) ? "Remove from Places" : "Add to Places"; onTriggered: fm.isPinned(fm.location) ? fm.unpin(fm.location) : fm.pinPaths([fm.location]) }
+        GMenuItem { glyph: Ic.newTab; text: "Duplicate Tab"; onTriggered: fm.duplicateTab() }
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; onTriggered: fm.openTerminal(fm.location) }
-        GMenuItem { glyph: Ic.folderOpen; text: "Open in Dolphin"; onTriggered: fm.openInDolphin(fm.location) }
+        GMenuItem { glyph: Ic.folderOpen; text: fm.isWindows ? "Open in File Explorer" : "Open in Dolphin"; onTriggered: fm.openInDolphin(fm.location) }
         GMenuItem { glyph: Ic.link; text: "Copy Location"; onTriggered: fm.copyText(fm.location) }
         GSep {}
         GMenuItem { glyph: Ic.info; text: "Properties"; onTriggered: win.showProperties(fm.location) }
@@ -2118,7 +2138,7 @@ ApplicationWindow {
         id: netBgMenu
         GMenuItem { glyph: Ic.plus; text: "Connect to Server…"; onTriggered: win.openConnect("") }
         GMenuItem { glyph: Ic.refresh; text: "Look Again"; onTriggered: fm.refresh() }
-        GMenuItem { glyph: Ic.folderOpen; text: "Browse in Dolphin"; onTriggered: fm.openInDolphin("remote:/") }
+        GMenuItem { glyph: Ic.folderOpen; text: fm.isWindows ? "Browse in File Explorer" : "Browse in Dolphin"; onTriggered: fm.openInDolphin("remote:/") }
     }
 
     GMenu {
@@ -2139,6 +2159,7 @@ ApplicationWindow {
         property var place: ({})
         readonly property bool real: Ic.isLocal(place.path)
         GMenuItem { glyph: Ic.folderOpen; text: "Open"; onTriggered: fm.navigate(placeMenu.place.path) }
+        GMenuItem { glyph: Ic.newTab; text: "Open in New Tab"; visible: placeMenu.place.missing !== true; onTriggered: fm.openTab(placeMenu.place.path, true) }
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: placeMenu.real; onTriggered: fm.openTerminal(placeMenu.place.path) }
         GMenuItem {
             glyph: Ic.deleteForever; danger: true; text: "Empty Trash…"
@@ -2615,7 +2636,22 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+2"; onActivated: fm.setView("viewMode", "list") }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: fm.setView("zoom", Math.min(160, win.zoom + 8)) }
     Shortcut { sequence: "Ctrl+-"; onActivated: fm.setView("zoom", Math.max(40, win.zoom - 8)) }
-    Shortcut { sequence: "Ctrl+W"; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: fm.tabs.length > 1 ? fm.closeTab(fm.currentTab) : win.close() }
+    Shortcut { sequence: "Ctrl+T"; onActivated: fm.newTab(fm.isRealDir ? fm.location : "") }
+    Shortcut { sequence: "Ctrl+Shift+T"; enabled: fm.canReopenTab; onActivated: fm.reopenClosedTab() }
+    Shortcut { sequences: ["Ctrl+Tab", "Ctrl+PgDown"]; onActivated: fm.cycleTab(1) }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]; onActivated: fm.cycleTab(-1) }
+    Shortcut { sequence: "Ctrl+Shift+PgDown"; onActivated: fm.moveTab(fm.currentTab, fm.currentTab + 1) }
+    Shortcut { sequence: "Ctrl+Shift+PgUp"; onActivated: fm.moveTab(fm.currentTab, fm.currentTab - 1) }
+    Shortcut { sequence: "Alt+1"; onActivated: fm.switchTab(0) }
+    Shortcut { sequence: "Alt+2"; onActivated: fm.switchTab(1) }
+    Shortcut { sequence: "Alt+3"; onActivated: fm.switchTab(2) }
+    Shortcut { sequence: "Alt+4"; onActivated: fm.switchTab(3) }
+    Shortcut { sequence: "Alt+5"; onActivated: fm.switchTab(4) }
+    Shortcut { sequence: "Alt+6"; onActivated: fm.switchTab(5) }
+    Shortcut { sequence: "Alt+7"; onActivated: fm.switchTab(6) }
+    Shortcut { sequence: "Alt+8"; onActivated: fm.switchTab(7) }
+    Shortcut { sequence: "Alt+9"; onActivated: fm.switchTab(fm.tabs.length - 1) }
     Shortcut { sequence: "Left"; enabled: !win.typing; onActivated: files.moveCurrent(-1, false) }
     Shortcut { sequence: "Right"; enabled: !win.typing; onActivated: files.moveCurrent(1, false) }
     Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? -win.gridCols : -1, false) }

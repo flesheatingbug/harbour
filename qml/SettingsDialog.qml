@@ -268,6 +268,12 @@ GDialog {
                         }
                         GSwitch { text: "Blue folder icons"; desc: "Use the built-in folders instead of your icon theme's"; checked: dlg.c.builtinFolders === true; onToggled: (on) => fm.setCfg("builtinFolders", on) }
                         GSwitch { text: "Details pane"; desc: "Preview and information about the selected item"; checked: dlg.c.showDetails === true; onToggled: (on) => fm.setCfg("showDetails", on) }
+                        GSwitch {
+                            text: "Always show the tab bar"
+                            desc: "Off: the tab bar only appears when two or more tabs are open"
+                            checked: dlg.c.tabBar !== "multi"
+                            onToggled: (on) => fm.setCfg("tabBar", on ? "always" : "multi")
+                        }
                         GSwitch { text: "Custom title bar"; desc: "Harbour' own title bar with search. Turn off to use KWin's window decoration"; checked: dlg.c.customTitlebar === true; onToggled: (on) => fm.setCfg("customTitlebar", on) }
                         GSwitch { text: "Rounded window corners"; visible: dlg.c.customTitlebar === true; checked: dlg.c.roundedCorners === true; onToggled: (on) => fm.setCfg("roundedCorners", on) }
                     }
@@ -300,7 +306,7 @@ GDialog {
                             onPicked: (v) => fm.setCfg("dropAction", v)
                         }
                         GSwitch {
-                            text: "Reopen the last folder"
+                            text: "Reopen the last folder and tabs"
                             desc: "Start where you left off when Harbour was closed. Off: always start in Home"
                             checked: dlg.c.reopenLast === true
                             onToggled: (on) => fm.setCfg("reopenLast", on)
@@ -748,7 +754,14 @@ GDialog {
                         KeyRow { label: "Terminal here"; keys: "F4" }
                         KeyRow { label: "Settings"; keys: "Ctrl+," }
                         KeyRow { label: "This list"; keys: "F1" }
-                        KeyRow { label: "Close window"; keys: "Ctrl+W" }
+                        GroupLabel { text: "Tabs" }
+                        KeyRow { label: "New tab"; keys: "Ctrl+T" }
+                        KeyRow { label: "Close tab (the window, if it's the last)"; keys: "Ctrl+W" }
+                        KeyRow { label: "Reopen closed tab"; keys: "Ctrl+Shift+T" }
+                        KeyRow { label: "Next / previous tab"; keys: "Ctrl+Tab  /  Ctrl+Shift+Tab" }
+                        KeyRow { label: "Go to tab 1–8 / last tab"; keys: "Alt+1…8  /  Alt+9" }
+                        KeyRow { label: "Move tab left / right"; keys: "Ctrl+Shift+PgUp  /  PgDn" }
+                        KeyRow { label: "Open folder in a new tab"; keys: "Middle-click" }
                     }
 
                     // ======== About

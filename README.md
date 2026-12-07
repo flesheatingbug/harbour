@@ -63,7 +63,8 @@ Uninstall: `./install.sh --uninstall`
 - **Editable sidebar**: Places (Home, Desktop, Documents, Downloads, Music, Pictures, Videos, Trash), Remote, Recent Files / Recent Locations, Devices and Tags. Drag folders onto “Places” to add them; right-click to rename, reorder or remove; or edit everything in Settings › Sidebar
 - **Customisable toolbar**: pick and order the buttons next to the address bar in Settings › Toolbar
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
-- **Reopens where you left off**: Harbour starts in the last folder you had open (Settings › Behaviour › Reopen the last folder)
+- **Tabs**, like a web browser: Ctrl+T or + for a new tab, middle-click a folder or place to open it in a new tab, drag tabs to reorder, middle-click or × to close, Ctrl+Shift+T to reopen. Each tab keeps its own Back/Forward history. The tab bar can be shown only when two or more tabs are open (Settings › Appearance)
+- **Reopens where you left off**: Harbour starts in the last folder and tabs you had open (Settings › Behaviour › Reopen the last folder and tabs)
 - **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
 - **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)
 - **Select with the mouse**: like Dolphin, drag from anywhere except an item's icon or name to draw a selection box (hold Ctrl to add to the selection); Ctrl+click and Shift+click too

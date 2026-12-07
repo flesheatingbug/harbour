@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -126,6 +126,8 @@ DEFAULT_CFG = {
     "roundedCorners": True, "winW": 1400, "winH": 840, "maximized": False,
     "singleClick": False, "dropAction": "ask", "foldersFirst": True, "startIn": "home", "reopenLast": True,
     "lastLocation": "", "showQuickAccess": True,
+    "lastTabs": [], "lastTab": 0,  # tabs to reopen next time (with reopenLast)
+    "tabBar": "always",            # tab bar: "always" or "multi" (only with two or more tabs)
     "sbRecent": True, "sbStarred": True, "sbNetwork": True, "sbPinned": True, "sbCloud": True,
     "sbTags": True, "sbUnmounted": True,
     "autoCheckUpdates": True, "updateRepo": DEFAULT_REPO, "perFolderView": True,
@@ -1990,6 +1992,7 @@ class Backend(QObject):
     updateChanged = Signal()
     viewChanged = Signal()
     conflictChanged = Signal()
+    tabsChanged = Signal()
 
     _searchBatch = Signal(int, object)
     _searchDone = Signal(int)
@@ -2030,6 +2033,10 @@ class Backend(QObject):
 
         self._location = ""
         self._back, self._fwd = [], []
+        # tabs: the current tab lives in _location/_back/_fwd; the others are saved here
+        self._tabs, self._tab, self._closed_tabs = [{}], 0, []
+        self.locationChanged.connect(self.tabsChanged)
+        self.tabsChanged.connect(self._remember_tabs)
         self._search_snips = {}
         self._search_query = ""
         self._search_gen = 0
@@ -2085,9 +2092,19 @@ class Backend(QObject):
         self._scan_devices()
         self._scan_quick_access()
 
+        restore = []
         if not start_path:
             start_path = self._start_location()
+            restore = self._tabs_to_reopen(start_path)
         self.navigate(start_path)
+        if len(restore) > 1:
+            cur = max(0, min(int(self.state["cfg"].get("lastTab", 0) or 0), len(restore) - 1))
+            if restore[cur] != self._location and self._location in restore:
+                cur = restore.index(self._location)
+            restore[cur] = None          # the tab already open
+            self._tabs = [self._tabs[0] if loc is None else self._saved_tab(loc) for loc in restore]
+            self._tab = cur
+            self.tabsChanged.emit()
         if self.state["cfg"]["autoCheckUpdates"]:
             QTimer.singleShot(5000, lambda: self._check_updates(True))
 
@@ -2290,9 +2307,11 @@ class Backend(QObject):
     location = Property(str, _get_location, notify=locationChanged)
 
     def _get_title(self):
-        loc = self._location
-        if self._search_query:
-            return f"Search: {self._search_query}"
+        return self._title_for(self._location, self._search_query)
+
+    def _title_for(self, loc, query=""):
+        if query:
+            return f"Search: {query}"
         if loc == HOME:
             return "Home"
         if loc == "/":
@@ -2590,6 +2609,187 @@ class Backend(QObject):
             self.watcher.removePaths(gone)
         if new:
             self.watcher.addPaths(new)
+
+    # ---------------- tabs
+    @staticmethod
+    def _tab_kind(loc, search):
+        if search:
+            return "search"
+        if loc in ("recent:", "recentdirs:", "starred:"):
+            return loc[:-1]
+        if loc.startswith("network:") or REMOTE_RE.match(loc):
+            return "network"
+        if loc.startswith("tag:"):
+            return "tag"
+        return place_kind(loc)
+
+    def _get_tabs(self):
+        out = []
+        for i, t in enumerate(self._tabs):
+            if i == self._tab:
+                loc, title, search = self._location, self._get_title(), bool(self._search_query)
+            else:
+                loc, title, search = t.get("loc", ""), t.get("title", ""), isinstance(t.get("here"), dict)
+            out.append({"title": title, "path": loc, "kind": self._tab_kind(loc, search), "current": i == self._tab})
+        return out
+    tabs = Property("QVariantList", _get_tabs, notify=tabsChanged)
+
+    def _get_tab(self):
+        return self._tab
+    currentTab = Property(int, _get_tab, notify=tabsChanged)
+
+    def _can_reopen_tab(self):
+        return bool(self._closed_tabs)
+    canReopenTab = Property(bool, _can_reopen_tab, notify=tabsChanged)
+
+    def _saved_tab(self, loc):
+        return {"here": loc, "back": [], "fwd": [], "sel": [], "loc": loc, "title": self._title_for(loc)}
+
+    def _save_tab(self):
+        """Keep the current tab's place, history and selection while another tab is shown."""
+        self._tabs[self._tab] = {"here": self._here(), "back": list(self._back), "fwd": list(self._fwd),
+                                 "sel": self.files.selectedPaths()[:200], "loc": self._location,
+                                 "title": self._get_title()}
+
+    def _show_tab(self, i):
+        t = self._tabs[i]
+        self._tab = i
+        here = t.get("here") or HOME
+        if isinstance(here, str) and REMOTE_RE.match(here):
+            self._back, self._fwd, self._location = [], [], ""
+            self.navigate(here)          # mounts it first
+        else:
+            self._go_entry(here)
+        self._back, self._fwd = list(t.get("back", [])), list(t.get("fwd", []))
+        for n, p in enumerate(t.get("sel") or []):
+            for row, e in enumerate(self.files._items):
+                if e["path"] == p:
+                    self.files.click(row, n > 0, False)
+                    break
+        self.tabsChanged.emit()
+
+    def _tab_target(self, path):
+        loc = np((path or "").strip()) or HOME
+        if loc.startswith("file://"):
+            loc = QUrl(loc).toLocalFile()
+        if is_local(loc) and not os.path.isdir(loc):
+            loc = parent_dir(loc) if os.path.exists(loc) else HOME
+        return loc
+
+    @Slot(str)
+    def newTab(self, path):
+        """Open a tab next to the current one and switch to it (empty path: Home)."""
+        self.openTab(path, True)
+
+    @Slot(str, bool)
+    def openTab(self, path, switch):
+        loc = self._tab_target(path)
+        at = self._tab + 1
+        if not switch:
+            self._tabs.insert(at, self._saved_tab(loc))
+            self.tabsChanged.emit()
+            return
+        self._save_tab()
+        self._tabs.insert(at, self._saved_tab(loc))
+        self._location = ""          # a fresh tab starts with no history
+        self._show_tab(at)
+
+    @Slot()
+    def duplicateTab(self):
+        self._save_tab()
+        t = self._tabs[self._tab]
+        self._tabs.insert(self._tab + 1, {**t, "back": list(t["back"]), "fwd": list(t["fwd"])})
+        self._show_tab(self._tab + 1)
+
+    @Slot(int)
+    def switchTab(self, i):
+        if i == self._tab or not 0 <= i < len(self._tabs):
+            return
+        self._save_tab()
+        self._show_tab(i)
+
+    @Slot(int)
+    def cycleTab(self, step):
+        if len(self._tabs) > 1:
+            self.switchTab((self._tab + step) % len(self._tabs))
+
+    @Slot(int)
+    def closeTab(self, i):
+        if len(self._tabs) < 2 or not 0 <= i < len(self._tabs):
+            return
+        if i == self._tab:
+            self._save_tab()
+        self._closed_tabs = (self._closed_tabs + [(i, self._tabs[i])])[-20:]
+        del self._tabs[i]
+        if i == self._tab:
+            self._show_tab(min(i, len(self._tabs) - 1))
+        else:
+            if i < self._tab:
+                self._tab -= 1
+            self.tabsChanged.emit()
+
+    @Slot(int)
+    def closeOtherTabs(self, keep):
+        if not 0 <= keep < len(self._tabs) or len(self._tabs) < 2:
+            return
+        if keep != self._tab:
+            self.switchTab(keep)
+        self._save_tab()
+        others = [(n, t) for n, t in enumerate(self._tabs) if n != self._tab]
+        self._closed_tabs = (self._closed_tabs + others)[-20:]
+        self._tabs, self._tab = [self._tabs[self._tab]], 0
+        self.tabsChanged.emit()
+
+    @Slot()
+    def reopenClosedTab(self):
+        if not self._closed_tabs:
+            return
+        i, t = self._closed_tabs.pop()
+        self._save_tab()
+        i = max(0, min(i, len(self._tabs)))
+        self._tabs.insert(i, t)
+        self._show_tab(i)
+
+    @Slot(int, int)
+    def moveTab(self, src, dst):
+        n = len(self._tabs)
+        if not (0 <= src < n and 0 <= dst < n) or src == dst:
+            return
+        self._save_tab()
+        t = self._tabs.pop(src)
+        self._tabs.insert(dst, t)
+        if self._tab == src:
+            self._tab = dst
+        elif src < self._tab <= dst:
+            self._tab -= 1
+        elif dst <= self._tab < src:
+            self._tab += 1
+        self.tabsChanged.emit()
+
+    def _remember_tabs(self):
+        locs = []
+        for i, t in enumerate(self._tabs):
+            loc = self._location if i == self._tab else t.get("loc", "")
+            locs.append(loc if self._rememberable(loc) else HOME)
+        cfg = self.state["cfg"]
+        if cfg.get("lastTabs") != locs or cfg.get("lastTab") != self._tab:
+            cfg["lastTabs"], cfg["lastTab"] = locs, self._tab
+            self._dirty.update(("cfg:lastTabs", "cfg:lastTab"))
+            self._save_timer.start()
+
+    def _tabs_to_reopen(self, start_path):
+        cfg = self.state["cfg"]
+        locs = cfg.get("lastTabs") or []
+        if not cfg.get("reopenLast", True) or len(locs) < 2:
+            return []
+        out = []
+        for loc in locs:
+            if is_local(loc) and not os.path.isdir(loc):
+                continue
+            if loc.startswith("tag:") and not any(t["name"] == loc[4:] for t in self.state["tags"]):
+                continue
+            out.append(loc)
+        return out
 
     @Slot()
     def back(self):
@@ -4079,6 +4279,14 @@ class Backend(QObject):
 
     @Slot(str)
     def openInDolphin(self, path):
+        """Open in the system's own file manager: File Explorer on Windows, Dolphin on KDE."""
+        if IS_WIN:
+            if path == "remote:/" or path.startswith("network:"):
+                target = "shell:NetworkPlacesFolder"
+            else:
+                target = path.replace("/", "\\")
+            QProcess.startDetached("explorer.exe", [target])
+            return
         if shutil.which("dolphin"):
             QProcess.startDetached("dolphin", [path])
         else:
@@ -4450,7 +4658,7 @@ class Backend(QObject):
     @Slot()
     def resetSettings(self):
         self._sync_state()
-        keep = {k: self.state["cfg"].get(k) for k in ("winW", "winH", "maximized", "lastLocation")}
+        keep = {k: self.state["cfg"].get(k) for k in ("winW", "winH", "maximized", "lastLocation", "lastTabs", "lastTab")}
         self.state["cfg"] = dict(DEFAULT_CFG, **keep)
         self._theme = build_theme(DEFAULT_CFG["theme"], DEFAULT_CFG["accent"])
         self.files.folders_first = True
@@ -5422,6 +5630,40 @@ def run_selftest(app, engine, backend):
                 app.processEvents()
                 time.sleep(0.01)
 
+        def check_tabs():
+            fa, inner = np(os.path.join(tmp, "Folder A")), np(os.path.join(tmp, "Folder A", "inner"))
+            backend.navigate(tmp)
+            n0 = len(backend.tabs)
+            backend.newTab(fa)
+            spin(200)
+            check(len(backend.tabs) == n0 + 1 and backend.location == fa, f"new tab: {backend.tabs}")
+            check(not backend.canBack, "a new tab should start with no history")
+            first = backend.currentTab
+            backend.navigate(inner)
+            backend.switchTab(first - 1)
+            check(backend.location == tmp, f"switching back shows {backend.location}")
+            backend.switchTab(first)
+            check(backend.location == inner and backend.canBack, "the tab lost its place or history")
+            backend.back()
+            check(backend.location == fa, "back inside a tab")
+            backend.openTab(HOME, False)
+            check(backend.currentTab == first and len(backend.tabs) == n0 + 2, "background tab switched")
+            backend.moveTab(first + 1, 0)
+            check(backend.currentTab == first + 1 and backend.tabs[0]["path"] == HOME, f"move: {backend.tabs}")
+            backend.closeTab(backend.currentTab)
+            check(len(backend.tabs) == n0 + 1 and backend.location != fa, "close tab")
+            backend.reopenClosedTab()
+            check(backend.location == fa, "reopen closed tab")
+            check(backend.state["cfg"]["lastTabs"][backend.currentTab] == fa, "tabs not remembered")
+            backend.setCfg("tabBar", "multi")
+            spin(200)
+            backend.closeOtherTabs(backend.currentTab)
+            check(len(backend.tabs) == 1 and backend.location == fa, "close other tabs")
+            spin(200)
+            backend.setCfg("tabBar", "always")
+            backend.state["cfg"]["lastTabs"] = [tmp, fa, np("/definitely/not/here")]
+            check(backend._tabs_to_reopen(tmp) == [tmp, fa], "tabs to reopen")
+
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
@@ -5441,6 +5683,7 @@ def run_selftest(app, engine, backend):
             ("trash", lambda: backend.navigate("trash:")),
             ("network", lambda: backend.navigate("network:")),
             ("recent", lambda: backend.navigate("recent:")),
+            ("tabs", check_tabs),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("system accent", lambda: (backend.setCfg("accentSystem", True),
                                        check(not system_accent() or backend.theme["accent"] == system_accent(),
@@ -5504,8 +5747,11 @@ def run_selftest(app, engine, backend):
                 root.setHeight(700)
                 backend.navigate(tmp)
                 backend.setCfg("viewMode", "list")
+                backend.openTab(HOME, False)
+                backend.openTab(np(os.path.join(tmp, "Folder A")), False)
                 spin(800)
                 root.grabWindow().save(shot + "-list.png")
+                backend.closeOtherTabs(backend.currentTab)
                 backend.navigate(tmp)
                 backend.search("note")
                 spin(800)
