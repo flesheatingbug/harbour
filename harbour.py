@@ -361,7 +361,7 @@ def default_places():
     for key, label in (("DESKTOP", "Desktop"), ("DOCUMENTS", "Documents"), ("DOWNLOAD", "Downloads"),
                        ("MUSIC", "Music"), ("PICTURES", "Pictures"), ("VIDEOS", "Videos")):
         out.append({"path": USER_DIRS[key], "name": label})
-    out.append({"path": "trash:", "name": "Trash"})
+    out.append({"path": "trash:", "name": TRASH_NAME})
     return out
 
 
@@ -1205,8 +1205,11 @@ def force_remove(path):
         try:
             os.remove(path)
         except PermissionError:
-            parent = os.path.dirname(path)
-            os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
+            if IS_WIN:           # a read-only file (common on network shares): clear the flag
+                os.chmod(path, stat.S_IWRITE)
+            else:
+                parent = os.path.dirname(path)
+                os.chmod(parent, os.stat(parent).st_mode | stat.S_IRWXU)
             os.remove(path)
         return
     uid = UID
@@ -1230,8 +1233,14 @@ def force_remove(path):
     for root, dirs, _files in os.walk(path, topdown=True, onerror=lambda e: None):
         for d in dirs:                       # unlock each folder before os.walk tries to enter it
             fix(os.path.join(root, d))
+    def unlock_and_retry(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)        # Windows: read-only files stop rmtree
+        func(p)
     try:
-        shutil.rmtree(path)
+        if IS_WIN:
+            shutil.rmtree(path, onexc=unlock_and_retry) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=unlock_and_retry)
+        else:
+            shutil.rmtree(path)
     except PermissionError:
         if foreign:
             raise NeedsAdmin(foreign[0], _owner_name(foreign[1]))
@@ -1615,6 +1624,24 @@ def win_set_default(on, exe=None):
         return ""
     except OSError as ex:
         return str(ex)
+
+
+TRASH_NAME = "Recycle Bin" if IS_WIN else "Trash"
+
+
+def has_trash(path):
+    """Windows keeps a Recycle Bin only on fixed drives: network drives and shares and USB
+    sticks have none, so deleting there is for good (as in File Explorer)."""
+    if not IS_WIN:
+        return True
+    p = path.replace("/", "\\")
+    if p.startswith("\\\\"):
+        return False
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(p[:2] + "\\") == 3      # DRIVE_FIXED
+    except Exception:
+        return True
 
 
 WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -2439,7 +2466,7 @@ class Backend(QObject):
         if loc == "starred:":
             return "Starred"
         if loc == "trash:":
-            return "Trash"
+            return TRASH_NAME
         if loc == "network:":
             return "Network"
         if loc.startswith("network:"):
@@ -2561,7 +2588,7 @@ class Backend(QObject):
         if self._search_query:
             return "No matching files"
         return {"recent:": "No recent files", "recentdirs:": "No recent locations", "starred:": "Star files and folders to see them here",
-                "trash:": "Trash is empty",
+                "trash:": f"{TRASH_NAME} is empty",
                 "network:": "No computers found — use Connect to Server"}.get(
             loc, "No files tagged " + loc[4:] if loc.startswith("tag:") else "This folder is empty")
     emptyText = Property(str, _empty_text, notify=locationChanged)
@@ -3634,7 +3661,7 @@ class Backend(QObject):
         self._op_started = time.monotonic()
         self._op_kind = kind
         self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
-                         "trash": "Moving to Trash", "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
+                         "trash": f"Moving to {TRASH_NAME}", "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
         self.busyChanged.emit()
         job = {"light": False, "cancel": False}
         self._main_job = job
@@ -3701,7 +3728,7 @@ class Backend(QObject):
                     if then == "trash":
                         r = QFile.moveToTrash(s)
                         if not (r[0] if isinstance(r, tuple) else bool(r)):
-                            raise OSError("extracted, but the archive couldn't be moved to the Trash")
+                            raise OSError(f"extracted, but the archive couldn't be moved to the {TRASH_NAME}")
                 elif kind == "link":
                     s_abs = os.path.abspath(s)
                     target = unique_path(os.path.join(dest, os.path.basename(s_abs)))
@@ -3713,7 +3740,7 @@ class Backend(QObject):
                     if not ok and not IS_WIN:
                         ok = freedesktop_trash(s)
                     if not ok:
-                        raise OSError("Could not move to Trash")
+                        raise OSError(f"Could not move to the {TRASH_NAME}")
                 elif kind == "delete":
                     try:
                         force_remove(s)
@@ -3725,7 +3752,7 @@ class Backend(QObject):
                 elif kind == "restore_to":
                     name, info = trash_original(s)
                     if in_trash(dest) or any(np(dest) == np(d) for d in trash_dirs()):
-                        raise OSError("can't restore into the Trash")
+                        raise OSError(f"can't restore into the {TRASH_NAME}")
                     target = unique_path(os.path.join(dest, name))
                     shutil.move(s, target)
                     if info and os.path.exists(info):
@@ -4183,12 +4210,29 @@ class Backend(QObject):
     def archiveStem(self, path):
         return archive_stem(os.path.basename(path)) or ""
 
+    def _trash_name(self):
+        return TRASH_NAME
+    trashName = Property(str, _trash_name, constant=True)
+
+    deleteForGood = Signal("QVariantList")      # no Recycle Bin there: ask before deleting for good
+
+    def _trash_or_ask(self, paths):
+        binless = [p for p in paths if not has_trash(p)]
+        rest = [p for p in paths if p not in binless]
+        if rest:
+            self._start_op("trash", rest)
+        if binless:
+            self.deleteForGood.emit(binless)
+
     @Slot()
     def trashSelected(self):
-        paths = self.files.selectedPaths()
         if self._location == "trash:":
             return
-        self._start_op("trash", paths)
+        self._trash_or_ask(self.files.selectedPaths())
+
+    @Slot("QVariantList")
+    def deletePaths(self, paths):
+        self._start_op("delete", [str(p) for p in paths])
 
     @Slot()
     def deleteSelected(self):
@@ -4954,7 +4998,7 @@ class Backend(QObject):
 
     @Slot("QVariantList")
     def trashPaths(self, urls):
-        self._start_op("trash", [p for p in self._paths_from(urls) if not in_trash(p)])
+        self._trash_or_ask([p for p in self._paths_from(urls) if not in_trash(p)])
 
     @Slot("QVariantList", result=bool)
     def fromTrash(self, urls):
@@ -5872,6 +5916,46 @@ def run_selftest(app, engine, backend):
             backend.setCfg("winDefault", False)
             check(not hook.enabled, "Win+E hook still on after turning it off")
 
+        def check_network_delete():
+            if not IS_WIN:
+                return
+            check(backend.trashName == "Recycle Bin", "not called Recycle Bin on Windows")
+            check(has_trash(np(os.environ.get("SystemDrive", "C:") + "/Windows")), "system drive should have a Recycle Bin")
+            check(not has_trash("//server/share/file.txt"), "network share treated as having a Recycle Bin")
+            if not os.environ.get("CI"):
+                return
+            share = np(os.path.join(tmp, "shared"))
+            os.makedirs(os.path.join(share, "sub"))
+            r = subprocess.run(["net", "share", f"HarbourSelftest={share.replace('/', chr(92))}", "/grant:everyone,full"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                SELFTEST_LOG.append("note: couldn't create a network share, network delete not tested: " + r.stdout + r.stderr)
+                return
+            try:
+                unc = "//localhost/HarbourSelftest"
+                for n in ("plain.txt", "readonly.txt", "sub/inner.txt"):
+                    open(os.path.join(share, n), "w").write("x")
+                os.chmod(os.path.join(share, "readonly.txt"), stat.S_IREAD)
+                os.chmod(os.path.join(share, "sub", "inner.txt"), stat.S_IREAD)
+                asked = []
+                backend.deleteForGood.connect(lambda ps: asked.append(list(ps)))
+                backend.navigate(unc)
+                spin(300)
+                targets = [unc + "/plain.txt", unc + "/readonly.txt", unc + "/sub"]
+                backend._trash_or_ask(targets)
+                spin(300)
+                check(asked and len(asked[-1]) == 3, f"no permanent-delete question for a network share: {asked}")
+                backend.deletePaths(asked[-1])
+                for _ in range(200):
+                    spin(30)
+                    if not backend.busy:
+                        break
+                left = os.listdir(share)
+                check(not left, f"not deleted on the network share: {left}")
+            finally:
+                subprocess.run(["net", "share", "HarbourSelftest", "/delete", "/y"], capture_output=True)
+                backend.navigate(tmp)
+
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
@@ -5893,6 +5977,7 @@ def run_selftest(app, engine, backend):
             ("recent", lambda: backend.navigate("recent:")),
             ("tabs", check_tabs),
             ("stay ready and Win+E", check_resident),
+            ("delete on a network share", check_network_delete),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("system accent", lambda: (backend.setCfg("accentSystem", True),
                                        check(not system_accent() or backend.theme["accent"] == system_accent(),

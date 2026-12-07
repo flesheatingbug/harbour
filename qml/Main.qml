@@ -290,7 +290,7 @@ ApplicationWindow {
     function tbTip(id) {
         var info = Actions.find(id)
         return id === "back" ? "Back (Alt+Left)" : id === "forward" ? "Forward (Alt+Right)" : id === "up" ? "Up (Alt+Up)"
-             : (info ? info.label : "")
+             : (info ? info.label.replace(/Trash/g, fm.trashName) : "")
     }
     function runAction(id, btn) {
         switch (id) {
@@ -330,11 +330,18 @@ ApplicationWindow {
         function onErrorMessage(msg) { win.toast(msg, true) }
         function onInfoMessage(msg) { win.toast(msg, false) }
         function onRenameRequested(path) { win.startRename(path) }
+        function onDeleteForGood(paths) {
+            var what = paths.length === 1 ? "“" + paths[0].substring(paths[0].lastIndexOf("/") + 1) + "”" : paths.length + " items"
+            win.confirm("Delete permanently?",
+                        what + " can't go to the " + fm.trashName + " because this drive doesn't have one (network drives and USB sticks don't). "
+                        + "Deleting removes it for good.",
+                        "Delete", () => fm.deletePaths(paths))
+        }
         function onAdminNeeded(paths) {
             var names = paths.map(p => "“" + p.substring(p.lastIndexOf("/") + 1) + "”").join(", ")
             win.confirm("Delete with administrator rights?",
                         names + " contains files owned by another user (usually root), so only an administrator can remove it. "
-                        + "KDE will ask for your password. This only applies to items in the Trash.",
+                        + ("KDE will ask for your password. This only applies to items in the Trash.").replace(/Trash/g, fm.trashName),
                         "Delete as Administrator", () => fm.adminDelete(paths))
         }
         function onFolderSizeReady(path, text) {
@@ -621,11 +628,11 @@ ApplicationWindow {
 
                             GButton {
                                 visible: fm.isTrash
-                                text: "Empty Trash"
+                                text: ("Empty Trash").replace(/Trash/g, fm.trashName)
                                 glyph: Ic.trash
                                 Layout.leftMargin: 8
                                 enabled: files.count > 0
-                                onClicked: win.confirm("Empty Trash?", "All " + files.count + " items in the Trash will be permanently deleted. This can't be undone.", "Empty Trash", () => fm.emptyTrash())
+                                onClicked: win.confirm(("Empty Trash?").replace(/Trash/g, fm.trashName), "All " + files.count + (" items in the Trash will be permanently deleted. This can't be undone.").replace(/Trash/g, fm.trashName), ("Empty Trash").replace(/Trash/g, fm.trashName), () => fm.emptyTrash())
                             }
                             GButton {
                                 visible: fm.location.indexOf("network:") === 0 || fm.remoteUrl !== ""
@@ -1983,7 +1990,7 @@ ApplicationWindow {
             }
         }
         GSep {}
-        GMenuItem { glyph: Ic.trash; text: "Move to Trash"; onTriggered: fm.trashSelected() }
+        GMenuItem { glyph: Ic.trash; text: ("Move to Trash").replace(/Trash/g, fm.trashName); onTriggered: fm.trashSelected() }
         GMenuItem {
             glyph: Ic.deleteForever
             danger: true
@@ -2075,8 +2082,8 @@ ApplicationWindow {
 
     GMenu {
         id: bgTrashMenu
-        GMenuItem { glyph: Ic.deleteForever; danger: true; text: "Empty Trash…"; enabled: files.count > 0
-                    onTriggered: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash()) }
+        GMenuItem { glyph: Ic.deleteForever; danger: true; text: ("Empty Trash…").replace(/Trash/g, fm.trashName); enabled: files.count > 0
+                    onTriggered: win.confirm(("Empty Trash?").replace(/Trash/g, fm.trashName), ("All items in the Trash will be permanently deleted.").replace(/Trash/g, fm.trashName), ("Empty Trash").replace(/Trash/g, fm.trashName), () => fm.emptyTrash()) }
         GSep {}
         SortMenu {}
         GMenuItem { glyph: Ic.refresh; text: "Refresh"; onTriggered: fm.refresh() }
@@ -2171,9 +2178,9 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.newTab; text: "Open in New Tab"; visible: placeMenu.place.missing !== true; onTriggered: fm.openTab(placeMenu.place.path, true) }
         GMenuItem { glyph: Ic.terminal; text: "Open Terminal Here"; visible: placeMenu.real; onTriggered: fm.openTerminal(placeMenu.place.path) }
         GMenuItem {
-            glyph: Ic.deleteForever; danger: true; text: "Empty Trash…"
+            glyph: Ic.deleteForever; danger: true; text: ("Empty Trash…").replace(/Trash/g, fm.trashName)
             visible: placeMenu.place.kind === "trash"
-            onTriggered: win.confirm("Empty Trash?", "All items in the Trash will be permanently deleted.", "Empty Trash", () => fm.emptyTrash())
+            onTriggered: win.confirm(("Empty Trash?").replace(/Trash/g, fm.trashName), ("All items in the Trash will be permanently deleted.").replace(/Trash/g, fm.trashName), ("Empty Trash").replace(/Trash/g, fm.trashName), () => fm.emptyTrash())
         }
         GSep {}
         GMenuItem { glyph: Ic.rename; text: "Rename…"; onTriggered: { placeRenameDialog.path = placeMenu.place.path; placeRenameField.text = placeMenu.place.name; placeRenameDialog.open(); placeRenameField.forceActiveFocus(); placeRenameField.selectAll() } }
@@ -2188,7 +2195,7 @@ ApplicationWindow {
         id: placesHeaderMenu
         GMenuItem { glyph: Ic.plus; text: "Add Current Folder"; enabled: fm.isRealDir; onTriggered: fm.pinPaths([fm.location]) }
         GMenuItem { glyph: Ic.gear; text: "Edit Places…"; onTriggered: settingsDialog.openPage(2) }
-        GMenuItem { glyph: Ic.undo; text: "Reset Places…"; onTriggered: win.confirm("Reset Places?", "Places will go back to Home, Desktop, Documents, Downloads, Music, Pictures, Videos and Trash. Folders you added will be removed from the list (not deleted).", "Reset", () => fm.resetPlaces()) }
+        GMenuItem { glyph: Ic.undo; text: "Reset Places…"; onTriggered: win.confirm("Reset Places?", ("Places will go back to Home, Desktop, Documents, Downloads, Music, Pictures, Videos and Trash. Folders you added will be removed from the list (not deleted).").replace(/Trash/g, fm.trashName), "Reset", () => fm.resetPlaces()) }
     }
 
     GMenu {

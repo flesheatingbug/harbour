@@ -390,7 +390,7 @@ GDialog {
                                     onEditingFinished: if (text.trim() !== "" && text !== modelData.name) fm.renamePlace(modelData.path, text)
                                     ToolTip.visible: hovered
                                     ToolTip.delay: 700
-                                    ToolTip.text: modelData.path === "trash:" ? "Trash" : modelData.path
+                                    ToolTip.text: modelData.path === "trash:" ? ("Trash").replace(/Trash/g, fm.trashName) : modelData.path
                                 }
                                 Row {
                                     anchors.right: parent.right; anchors.rightMargin: 6
@@ -464,7 +464,7 @@ GDialog {
                                         color: tma.containsMouse ? dlg.t.hover : "transparent"
                                         MouseArea { id: tma; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                                         Glyph { x: 14; size: 20; d: info ? info.glyph : ""; anchors.verticalCenter: parent.verticalCenter }
-                                        Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: info ? info.label : ""; color: dlg.t.text; font.pixelSize: 14 }
+                                        Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: info ? info.label.replace(/Trash/g, fm.trashName) : ""; color: dlg.t.text; font.pixelSize: 14 }
                                         Row {
                                             anchors.right: parent.right; anchors.rightMargin: 6
                                             anchors.verticalCenter: parent.verticalCenter
@@ -499,7 +499,7 @@ GDialog {
                                 color: ama.containsMouse ? dlg.t.hover : "transparent"
                                 MouseArea { id: ama; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                                 Glyph { x: 14; size: 20; d: modelData.glyph; anchors.verticalCenter: parent.verticalCenter }
-                                Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: modelData.label; color: dlg.t.text; font.pixelSize: 14 }
+                                Text { x: 46; anchors.verticalCenter: parent.verticalCenter; text: String(modelData.label).replace(/Trash/g, fm.trashName); color: dlg.t.text; font.pixelSize: 14 }
                                 Row {
                                     anchors.right: parent.right; anchors.rightMargin: 6
                                     anchors.verticalCenter: parent.verticalCenter
@@ -746,7 +746,7 @@ GDialog {
                         KeyRow { label: "Selection box"; keys: "Drag on empty space" }
                         GroupLabel { text: "Files" }
                         KeyRow { label: "Open"; keys: "Enter" }
-                        KeyRow { label: "Move to Trash"; keys: "Delete" }
+                        KeyRow { label: ("Move to Trash").replace(/Trash/g, fm.trashName); keys: "Delete" }
                         KeyRow { label: "Delete permanently"; keys: "Shift+Delete" }
                         KeyRow { label: "Rename"; keys: "F2" }
                         KeyRow { label: "Copy / Cut / Paste"; keys: "Ctrl+C  /  Ctrl+X  /  Ctrl+V" }
