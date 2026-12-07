@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.5.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -1632,7 +1632,12 @@ TRASH_NAME = "Recycle Bin" if IS_WIN else "Trash"
 OUTLOOK_SAVE_PS = r"""
 param([string]$dest, [string]$namesFile)
 $ErrorActionPreference = 'Stop'
-$names = @(Get-Content -Raw -Encoding UTF8 $namesFile | ConvertFrom-Json)
+# one name per line (Windows PowerShell 5.1 wraps a JSON array in a second array)
+$names = @(Get-Content -Encoding UTF8 $namesFile | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+if ($env:HARBOUR_OUTLOOK_TEST) {     # self-test: no Outlook, just prove the names arrive intact
+    foreach ($nm in $names) { [IO.File]::WriteAllText([IO.Path]::Combine($dest, $nm), 'x') }
+    exit 0
+}
 $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
 $exp = $ol.ActiveExplorer()
 $insp = $ol.ActiveInspector()
@@ -1643,7 +1648,7 @@ $msgs = @($names | Where-Object { $_ -like '*.msg' })
 $want = @($names | Where-Object { $_ -notlike '*.msg' })
 $n = 0
 for ($k = 0; $k -lt [Math]::Min($msgs.Count, $items.Count); $k++) {
-    $items[$k].SaveAs((Join-Path $dest $msgs[$k]), 9)     # olMSGUnicode
+    $items[$k].SaveAs([IO.Path]::Combine($dest, [string]$msgs[$k]), 9)     # olMSGUnicode
     $n++
 }
 if ($want.Count -gt 0) {
@@ -1661,7 +1666,7 @@ if ($want.Count -gt 0) {
             $clean = ($fn -replace '[\/:*?"<>|]', '_').Trim()
             if (($clean -ieq $w) -and -not $used.ContainsKey($clean + '|' + $a.Index + '|' + $a.Parent.EntryID)) {
                 $used[$clean + '|' + $a.Index + '|' + $a.Parent.EntryID] = 1
-                $a.SaveAsFile((Join-Path $dest $w))
+                $a.SaveAsFile([IO.Path]::Combine($dest, [string]$w))
                 $n++
                 break
             }
@@ -5070,8 +5075,8 @@ class Backend(QObject):
         """Ask the running (classic) Outlook to save what's being dragged — the selected emails
         as .msg files, or the attachments by name — then move them in like any other drop."""
         script = os.path.join(tmp, "..", os.path.basename(tmp) + ".ps1")
-        with open(os.path.join(tmp, "..", os.path.basename(tmp) + ".json"), "w", encoding="utf-8") as f:
-            json.dump(names, f)
+        with open(os.path.join(tmp, "..", os.path.basename(tmp) + ".txt"), "w", encoding="utf-8-sig") as f:
+            f.write("\n".join(names) + "\n")
         with open(script, "w", encoding="utf-8-sig") as f:
             f.write(OUTLOOK_SAVE_PS)
         proc = QProcess(self)
@@ -5090,7 +5095,7 @@ class Backend(QObject):
         proc.finished.connect(done)
         proc.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                       "-File", os.path.abspath(script), os.path.abspath(tmp),
-                                      os.path.abspath(script[:-4] + ".json")])
+                                      os.path.abspath(script[:-4] + ".txt")])
 
     def dropUrlsTo(self, urls, dest, mode):
         srcs = self._paths_from(urls)
@@ -6102,6 +6107,19 @@ def run_selftest(app, engine, backend):
             got = os.path.join(tmp, "dropped note.txt")
             check(os.path.exists(got) and open(got, "rb").read() == b"from another app", "virtual file not saved")
             check(np(got) in backend.files.selectedPaths(), f"dropped file not selected: {backend.files.selectedPaths()}")
+            if IS_WIN:      # the Outlook hand-over script, without Outlook
+                os.environ["HARBOUR_OUTLOOK_TEST"] = "1"
+                try:
+                    for names in (["Re: one email.msg".replace(":", "_")], ["Quarterly report é.msg", "invoice.pdf"]):
+                        backend._save_from_outlook(names, tempfile.mkdtemp(prefix="harbour-drop-"), tmp)
+                        for _ in range(300):
+                            spin(50)
+                            if all(os.path.exists(os.path.join(tmp, n)) for n in names) and not backend.busy:
+                                break
+                        check(all(os.path.exists(os.path.join(tmp, n)) for n in names),
+                              f"Outlook script didn't deliver {names}: {os.listdir(tmp)}")
+                finally:
+                    os.environ.pop("HARBOUR_OUTLOOK_TEST", None)
 
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
