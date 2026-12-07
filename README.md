@@ -32,6 +32,8 @@
    Windows SmartScreen may warn that the app is unrecognised (it isn't code-signed): click **More info → Run anyway**.
 2. Tick **Use Harbour instead of File Explorer** in the installer to have **Win+E** and opening folders or drives start Harbour.
    You can switch this on or off any time in **Settings › Behaviour**, and uninstalling Harbour hands both back to File Explorer.
+   This also turns on **Stay ready in the background**: Harbour starts hidden when you sign in and keeps waiting after you close it,
+   so it opens instantly. Newer Windows 11 versions (build 26200 and later) need this for Win+E, because they no longer ask the registry.
 3. Updates install themselves from **Settings › Updates**.
 4. Snap layouts, Win+arrow keys and FancyZones work with Harbour's own title bar.
 

@@ -319,6 +319,14 @@ GDialog {
                             onToggled: (on) => fm.setWindowsDefault(on)
                         }
                         GSwitch {
+                            visible: fm.isWindows
+                            text: "Stay ready in the background"
+                            desc: "Harbour starts when you sign in and keeps waiting after you close it, so it opens instantly. "
+                                  + "Newer Windows 11 versions also need this for Win+E to open Harbour"
+                            checked: fm.resident
+                            onToggled: (on) => fm.setResident(on)
+                        }
+                        GSwitch {
                             text: "Search inside files"
                             desc: "Searching also finds words in text files, PDFs and documents (Word, LibreOffice, Excel, PowerPoint). "
                                   + (fm.pdfSearch ? "" : "For PDFs, install poppler (pdftotext). ") + "Name matches still come first"

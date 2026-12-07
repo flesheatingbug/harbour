@@ -137,6 +137,7 @@ DEFAULT_CFG = {
     "ctxPinned": [],
     "accentSystem": False,        # use the accent colour from KDE / Windows settings
     "winDefault": False,          # Windows: Harbour replaces File Explorer (kept in sync at start)
+    "winResident": False,         # Windows: stay ready in the background (starts at sign-in, catches Win+E)
     "searchContents": True,       # search also looks inside text files and documents              # right-click actions moved from More Options to the main menu
     "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
     "useKioTransfers": False,
@@ -1614,6 +1615,121 @@ def win_set_default(on, exe=None):
         return ""
     except OSError as ex:
         return str(ex)
+
+
+WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def win_set_run_at_login(on, exe=None):
+    """Start Harbour hidden when you sign in, so it opens instantly and can catch Win+E."""
+    if not IS_WIN:
+        return ""
+    import winreg
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, WIN_RUN_KEY) as k:
+            if on:
+                exe = exe or _win_exe()
+                if not exe:
+                    return "Install Harbour with Harbour-Setup.exe to start it at sign-in"
+                winreg.SetValueEx(k, "Harbour", 0, winreg.REG_SZ, f'"{exe}" --background')
+            else:
+                try:
+                    winreg.DeleteValue(k, "Harbour")
+                except OSError:
+                    pass
+        return ""
+    except OSError as ex:
+        return str(ex)
+
+
+class WinEHook:
+    """Newer Windows 11 builds (26200+) open File Explorer for Win+E without asking the registry
+    entry that Harbour redirects, so a Harbour that is ready in the background catches the key
+    itself. A low-level keyboard hook on its own thread, so a busy window never delays typing."""
+
+    def __init__(self, on_win_e):
+        import threading
+        self.enabled = False
+        self.on_win_e = on_win_e
+        self.thread = threading.Thread(target=self._run, name="win-e-hook", daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        import ctypes
+        from ctypes import wintypes
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        LRESULT = ctypes.c_ssize_t
+        PROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class KBD(ctypes.Structure):
+            _fields_ = [("vkCode", wintypes.DWORD), ("scanCode", wintypes.DWORD), ("flags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+        u32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        u32.CallNextHookEx.restype = LRESULT
+        u32.SetWindowsHookExW.argtypes = [ctypes.c_int, PROC, wintypes.HINSTANCE, wintypes.DWORD]
+        u32.SetWindowsHookExW.restype = wintypes.HHOOK
+        u32.GetAsyncKeyState.restype = ctypes.c_short
+        k32.GetModuleHandleW.restype = wintypes.HMODULE
+        state = {"win": set(), "swallow": False}
+        VK_E, VK_LWIN, VK_RWIN, VK_MASK = 0x45, 0x5B, 0x5C, 0xE8
+
+        def held(vk):
+            return bool(u32.GetAsyncKeyState(vk) & 0x8000)
+
+        def proc(n, w, l):
+            try:
+                if n == 0:
+                    kb = KBD.from_address(l)
+                    down = w in (0x100, 0x104)
+                    vk = kb.vkCode
+                    if vk in (VK_LWIN, VK_RWIN):
+                        (state["win"].add if down else state["win"].discard)(vk)
+                    elif vk == VK_E:
+                        if down and (state["swallow"] or (self.enabled and state["win"] and not
+                                     (held(0x10) or held(0x11) or held(0x12)))):   # no Shift/Ctrl/Alt
+                            if not state["swallow"]:
+                                state["swallow"] = True
+                                # a harmless key in between, so letting go of Win doesn't open Start
+                                u32.keybd_event(VK_MASK, 0, 0, 0)
+                                u32.keybd_event(VK_MASK, 0, 2, 0)
+                                self.on_win_e()
+                            return 1
+                        if not down and state["swallow"]:
+                            state["swallow"] = False
+                            return 1
+            except Exception:
+                pass
+            return u32.CallNextHookEx(None, n, w, l)
+        self._proc = PROC(proc)        # keep a reference, or Windows calls freed memory
+        if not u32.SetWindowsHookExW(13, self._proc, k32.GetModuleHandleW(None), 0):   # WH_KEYBOARD_LL
+            return
+        msg = wintypes.MSG()
+        while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            u32.TranslateMessage(ctypes.byref(msg))
+            u32.DispatchMessageW(ctypes.byref(msg))
+
+
+def win_bring_to_front(window):
+    """Windows won't let a background app take the focus; this asks nicely in the way it allows."""
+    if not IS_WIN:
+        return
+    try:
+        import ctypes
+        u32 = ctypes.windll.user32
+        hwnd = int(window.winId())
+        fg = u32.GetForegroundWindow()
+        fg_thread = u32.GetWindowThreadProcessId(fg, None)
+        me = ctypes.windll.kernel32.GetCurrentThreadId()
+        if fg_thread and fg_thread != me:
+            u32.AttachThreadInput(fg_thread, me, True)
+        u32.ShowWindow(hwnd, 9 if u32.IsIconic(hwnd) else 5)
+        u32.BringWindowToTop(hwnd)
+        u32.SetForegroundWindow(hwnd)
+        if fg_thread and fg_thread != me:
+            u32.AttachThreadInput(fg_thread, me, False)
+    except Exception:
+        pass
 
 
 def strip_password(url):
@@ -3916,7 +4032,10 @@ class Backend(QObject):
                 msg = json.loads(bytes(conn.readAll().data()).decode() or "{}")
             except Exception:
                 msg = {}
-            if msg.get("show") and self._background:
+            if msg.get("ping") and self._is_resident():
+                conn.write(b"ok\n")
+                conn.flush()
+            elif msg.get("show") and (self._background or self._is_resident()):
                 conn.write(b"ok\n")
                 conn.flush()
                 self.showRequested.emit(msg.get("path", ""))
@@ -3929,6 +4048,47 @@ class Backend(QObject):
     @Slot(bool)
     def setBackground(self, on):
         self._background = bool(on)
+
+    # ---- Windows: stay ready in the background
+    residentChanged = Signal()
+    _winE = Signal()
+    start_hidden = False
+    window = None
+
+    def _is_resident(self):
+        return IS_WIN and bool(self.state["cfg"].get("winResident"))
+    resident = Property(bool, _is_resident, notify=residentChanged)
+
+    def _get_start_hidden(self):
+        return self.start_hidden
+    startHidden = Property(bool, _get_start_hidden, constant=True)
+
+    @Slot(bool)
+    def setResident(self, on):
+        self.setCfg("winResident", bool(on))
+        err = win_set_run_at_login(bool(on)) if FROZEN else ""
+        if on:
+            self.start_win_e_hook()
+        if err:
+            self.errorMessage.emit(err)
+        self._update_win_e_hook()
+        self.residentChanged.emit()
+
+    def start_win_e_hook(self):
+        if IS_WIN and not getattr(self, "_win_e_hook", None):
+            self._winE.connect(lambda: self.showRequested.emit(""))
+            self._win_e_hook = WinEHook(self._winE.emit)
+            self._update_win_e_hook()
+
+    def _update_win_e_hook(self):
+        hook = getattr(self, "_win_e_hook", None)
+        if hook:
+            hook.enabled = self._is_resident() and bool(self.state["cfg"].get("winDefault"))
+
+    @Slot()
+    def bringToFront(self):
+        if self.window is not None:
+            win_bring_to_front(self.window)
 
     @Slot(str, str)
     def notify(self, title, body):
@@ -5152,11 +5312,17 @@ class Backend(QObject):
         if not ok:
             win_set_default(True)
             self.windowsDefaultChanged.emit()
+        if self._is_resident():
+            win_set_run_at_login(True)      # points at this copy, after an update or a move
+        self._update_win_e_hook()
 
     @Slot(bool)
     def setWindowsDefault(self, on):
         self.setCfg("winDefault", bool(on))
         err = win_set_default(on)
+        if on and not self._is_resident():
+            self.setResident(True)
+        self._update_win_e_hook()
         if err:
             self.errorMessage.emit(err)
         else:
@@ -5360,10 +5526,10 @@ class Backend(QObject):
                 # the installer replaces the app and starts it again when it's done
                 subprocess.Popen([inst, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
             else:
-                QProcess.startDetached(sys.executable, [self._location] if is_local(self._location) else [])
+                QProcess.startDetached(sys.executable, ["--new-window"] + ([self._location] if is_local(self._location) else []))
             QGuiApplication.quit()
             return
-        args = [os.path.abspath(__file__)]
+        args = [os.path.abspath(__file__), "--new-window"]
         if is_local(self._location):
             args.append(self._location)
         self._save_state()
@@ -5406,6 +5572,19 @@ class Backend(QObject):
 SOCKET_NAME = f"harbour-{UID if not IS_WIN else os.environ.get('USERNAME', 'user')}"
 
 
+def ping_running():
+    """True when a Harbour is already waiting in the background."""
+    sock = QLocalSocket()
+    sock.connectToServer(SOCKET_NAME)
+    if not sock.waitForConnected(300):
+        return False
+    sock.write(b'{"ping": true}\n')
+    sock.flush()
+    ok = sock.waitForReadyRead(1000) and bytes(sock.readAll().data()).strip() == b"ok"
+    sock.disconnectFromServer()
+    return ok
+
+
 def hand_off_to_running(start):
     """If a Harbour is finishing a transfer in the background, bring its window back
     (opening `start` there) instead of starting a second copy. Returns True if it took over."""
@@ -5413,6 +5592,12 @@ def hand_off_to_running(start):
     sock.connectToServer(SOCKET_NAME)
     if not sock.waitForConnected(300):
         return False
+    if IS_WIN:
+        try:      # this process was just started by a click, so it may pass the focus on
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
     sock.write((json.dumps({"show": True, "path": start or ""}) + "\n").encode())
     sock.flush()
     sock.waitForBytesWritten(500)
@@ -5664,6 +5849,29 @@ def run_selftest(app, engine, backend):
             backend.state["cfg"]["lastTabs"] = [tmp, fa, np("/definitely/not/here")]
             check(backend._tabs_to_reopen(tmp) == [tmp, fa], "tabs to reopen")
 
+        def check_resident():
+            if not IS_WIN:
+                return
+            hits = []
+            backend.showRequested.connect(lambda p: hits.append(p))
+            backend.setCfg("winDefault", True)
+            backend.setResident(True)
+            check(backend.resident, "stay-ready setting not on")
+            spin(500)
+            hook = getattr(backend, "_win_e_hook", None)
+            check(hook is not None and hook.thread.is_alive() and hook.enabled, "Win+E hook not running")
+            if os.environ.get("CI"):
+                import ctypes
+                u32 = ctypes.windll.user32
+                for vk, up in ((0x5B, 0), (0x45, 0), (0x45, 2), (0x5B, 2)):
+                    u32.keybd_event(vk, 0, up, 0)
+                    spin(60)
+                spin(800)
+                check(hits == [""], f"Win+E was not caught: {hits}")
+            backend.setResident(False)
+            backend.setCfg("winDefault", False)
+            check(not hook.enabled, "Win+E hook still on after turning it off")
+
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
@@ -5684,6 +5892,7 @@ def run_selftest(app, engine, backend):
             ("network", lambda: backend.navigate("network:")),
             ("recent", lambda: backend.navigate("recent:")),
             ("tabs", check_tabs),
+            ("stay ready and Win+E", check_resident),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("system accent", lambda: (backend.setCfg("accentSystem", True),
                                        check(not system_accent() or backend.theme["accent"] == system_accent(),
@@ -5889,11 +6098,12 @@ def main():
         sys.stderr = open(os.devnull, "w")
     if "--set-default" in sys.argv or "--reset-default" in sys.argv:
         on = "--set-default" in sys.argv
-        err = win_set_default(on)
+        err = win_set_default(on) or win_set_run_at_login(on)
         try:     # remember the choice, so Harbour keeps it in place
             p = CONFIG_DIR / "state.json"
             st = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
             st.setdefault("cfg", {})["winDefault"] = on
+            st["cfg"]["winResident"] = on
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(st, indent=1), encoding="utf-8")
         except Exception:
@@ -5938,10 +6148,14 @@ def main():
             start = np(QUrl(a).toLocalFile() if a.startswith("file:") else os.path.abspath(os.path.expanduser(a)))
             break
 
-    if not selftest and hand_off_to_running(start):
+    background = IS_WIN and "--background" in sys.argv
+    if background and ping_running():
+        sys.exit(0)            # already ready in the background
+    if not selftest and not background and "--new-window" not in sys.argv and hand_off_to_running(start):
         sys.exit(0)
 
     mark("app")
+    Backend.start_hidden = background
     backend = Backend(start)
     mark("folder")
     engine = QQmlApplicationEngine()
@@ -5954,6 +6168,13 @@ def main():
     mark("interface")
     if engine.rootObjects():
         win = engine.rootObjects()[0]
+        backend.window = win
+        if IS_WIN and not selftest and backend.resident:
+            backend.start_win_e_hook()
+        if background:
+            backend.setBackground(True)
+            if IS_WIN:
+                QTimer.singleShot(3000, backend.check_windows_default)
         first = {"done": False}
 
         def on_frame():

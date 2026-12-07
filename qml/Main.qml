@@ -12,7 +12,8 @@ ApplicationWindow {
     height: 840
     minimumWidth: 900
     minimumHeight: 560
-    visible: true
+    // started at sign-in to wait in the background (Windows): no window until it's wanted
+    visible: !fm.startHidden
     title: fm.title + " — Harbour"
     color: "transparent"
     flags: c.customTitlebar ? (Qt.Window | Qt.FramelessWindowHint) : Qt.Window
@@ -61,7 +62,7 @@ ApplicationWindow {
         keyCatcher.forceActiveFocus()
         width = fm.cfg.winW
         height = fm.cfg.winH
-        if (fm.cfg.maximized) showMaximized()
+        if (fm.cfg.maximized && !fm.startHidden) showMaximized()
     }
     // closing while a copy/move runs: ask, and optionally let it finish in a small window
     property bool allowClose: false
@@ -75,18 +76,25 @@ ApplicationWindow {
             return
         }
         saveWindowState()
+        if (fm.resident) { fm.setBackground(true); return }   // stay ready: the window just hides
         if (!fm.busy) Qt.quit()
     }
     // Harbour opened again while finishing in the background: show this window again
+    // Harbour opened again (a folder from Explorer, Win+E, the Start menu) while it was running
     function bringBack(path) {
+        var wasOpen = win.visible && !finishingInBackground
         finishingInBackground = false
         fm.setBackground(false)
         allowClose = false
         bgWin.hide()
-        win.show()
+        if (win.visibility === Window.Minimized) win.showNormal()
+        else if (!win.visible) { if (fm.cfg.maximized) win.showMaximized(); else win.show() }
         win.raise()
         win.requestActivate()
-        if (path !== "") fm.navigate(path)
+        fm.bringToFront()
+        if (wasOpen) fm.newTab(path)               // already open: add a tab instead of replacing this one
+        else if (path !== "") fm.navigate(path)
+        else if (fm.cfg.reopenLast !== true) fm.navigate(fm.homePath)
     }
     function finishInBackground() {
         finishingInBackground = true
@@ -104,6 +112,7 @@ ApplicationWindow {
             if (win.finishingInBackground) {
                 if (win.bgError !== "") fm.notify("Harbour: something went wrong", win.bgError)
                 else fm.notify("Harbour", "Finished " + bgWin.what.toLowerCase())
+                if (fm.resident) { bgWin.hide(); win.finishingInBackground = false; return }
                 Qt.quit()
             }
         }
