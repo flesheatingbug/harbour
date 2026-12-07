@@ -203,6 +203,18 @@ ApplicationWindow {
     function editSearch() { startAddr(fm.searchQuery); addrStart = "" }
     function clearSearch() { searchTimer.stop(); addrEditing = false; fm.search(""); keyCatcher.forceActiveFocus() }
     // files dropped onto a folder (or the current view)
+    // Outlook emails and attachments (and other apps' items) arrive as names, not files
+    function virtualFormat(formats) {
+        for (var i = 0; i < formats.length; i++)
+            if (String(formats[i]).indexOf("FileGroupDescriptorW") >= 0) return formats[i]
+        return ""
+    }
+    function dropVirtual(drop, dest) {
+        var desc = virtualFormat(drop.formats)
+        var body = drop.formats.filter(f => String(f).indexOf("\"FileContents\"") >= 0)
+        fm.dropVirtual(drop.formats, drop.getDataAsArrayBuffer(desc),
+                       body.length ? drop.getDataAsArrayBuffer(body[0]) : new ArrayBuffer(0), dest)
+    }
     function handleDrop(urls, dest) {
         if (!dest || urls.length === 0 || fm.isNoopDrop(urls, dest)) return
         if (fm.fromTrash(urls)) { fm.dropUrlsTo(urls, dest, "move"); return }
@@ -909,8 +921,12 @@ ApplicationWindow {
                                 id: viewDrop
                                 anchors.fill: parent
                                 enabled: fm.isRealDir && fm.searchQuery === ""
-                                keys: ["text/uri-list"]
-                                onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), fm.location); drop.accept(Qt.CopyAction) }
+                                onEntered: (drag) => { drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" }
+                                onDropped: (drop) => {
+                                    if (drop.hasUrls) win.handleDrop(Ic.urlList(drop.urls), fm.location)
+                                    else win.dropVirtual(drop, fm.location)
+                                    drop.accept(Qt.CopyAction)
+                                }
                             }
                             Rectangle {
                                 anchors.fill: parent
@@ -2677,13 +2693,14 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Up"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? -win.gridCols : -1, true) }
     Shortcut { sequence: "Shift+Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? win.gridCols : 1, true) }
 
-    // keep the current item scrolled into view
+    // keep the current item scrolled into view (after the view has laid out any new rows)
+    function showCurrent() {
+        if (files.currentRow < 0 || files.currentRow >= files.count) return
+        if (win.gridMode) grid.positionViewAtIndex(files.currentRow, GridView.Contain)
+        else list.positionViewAtIndex(files.currentRow, ListView.Contain)
+    }
     Connections {
         target: files
-        function onSelectionChanged() {
-            if (files.currentRow < 0) return
-            if (win.gridMode) grid.positionViewAtIndex(files.currentRow, GridView.Contain)
-            else list.positionViewAtIndex(files.currentRow, ListView.Contain)
-        }
+        function onSelectionChanged() { Qt.callLater(win.showCurrent) }
     }
 }

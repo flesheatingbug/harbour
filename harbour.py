@@ -1628,6 +1628,49 @@ def win_set_default(on, exe=None):
 
 TRASH_NAME = "Recycle Bin" if IS_WIN else "Trash"
 
+# Saves what is being dragged out of classic Outlook into a folder (see Backend._save_from_outlook)
+OUTLOOK_SAVE_PS = r"""
+param([string]$dest, [string]$namesFile)
+$ErrorActionPreference = 'Stop'
+$names = @(Get-Content -Raw -Encoding UTF8 $namesFile | ConvertFrom-Json)
+$ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+$exp = $ol.ActiveExplorer()
+$insp = $ol.ActiveInspector()
+$items = @()
+if ($exp) { foreach ($i in $exp.Selection) { $items += $i } }
+if ($insp -and $items.Count -eq 0) { $items += $insp.CurrentItem }
+$msgs = @($names | Where-Object { $_ -like '*.msg' })
+$want = @($names | Where-Object { $_ -notlike '*.msg' })
+$n = 0
+for ($k = 0; $k -lt [Math]::Min($msgs.Count, $items.Count); $k++) {
+    $items[$k].SaveAs((Join-Path $dest $msgs[$k]), 9)     # olMSGUnicode
+    $n++
+}
+if ($want.Count -gt 0) {
+    $atts = @()
+    foreach ($src in @($insp, $exp)) {
+        if ($src) { try { foreach ($a in $src.AttachmentSelection) { $atts += $a } } catch {} }
+    }
+    if ($insp) { try { foreach ($a in $insp.CurrentItem.Attachments) { $atts += $a } } catch {} }
+    foreach ($i in $items) { try { foreach ($a in $i.Attachments) { $atts += $a } } catch {} }
+    $used = @{}
+    foreach ($w in $want) {
+        foreach ($a in $atts) {
+            $fn = ''
+            try { $fn = $a.FileName } catch {}
+            $clean = ($fn -replace '[\/:*?"<>|]', '_').Trim()
+            if (($clean -ieq $w) -and -not $used.ContainsKey($clean + '|' + $a.Index + '|' + $a.Parent.EntryID)) {
+                $used[$clean + '|' + $a.Index + '|' + $a.Parent.EntryID] = 1
+                $a.SaveAsFile((Join-Path $dest $w))
+                $n++
+                break
+            }
+        }
+    }
+}
+if ($n -eq 0) { [Console]::Error.WriteLine('nothing matched the dragged items'); exit 2 }
+"""
+
 
 def has_trash(path):
     """Windows keeps a Recycle Bin only on fixed drives: network drives and shares and USB
@@ -4168,13 +4211,24 @@ class Backend(QObject):
             n = len(result["paths"])
             self.infoMessage.emit("Extracted to “" + os.path.basename(result["paths"][-1]) + "”" if n == 1
                                   else f"Extracted {n} archives")
-        if kind in ("copy", "move", "link", "extract") and result["paths"] and \
-                os.path.dirname(result["paths"][-1]) == self._location:
-            self.files.selectPath(result["paths"][-1])
+        if kind in ("copy", "move", "link", "extract") and result["paths"]:
+            self._select_new(result["paths"])
         if kind in ("restore", "restore_to") and result["paths"]:
             n = len(result["paths"])
             where = "" if kind == "restore" else " to “" + (os.path.basename(os.path.dirname(result["paths"][-1])) or "/") + "”"
             self.infoMessage.emit(f"Restored {n} item{'s' if n != 1 else ''}{where}")
+
+    def _select_new(self, paths):
+        """Select what just arrived in this folder, so the view scrolls to it even in a long list."""
+        def key(p):
+            return os.path.normcase(os.path.normpath(np(str(p))))
+        here = key(self._location) if is_local(self._location) else None
+        want = {key(p) for p in paths if here and key(os.path.dirname(np(str(p)))) == here}
+        if not want:
+            return
+        rows = [i for i, e in enumerate(self.files._items) if key(e["path"]) in want]
+        for n, row in enumerate(sorted(rows, key=lambda r: r == rows[-1])):
+            self.files.click(row, n > 0, False)
 
     @Slot("QVariantList", bool)
     def dropUrls(self, urls, move):
@@ -4967,6 +5021,77 @@ class Backend(QObject):
         return out
 
     @Slot("QVariantList", str, str)
+    # ---- drops of files that aren't files yet (Outlook emails and attachments, items from
+    # other apps): Windows passes a list of names (FileGroupDescriptorW) instead of paths
+    @staticmethod
+    def _descriptor_names(data):
+        data = bytes(data or b"")
+        if len(data) < 4:
+            return []
+        count = int.from_bytes(data[:4], "little")
+        names = []
+        for i in range(min(count, 500)):
+            off = 4 + i * 592 + 72
+            raw = data[off:off + 520]
+            if len(raw) < 2:
+                break
+            name = raw.decode("utf-16-le", "ignore").split("\0", 1)[0]
+            name = os.path.basename(name.replace("\\", "/")) if name else ""
+            if name:
+                names.append(re.sub(r'[\\/:*?"<>|]', "_", name).strip() or "file")
+        return names
+
+    @Slot("QVariantList", "QByteArray", "QByteArray", str)
+    def dropVirtual(self, formats, descriptor, contents, dest):
+        dest = QUrl(dest).toLocalFile() if str(dest).startswith("file:") else str(dest)
+        if not dest or not os.path.isdir(dest):
+            self.errorMessage.emit("Can't drop files here")
+            return
+        names = self._descriptor_names(descriptor.data() if hasattr(descriptor, "data") else descriptor)
+        if not names:
+            self.errorMessage.emit("Nothing that can be saved as a file was dropped")
+            return
+        tmp = tempfile.mkdtemp(prefix="harbour-drop-")
+        fmts = " ".join(str(f) for f in formats)
+        from_outlook = "RenPrivate" in fmts or "Outlook" in fmts
+        if from_outlook and IS_WIN:
+            self._save_from_outlook(names, tmp, dest)
+            return
+        body = bytes(contents.data() if hasattr(contents, "data") else (contents or b""))
+        if len(names) == 1 and body:
+            path = os.path.join(tmp, names[0])
+            with open(path, "wb") as f:
+                f.write(body)
+            self._start_op("move", [np(path)], dest)
+            return
+        self.errorMessage.emit("The app these came from doesn't hand them over as files. Save them to a folder there first")
+
+    def _save_from_outlook(self, names, tmp, dest):
+        """Ask the running (classic) Outlook to save what's being dragged — the selected emails
+        as .msg files, or the attachments by name — then move them in like any other drop."""
+        script = os.path.join(tmp, "..", os.path.basename(tmp) + ".ps1")
+        with open(os.path.join(tmp, "..", os.path.basename(tmp) + ".json"), "w", encoding="utf-8") as f:
+            json.dump(names, f)
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(OUTLOOK_SAVE_PS)
+        proc = QProcess(self)
+        self._procs.append(proc)
+        self.infoMessage.emit("Getting " + (names[0] if len(names) == 1 else f"{len(names)} items") + " from Outlook…")
+
+        def done(code, _status):
+            self._procs.remove(proc)
+            out = bytes(proc.readAllStandardError().data()).decode("utf-8", "ignore").strip()
+            got = [np(os.path.join(tmp, n)) for n in sorted(os.listdir(tmp))] if os.path.isdir(tmp) else []
+            if got:
+                self._start_op("move", got, dest)
+            if code != 0 or not got:
+                self.errorMessage.emit("Outlook didn't hand over the files" + (f": {out.splitlines()[-1]}" if out else "")
+                                       + ". (The new Outlook app can't do this; drag from classic Outlook or save them first.)")
+        proc.finished.connect(done)
+        proc.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                      "-File", os.path.abspath(script), os.path.abspath(tmp),
+                                      os.path.abspath(script[:-4] + ".json")])
+
     def dropUrlsTo(self, urls, dest, mode):
         srcs = self._paths_from(urls)
         if not srcs:
@@ -5956,6 +6081,28 @@ def run_selftest(app, engine, backend):
                 subprocess.run(["net", "share", "HarbourSelftest", "/delete", "/y"], capture_output=True)
                 backend.navigate(tmp)
 
+        def check_virtual_drop():
+            from PySide6.QtCore import QByteArray
+
+            def desc(names):
+                out = len(names).to_bytes(4, "little")
+                for nm in names:
+                    out += b"\0" * 72 + nm.encode("utf-16-le").ljust(520, b"\0")
+                return out
+            check(backend._descriptor_names(desc(["Hello: world.msg", "report.pdf"])) == ["Hello_ world.msg", "report.pdf"],
+                  f"descriptor names: {backend._descriptor_names(desc(['Hello: world.msg', 'report.pdf']))}")
+            backend.navigate(tmp)
+            backend.dropVirtual(['application/x-qt-windows-mime;value="FileGroupDescriptorW"'],
+                                QByteArray(desc(["dropped note.txt"])), QByteArray(b"from another app"), tmp)
+            for _ in range(200):
+                spin(30)
+                if not backend.busy and os.path.exists(os.path.join(tmp, "dropped note.txt")):
+                    break
+            spin(300)
+            got = os.path.join(tmp, "dropped note.txt")
+            check(os.path.exists(got) and open(got, "rb").read() == b"from another app", "virtual file not saved")
+            check(np(got) in backend.files.selectedPaths(), f"dropped file not selected: {backend.files.selectedPaths()}")
+
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
@@ -5978,6 +6125,7 @@ def run_selftest(app, engine, backend):
             ("tabs", check_tabs),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
+            ("drop from another app (Outlook-style)", check_virtual_drop),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("system accent", lambda: (backend.setCfg("accentSystem", True),
                                        check(not system_accent() or backend.theme["accent"] == system_accent(),
