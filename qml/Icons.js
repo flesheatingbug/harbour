@@ -102,3 +102,4 @@ function isLocal(p) { return /^(\/|[A-Za-z]:\/)/.test(String(p || "")) }
 var more = "M5.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0 M16.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0"
 var newTab = "M3.5 19.5v-13h7l1.5 2.5h8.5v10.5z M15 11.5v5 M12.5 14h5"
 var chevLeft = "M14 7l-5 5 5 5"
+var compact = "M4 6h2 M8 6h4 M4 10h2 M8 10h4 M4 14h2 M8 14h4 M4 18h2 M8 18h4 M14 6h2 M18 6h2.5 M14 10h2 M18 10h2.5 M14 14h2 M18 14h2.5"

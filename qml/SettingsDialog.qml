@@ -350,7 +350,7 @@ GDialog {
                         ChoiceRow {
                             text: "Default view"
                             desc: dlg.c.perFolderView === true ? "Used for folders you haven't customised" : ""
-                            options: [{ value: "grid", label: "Grid" }, { value: "list", label: "List" }]
+                            options: [{ value: "grid", label: "Grid" }, { value: "list", label: "Details" }, { value: "compact", label: "Compact" }]
                             value: dlg.c.viewMode
                             onPicked: (v) => fm.setCfg("viewMode", v)
                         }
@@ -755,7 +755,7 @@ GDialog {
                         KeyRow { label: "Star / unstar"; keys: "Ctrl+D" }
                         KeyRow { label: "Properties"; keys: "Alt+Enter" }
                         GroupLabel { text: "View & window" }
-                        KeyRow { label: "Grid / list"; keys: "Ctrl+1  /  Ctrl+2" }
+                        KeyRow { label: "Grid / details / compact list"; keys: "Ctrl+1  /  Ctrl+2  /  Ctrl+3" }
                         KeyRow { label: "Icon size"; keys: "Ctrl+wheel  or  Ctrl + / −" }
                         KeyRow { label: "Show hidden files"; keys: "Ctrl+H" }
                         KeyRow { label: "Details pane"; keys: "F11" }
