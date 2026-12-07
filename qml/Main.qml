@@ -31,7 +31,15 @@ ApplicationWindow {
     // tabs: the tab bar sits above the top bar (always, or only with two or more tabs)
     readonly property bool tabBarShown: c.tabBar !== "multi" || fm.tabs.length > 1
     readonly property bool winButtonsInTop: c.customTitlebar === true && !tabBarShown
-    readonly property bool gridMode: fm.view.viewMode !== "list"
+    readonly property bool compactMode: fm.view.viewMode === "compact"     // names in columns, like Explorer's List view
+    readonly property bool gridMode: fm.view.viewMode !== "list" && !compactMode
+    readonly property bool detailsMode: !gridMode && !compactMode
+    readonly property int compactRows: compact.cellHeight > 0 ? Math.max(1, Math.floor(compact.height / compact.cellHeight)) : 1
+    // arrow-key steps: across and down
+    readonly property int stepAcross: compactMode ? compactRows : 1
+    readonly property int stepDown: gridMode ? gridCols : 1
+    function nextView(v) { return v === "grid" ? "list" : v === "list" ? "compact" : "grid" }
+    function viewGlyph(v) { return v === "list" ? Ic.list : v === "compact" ? Ic.compact : Ic.grid }
     readonly property int gridCols: grid.cellWidth > 0 ? Math.max(1, Math.floor(grid.width / grid.cellWidth)) : 1
 
     // live values while dragging sliders / sidebar edge (saved on release)
@@ -232,7 +240,7 @@ ApplicationWindow {
         var ctrl = !!(e.modifiers & Qt.ControlModifier), shift = !!(e.modifiers & Qt.ShiftModifier)
         var alt = !!(e.modifiers & Qt.AltModifier)
         var sel = files.selectedCount > 0
-        var step = win.gridMode ? win.gridCols : 1
+        var step = win.stepDown
         switch (e.key) {
         case Qt.Key_Delete:
             if (!sel) return false
@@ -252,8 +260,8 @@ ApplicationWindow {
             return true
         case Qt.Key_Backspace: fm.up(); return true
         case Qt.Key_Escape: if (fm.searchQuery !== "") win.clearSearch(); else files.clearSelection(); return true
-        case Qt.Key_Left: if (alt) fm.back(); else files.moveCurrent(-1, shift); return true
-        case Qt.Key_Right: if (alt) fm.forward(); else files.moveCurrent(1, shift); return true
+        case Qt.Key_Left: if (alt) fm.back(); else files.moveCurrent(-win.stepAcross, shift); return true
+        case Qt.Key_Right: if (alt) fm.forward(); else files.moveCurrent(win.stepAcross, shift); return true
         case Qt.Key_Up: if (alt) fm.up(); else files.moveCurrent(-step, shift); return true
         case Qt.Key_Down: files.moveCurrent(step, shift); return true
         case Qt.Key_Home: if (alt) fm.navigate(fm.homePath); else files.moveCurrent(-files.count, shift); return true
@@ -276,6 +284,7 @@ ApplicationWindow {
         case Qt.Key_W: win.close(); return true
         case Qt.Key_1: fm.setView("viewMode", "grid"); return true
         case Qt.Key_2: fm.setView("viewMode", "list"); return true
+        case Qt.Key_3: fm.setView("viewMode", "compact"); return true
         case Qt.Key_Plus: case Qt.Key_Equal: fm.setView("zoom", Math.min(160, win.zoom + 8)); return true
         case Qt.Key_Minus: fm.setView("zoom", Math.max(40, win.zoom - 8)); return true
         case Qt.Key_Comma: settingsDialog.openPage(0); return true
@@ -286,7 +295,7 @@ ApplicationWindow {
     // ---- top-bar buttons (either zone)
     function tbGlyph(id) {
         var info = Actions.find(id)
-        return id === "view" ? (win.gridMode ? Ic.grid : Ic.list)
+        return id === "view" ? win.viewGlyph(fm.view.viewMode)
              : id === "hidden" ? (fm.showHidden ? Ic.hiddenEye : Ic.eyeOff)
              : (info ? info.glyph : "")
     }
@@ -308,7 +317,7 @@ ApplicationWindow {
         switch (id) {
         case "back": fm.back(); break
         case "forward": fm.forward(); break
-        case "view": fm.setView("viewMode", win.gridMode ? "list" : "grid"); break
+        case "view": fm.setView("viewMode", win.nextView(fm.view.viewMode)); break
         case "filter": viewMenu.popup(btn, 0, btn.height + 6); break
         case "sort": sortPopup.popup(btn, 0, btn.height + 6); break
         case "hidden": fm.setShowHidden(!fm.showHidden); break
@@ -361,7 +370,7 @@ ApplicationWindow {
         }
         function onLocationChanged() {
             if (!searchField.activeFocus) win.addrEditing = false
-            grid.positionViewAtBeginning(); list.positionViewAtBeginning()
+            grid.positionViewAtBeginning(); list.positionViewAtBeginning(); compact.positionViewAtBeginning()
             keyCatcher.buffer = ""
             if (fm.searchQuery === "" && !searchField.activeFocus) keyCatcher.forceActiveFocus()
         }
@@ -1083,11 +1092,11 @@ ApplicationWindow {
 
                             ListView {
                                 id: list
-                                visible: !win.gridMode
+                                visible: win.detailsMode
                                 anchors.fill: parent
                                 anchors.leftMargin: 14
                                 anchors.rightMargin: 12
-                                model: win.gridMode ? null : files
+                                model: win.detailsMode ? files : null
                                 boundsBehavior: Flickable.StopAtBounds
                                 headerPositioning: ListView.OverlayHeader
                                 ScrollBar.vertical: ScrollBar { width: 8; z: 3; policy: ScrollBar.AsNeeded }
@@ -1321,6 +1330,133 @@ ApplicationWindow {
                                 }
                             }
 
+                            // ---------------- compact list: small icons and names in columns that fill
+                            // top to bottom, then left to right (like File Explorer's List view)
+                            GridView {
+                                id: compact
+                                visible: win.compactMode
+                                anchors.fill: parent
+                                anchors.leftMargin: 14
+                                anchors.rightMargin: 12
+                                anchors.topMargin: 8
+                                anchors.bottomMargin: 10
+                                model: win.compactMode ? files : null
+                                flow: GridView.FlowTopToBottom
+                                flickableDirection: Flickable.HorizontalFlick
+                                boundsBehavior: Flickable.StopAtBounds
+                                cacheBuffer: 800
+                                cellHeight: 30
+                                // as wide as the longest name in the folder (within limits)
+                                cellWidth: Math.max(170, Math.min(440, widest + 52))
+                                property real widest: 0
+                                FontMetrics { id: compactMetrics; font.pixelSize: 13 }
+                                function measure() {
+                                    var texts = files.columnTexts("name"), w = 0
+                                    for (var i = 0; i < texts.length && i < 5000; i++) w = Math.max(w, compactMetrics.advanceWidth(texts[i]))
+                                    widest = Math.ceil(w)
+                                }
+                                Connections {
+                                    target: files
+                                    enabled: win.compactMode
+                                    function onCountChanged() { Qt.callLater(compact.measure) }
+                                }
+                                onVisibleChanged: if (visible) measure()
+                                ScrollBar.horizontal: ScrollBar { height: 8; z: 3; policy: ScrollBar.AsNeeded }
+
+                                // the mouse wheel scrolls sideways here
+                                WheelHandler {
+                                    acceptedModifiers: Qt.NoModifier
+                                    orientation: Qt.Vertical
+                                    onWheel: (w) => {
+                                        var maxX = Math.max(compact.originX, compact.originX + compact.contentWidth - compact.width)
+                                        compact.contentX = Math.max(compact.originX, Math.min(maxX, compact.contentX - w.angleDelta.y))
+                                    }
+                                }
+
+                                RubberBand {
+                                    view: compact
+                                    isGrid: true
+                                    columnFlow: true
+                                    onEmptyClicked: { files.clearSelection(); win.focusFiles() }
+                                    onEmptyRightClicked: win.openBgMenu()
+                                    onStartedPress: win.focusFiles()
+                                    onRowClicked: (i, m) => { var e = files.get(i); win.onItemClicked(i, m, e.isDir === true, e.path) }
+                                    onRowDoubleClicked: (i) => { if (win.c.singleClick !== true) fm.activate(i) }
+                                }
+
+                                delegate: Rectangle {
+                                    id: crow
+                                    width: compact.cellWidth - 6
+                                    height: compact.cellHeight - 2
+                                    radius: 6
+                                    color: crowDrop.containsDrag || model.selected ? win.t.accentSoft : (crowMa.containsMouse ? win.t.hover : "transparent")
+                                    border.color: crowDrop.containsDrag ? win.t.accent : "transparent"
+                                    FileIcon {
+                                        id: crowIcon
+                                        x: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        size: 20
+                                        wide: false
+                                        iconName: model.iconName
+                                        url: model.thumb || model.url
+                                        isDir: model.isDir
+                                        isImage: model.isImage
+                                        builtin: win.c.builtinFolders === true
+                                        opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
+                                    }
+                                    Text {
+                                        id: crowName
+                                        x: 34
+                                        width: parent.width - x - (model.starred ? 22 : 6)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: model.name
+                                        color: win.t.text
+                                        font.pixelSize: 13
+                                        elide: Text.ElideMiddle
+                                    }
+                                    Glyph { visible: model.starred; d: Ic.star; filled: true; size: 13; color: win.t.star; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter }
+                                    Item {
+                                        id: crowDragProxy
+                                        property string uris: ""
+                                        width: 1; height: 1
+                                        Drag.dragType: Drag.Automatic
+                                        Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+                                        Drag.mimeData: ({ "text/uri-list": crowDragProxy.uris })
+                                        Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
+                                        Drag.hotSpot.x: 24
+                                        Drag.hotSpot.y: 24
+                                        Drag.active: crowMa.drag.active
+                                        Drag.onDragFinished: (action) => { crowDragProxy.x = 0; crowDragProxy.y = 0 }
+                                    }
+                                    MouseArea {
+                                        id: crowMa
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        preventStealing: true
+                                        drag.target: !Ic.isLocal(model.path) ? null : crowDragProxy
+                                        drag.threshold: 12
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+                                        onPressed: (m) => {
+                                            // only the icon + name grab the file; past the name starts a selection box
+                                            if (m.button === Qt.LeftButton && m.x > crowName.x + crowName.contentWidth + 8) { m.accepted = false; return }
+                                            if (m.button === Qt.LeftButton && !model.selected && !(m.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)))
+                                                files.click(index, false, false)
+                                            crowDragProxy.uris = files.selectedUris()
+                                        }
+                                        onReleased: { crowDragProxy.x = 0; crowDragProxy.y = 0 }
+                                        onClicked: (m) => win.onItemClicked(index, m, model.isDir, model.path)
+                                        onDoubleClicked: (m) => { if (m.button === Qt.LeftButton && win.c.singleClick !== true) fm.activate(index) }
+                                    }
+                                    DropArea {
+                                        id: crowDrop
+                                        anchors.fill: parent
+                                        enabled: model.isDir && !model.selected && !fm.isTrash && Ic.isLocal(model.path)
+                                        keys: ["text/uri-list"]
+                                        onDropped: (drop) => { win.handleDrop(Ic.urlList(drop.urls), model.path); drop.accept(Qt.CopyAction) }
+                                    }
+                                }
+                            }
+
                             // Ctrl + mouse wheel = bigger / smaller icons (plain wheel still scrolls)
                             MouseArea {
                                 anchors.fill: parent
@@ -1437,12 +1573,17 @@ ApplicationWindow {
                                         border.color: "white"; border.width: 2
                                     }
                                 }
-                                IconBtn {
-                                    glyph: win.gridMode ? Ic.list : Ic.grid
-                                    filled: !win.gridMode
-                                    glyphSize: 18
-                                    tip: win.gridMode ? "List view" : "Grid view"
-                                    onClicked: fm.setView("viewMode", win.gridMode ? "list" : "grid")
+                                Repeater {
+                                    model: [{ v: "grid", tip: "Grid (Ctrl+1)" }, { v: "list", tip: "Details (Ctrl+2)" }, { v: "compact", tip: "Compact list (Ctrl+3)" }]
+                                    delegate: IconBtn {
+                                        required property var modelData
+                                        glyph: win.viewGlyph(modelData.v)
+                                        glyphSize: 18
+                                        implicitWidth: 32
+                                        active: modelData.v === "grid" ? win.gridMode : modelData.v === "compact" ? win.compactMode : win.detailsMode
+                                        tip: modelData.tip
+                                        onClicked: fm.setView("viewMode", modelData.v)
+                                    }
                                 }
                                 IconBtn {
                                     glyph: Ic.info
@@ -2048,8 +2189,9 @@ ApplicationWindow {
     component ViewMenu: GMenu {
         title: "View"
         glyph: Ic.view
-        GMenuItem { glyph: Ic.grid; text: "Grid"; checkable: true; checked: fm.view.viewMode !== "list"; onTriggered: fm.setView("viewMode", "grid") }
-        GMenuItem { glyph: Ic.list; text: "List"; checkable: true; checked: fm.view.viewMode === "list"; onTriggered: fm.setView("viewMode", "list") }
+        GMenuItem { glyph: Ic.grid; text: "Grid"; checkable: true; checked: win.gridMode; onTriggered: fm.setView("viewMode", "grid") }
+        GMenuItem { glyph: Ic.list; text: "Details"; checkable: true; checked: fm.view.viewMode === "list"; onTriggered: fm.setView("viewMode", "list") }
+        GMenuItem { glyph: Ic.compact; text: "Compact List"; checkable: true; checked: fm.view.viewMode === "compact"; onTriggered: fm.setView("viewMode", "compact") }
         GSep {}
         GMenuItem { text: "Small Icons"; checkable: true; checked: fm.view.zoom <= 56; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 48) } }
         GMenuItem { text: "Medium Icons"; checkable: true; checked: fm.view.zoom > 56 && fm.view.zoom <= 84; onTriggered: { fm.setView("viewMode", "grid"); fm.setView("zoom", 72) } }
@@ -2666,6 +2808,7 @@ ApplicationWindow {
     Shortcut { sequence: "F4"; onActivated: fm.openTerminal(fm.isRealDir ? fm.location : fm.homePath) }
     Shortcut { sequence: "Ctrl+1"; onActivated: fm.setView("viewMode", "grid") }
     Shortcut { sequence: "Ctrl+2"; onActivated: fm.setView("viewMode", "list") }
+    Shortcut { sequence: "Ctrl+3"; onActivated: fm.setView("viewMode", "compact") }
     Shortcut { sequences: ["Ctrl+=", "Ctrl++"]; onActivated: fm.setView("zoom", Math.min(160, win.zoom + 8)) }
     Shortcut { sequence: "Ctrl+-"; onActivated: fm.setView("zoom", Math.max(40, win.zoom - 8)) }
     Shortcut { sequence: "Ctrl+W"; onActivated: fm.tabs.length > 1 ? fm.closeTab(fm.currentTab) : win.close() }
@@ -2684,19 +2827,20 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+7"; onActivated: fm.switchTab(6) }
     Shortcut { sequence: "Alt+8"; onActivated: fm.switchTab(7) }
     Shortcut { sequence: "Alt+9"; onActivated: fm.switchTab(fm.tabs.length - 1) }
-    Shortcut { sequence: "Left"; enabled: !win.typing; onActivated: files.moveCurrent(-1, false) }
-    Shortcut { sequence: "Right"; enabled: !win.typing; onActivated: files.moveCurrent(1, false) }
-    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? -win.gridCols : -1, false) }
-    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? win.gridCols : 1, false) }
-    Shortcut { sequence: "Shift+Left"; enabled: !win.typing; onActivated: files.moveCurrent(-1, true) }
-    Shortcut { sequence: "Shift+Right"; enabled: !win.typing; onActivated: files.moveCurrent(1, true) }
-    Shortcut { sequence: "Shift+Up"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? -win.gridCols : -1, true) }
-    Shortcut { sequence: "Shift+Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.gridMode ? win.gridCols : 1, true) }
+    Shortcut { sequence: "Left"; enabled: !win.typing; onActivated: files.moveCurrent(-win.stepAcross, false) }
+    Shortcut { sequence: "Right"; enabled: !win.typing; onActivated: files.moveCurrent(win.stepAcross, false) }
+    Shortcut { sequence: "Up"; enabled: !win.typing; onActivated: files.moveCurrent(-win.stepDown, false) }
+    Shortcut { sequence: "Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.stepDown, false) }
+    Shortcut { sequence: "Shift+Left"; enabled: !win.typing; onActivated: files.moveCurrent(-win.stepAcross, true) }
+    Shortcut { sequence: "Shift+Right"; enabled: !win.typing; onActivated: files.moveCurrent(win.stepAcross, true) }
+    Shortcut { sequence: "Shift+Up"; enabled: !win.typing; onActivated: files.moveCurrent(-win.stepDown, true) }
+    Shortcut { sequence: "Shift+Down"; enabled: !win.typing; onActivated: files.moveCurrent(win.stepDown, true) }
 
     // keep the current item scrolled into view (after the view has laid out any new rows)
     function showCurrent() {
         if (files.currentRow < 0 || files.currentRow >= files.count) return
         if (win.gridMode) grid.positionViewAtIndex(files.currentRow, GridView.Contain)
+        else if (win.compactMode) compact.positionViewAtIndex(files.currentRow, GridView.Contain)
         else list.positionViewAtIndex(files.currentRow, ListView.Contain)
     }
     Connections {

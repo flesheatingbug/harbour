@@ -6126,6 +6126,8 @@ def run_selftest(app, engine, backend):
             ("open temp folder", lambda: backend.navigate(tmp)),
             ("details view", lambda: backend.setCfg("viewMode", "list")),
             ("icon view", lambda: backend.setCfg("viewMode", "grid")),
+            ("compact list view", lambda: (backend.setCfg("viewMode", "compact"), spin(300),
+                                           backend.files.selectPath(np(os.path.join(tmp, "notes.txt"))))),
             ("details view again", lambda: backend.setCfg("viewMode", "list")),
             ("select a file", lambda: backend.files.selectPath(np(os.path.join(tmp, "notes.txt")))),
             ("show details pane", lambda: backend.setCfg("showDetails", True)),
@@ -6211,6 +6213,13 @@ def run_selftest(app, engine, backend):
                 backend.openTab(np(os.path.join(tmp, "Folder A")), False)
                 spin(800)
                 root.grabWindow().save(shot + "-list.png")
+                for i in range(60):
+                    open(os.path.join(tmp, f"invoice {i:03d} from a supplier.pdf"), "w").write("x")
+                backend.setCfg("viewMode", "compact")
+                backend.refresh()
+                spin(800)
+                root.grabWindow().save(shot + "-compact.png")
+                backend.setCfg("viewMode", "list")
                 backend.closeOtherTabs(backend.currentTab)
                 backend.navigate(tmp)
                 backend.search("note")
