@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.5.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -138,6 +138,7 @@ DEFAULT_CFG = {
     "accentSystem": False,        # use the accent colour from KDE / Windows settings
     "winDefault": False,          # Windows: Harbour replaces File Explorer (kept in sync at start)
     "winResident": False,         # Windows: stay ready in the background (starts at sign-in, catches Win+E)
+    "winResidentOffered": False,  # turned on once for people who made Harbour the default before it existed
     "searchContents": True,       # search also looks inside text files and documents              # right-click actions moved from More Options to the main menu
     "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
     "useKioTransfers": False,
@@ -2205,6 +2206,7 @@ class Backend(QObject):
         self._img_formats = {qba_str(f).lower() for f in QImageReader.supportedImageFormats()}
         self.state = self._load_state()
         self._theme = build_theme(self.state["cfg"]["theme"], self._accent())
+        mark("settings")
         self._dirty = set()
         self._save_timer = QTimer(singleShot=True, interval=500)
         self._save_timer.timeout.connect(self._save_state)
@@ -2264,6 +2266,7 @@ class Backend(QObject):
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._start_server()
         self._watch_system_accent()
+        mark("services")
         self._cancel = False
         self._op_bytes = (0.0, 0.0, "")
         self._op_started = 0.0
@@ -2281,13 +2284,14 @@ class Backend(QObject):
         self._dev_timer.timeout.connect(self._scan_devices)
         self._dev_timer.start()
         self._scan_devices()
-        self._scan_quick_access()
+        mark("drives")
 
         restore = []
         if not start_path:
             start_path = self._start_location()
             restore = self._tabs_to_reopen(start_path)
         self.navigate(start_path)
+        mark("list")
         if len(restore) > 1:
             cur = max(0, min(int(self.state["cfg"].get("lastTab", 0) or 0), len(restore) - 1))
             if restore[cur] != self._location and self._location in restore:
@@ -2780,7 +2784,8 @@ class Backend(QObject):
         self.files.set_entries(entries, keep_selection=keep)
         self._watch_images(entries if is_local(loc) else [])
         if loc == HOME or keep:
-            self._scan_quick_access()
+            # Quick access looks inside five folders (OneDrive ones can be slow): after the window is up
+            QTimer.singleShot(0, self._scan_quick_access)
         self._update_details()
 
     def _clear_watches(self):
@@ -4140,6 +4145,7 @@ class Backend(QObject):
 
     @Slot(bool)
     def setResident(self, on):
+        self.setCfg("winResidentOffered", True)
         self.setCfg("winResident", bool(on))
         err = win_set_run_at_login(bool(on)) if FROZEN else ""
         if on:
@@ -5486,6 +5492,12 @@ class Backend(QObject):
         if not ok:
             win_set_default(True)
             self.windowsDefaultChanged.emit()
+        if not self.state["cfg"].get("winResidentOffered"):
+            # made the default before "stay ready" existed: Win+E needs it on new Windows 11, and it
+            # makes opening instant, so switch it on once (it can be turned off in Settings)
+            self.setCfg("winResidentOffered", True)
+            if not self._is_resident():
+                self.setResident(True)
         if self._is_resident():
             win_set_run_at_login(True)      # points at this copy, after an update or a move
         self._update_win_e_hook()
