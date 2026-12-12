@@ -15,6 +15,64 @@ Item {
     property int dragFrom: -1
     property int dragTo: -1
     property int menuIndex: -1
+    property int dropTo: -1                 // where a tab from another window would land
+    readonly property string tabMime: "application/x-harbour-tab"
+
+    function indexAt(x) {
+        return Math.max(0, Math.min(strip.count, Math.round(x / (strip.tabW + tabRow.spacing))))
+    }
+
+    // ---- dragging a tab out of the bar, like a browser: drop it on another Harbour window's tab
+    // bar to move it there, or anywhere else to open it in a new window
+    Item {
+        id: tearProxy
+        property int index: -1
+        width: 1; height: 1
+        Drag.dragType: Drag.Automatic
+        Drag.supportedActions: Qt.MoveAction | Qt.CopyAction
+        Drag.mimeData: ({ "application/x-harbour-tab": tearProxy.index >= 0 ? fm.tabPath(tearProxy.index) : "" })
+        Drag.hotSpot.x: 40
+        Drag.hotSpot.y: 18
+        Drag.onDragFinished: (action) => {
+            var i = tearProxy.index
+            tearProxy.index = -1
+            if (i < 0 || i >= strip.count) return
+            if (action === Qt.MoveAction) fm.closeTab(i)               // another window took it
+            else if (action === Qt.IgnoreAction) {                     // dropped outside any tab bar
+                var p = fm.cursorPos()
+                fm.tearOffTab(i, p.x, p.y)
+            }
+            // CopyAction: dropped back on this tab bar, which already moved it
+        }
+    }
+    function startTearOff(tabItem, i) {
+        strip.dragFrom = -1; strip.dragTo = -1
+        tearProxy.index = i
+        var ok = tabItem.grabToImage(function (res) {
+            tearProxy.Drag.imageSource = res.url
+            tearProxy.Drag.active = true
+        })
+        if (!ok) tearProxy.Drag.active = true
+    }
+
+    DropArea {
+        anchors.fill: parent
+        keys: [strip.tabMime]
+        onPositionChanged: (d) => strip.dropTo = strip.indexAt(mapToItem(tabRow, d.x, 0).x)
+        onExited: strip.dropTo = -1
+        onDropped: (drop) => {
+            var at = strip.indexAt(mapToItem(tabRow, drop.x, 0).x)
+            strip.dropTo = -1
+            if (drop.source === tearProxy) {                           // back onto our own bar: reorder
+                var from = tearProxy.index
+                if (from >= 0) fm.moveTab(from, Math.min(at > from ? at - 1 : at, strip.count - 1))
+                drop.accept(Qt.CopyAction)
+                return
+            }
+            fm.acceptTab(drop.getDataAsString(strip.tabMime), at)
+            drop.accept(Qt.MoveAction)
+        }
+    }
 
     function glyphFor(kind) {
         switch (kind) {
@@ -88,7 +146,10 @@ Item {
                                 if (m.button === Qt.LeftButton) { pressX = m.x; wasCurrent = tab.current; fm.switchTab(tab.index) }
                             }
                             onPositionChanged: (m) => {
-                                if (!(m.buttons & Qt.LeftButton) || strip.count < 2) return
+                                if (!(m.buttons & Qt.LeftButton) || strip.count < 2 || tearProxy.index >= 0) return
+                                // pulled well above or below the bar: it becomes a tab you can drop elsewhere
+                                var sp = mapToItem(strip, m.x, m.y)
+                                if (sp.y < -28 || sp.y > strip.height + 28) { strip.startTearOff(tab, tab.index); return }
                                 if (strip.dragFrom < 0 && Math.abs(m.x - pressX) < 8) return
                                 strip.dragFrom = tab.index
                                 var x = mapToItem(tabRow, m.x, 0).x
@@ -141,6 +202,14 @@ Item {
                 }
             }
 
+            // where a tab from another window will land
+            Rectangle {
+                visible: strip.dropTo >= 0
+                width: 3; radius: 1.5; height: 26
+                color: strip.t.accent
+                anchors.verticalCenter: tabRow.verticalCenter
+                x: tabRow.x + strip.dropTo * (strip.tabW + tabRow.spacing) - 2
+            }
             // where a dragged tab will land
             Rectangle {
                 visible: strip.dragFrom >= 0 && strip.dragTo >= 0 && strip.dragTo !== strip.dragFrom

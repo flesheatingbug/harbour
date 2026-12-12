@@ -1709,6 +1709,13 @@ def clean_trash_info():
         pass
 
 
+def self_command(args):
+    """(program, arguments) that start another Harbour process."""
+    if FROZEN:
+        return sys.executable, list(args)
+    return sys.executable, [os.path.abspath(__file__)] + list(args)
+
+
 def finish_empty_trash():
     """After Harbour has deleted what it lists, let the system empty anything left that Harbour
     can't see (Recycle Bins on other drives, Trash on network mounts), so the bin on the desktop
@@ -2774,7 +2781,7 @@ class Backend(QObject):
         mark("drives")
 
         restore = []
-        if not start_path:
+        if not start_path and not self.secondary:
             start_path = self._start_location()
             restore = self._tabs_to_reopen(start_path)
         self.navigate(start_path)
@@ -2787,7 +2794,7 @@ class Backend(QObject):
             self._tabs = [self._tabs[0] if loc is None else self._saved_tab(loc) for loc in restore]
             self._tab = cur
             self.tabsChanged.emit()
-        if self.state["cfg"]["autoCheckUpdates"]:
+        if self.state["cfg"]["autoCheckUpdates"] and not self.secondary:
             QTimer.singleShot(5000, lambda: self._check_updates(True))
 
     # ---------------- persistent state
@@ -3433,6 +3440,56 @@ class Backend(QObject):
         self._tabs.insert(i, t)
         self._show_tab(i)
 
+    @Slot(int, int, int)
+    def tearOffTab(self, i, x, y):
+        """A tab dragged out of the tab bar and dropped outside any Harbour tab bar: open it in a
+        new window there (Wayland decides the position itself) and close it here."""
+        if len(self._tabs) < 2 or not 0 <= i < len(self._tabs):
+            return
+        path = self._location if i == self._tab else self._tabs[i].get("loc", "")
+        args = ["--new-window", "--secondary", f"--pos={int(x)},{int(y)}"] + ([path] if path else [])
+        if os.environ.get("HARBOUR_TEAROFF_DRYRUN"):
+            self._tearoff_args = args
+        else:
+            QProcess.startDetached(*self_command(args))
+        if i == self._tab:
+            self._save_tab()
+        del self._tabs[i]
+        if i == self._tab:
+            self._show_tab(min(i, len(self._tabs) - 1))
+        else:
+            if i < self._tab:
+                self._tab -= 1
+            self.tabsChanged.emit()
+
+    @Slot(int, result=str)
+    def tabPath(self, i):
+        if not 0 <= i < len(self._tabs):
+            return ""
+        return self._location if i == self._tab else self._tabs[i].get("loc", "")
+
+    @Slot(str, int)
+    def acceptTab(self, path, at):
+        """A tab dropped here from another Harbour window."""
+        loc = self._tab_target(path) if path else HOME
+        self._save_tab()
+        at = max(0, min(at, len(self._tabs)))
+        self._tabs.insert(at, self._saved_tab(loc))
+        self._location = ""
+        self._show_tab(at)
+        if self.window is not None:
+            try:
+                self.window.raise_()
+                self.window.requestActivate()
+            except Exception:
+                pass
+
+    @Slot(result="QVariant")
+    def cursorPos(self):
+        from PySide6.QtGui import QCursor
+        p = QCursor.pos()
+        return {"x": p.x(), "y": p.y()}
+
     @Slot(int, int)
     def moveTab(self, src, dst):
         n = len(self._tabs)
@@ -3450,6 +3507,8 @@ class Backend(QObject):
         self.tabsChanged.emit()
 
     def _remember_tabs(self):
+        if self.secondary:           # the main window's tabs are the ones to reopen
+            return
         locs = []
         for i, t in enumerate(self._tabs):
             loc = self._location if i == self._tab else t.get("loc", "")
@@ -4805,6 +4864,8 @@ class Backend(QObject):
 
     def _start_server(self):
         self._background = False
+        if self.secondary:           # a window torn off another: the first Harbour keeps the socket
+            return
         self._server = QLocalServer(self)
         if not self._server.listen(SOCKET_NAME):
             probe = QLocalSocket()
@@ -4848,10 +4909,15 @@ class Backend(QObject):
     residentChanged = Signal()
     _winE = Signal()
     start_hidden = False
+    secondary = False          # an extra window (a tab dragged out): no tray, no Win+E, closes for real
     window = None
 
+    def _is_secondary(self):
+        return bool(self.secondary)
+    isSecondary = Property(bool, _is_secondary, constant=True)
+
     def _is_resident(self):
-        return IS_WIN and bool(self.state["cfg"].get("winResident"))
+        return IS_WIN and not self.secondary and bool(self.state["cfg"].get("winResident"))
     resident = Property(bool, _is_resident, notify=residentChanged)
 
     def _get_start_hidden(self):
@@ -6757,6 +6823,34 @@ def run_selftest(app, engine, backend):
                 app.processEvents()
                 time.sleep(0.01)
 
+        def check_tear_off():
+            fa = np(os.path.join(tmp, "Folder A"))
+            backend.navigate(tmp)
+            backend.openTab(fa, False)
+            n0 = len(backend.tabs)
+            i = next(k for k, t in enumerate(backend.tabs) if t["path"] == fa)
+            os.environ["HARBOUR_TEAROFF_DRYRUN"] = "1"
+            try:
+                backend.tearOffTab(i, 500, 300)
+            finally:
+                os.environ.pop("HARBOUR_TEAROFF_DRYRUN", None)
+            args = getattr(backend, "_tearoff_args", [])
+            check(len(backend.tabs) == n0 - 1 and "--secondary" in args and fa in args and "--pos=500,300" in args,
+                  f"tear off: {args} {backend.tabs}")
+            backend.acceptTab(fa, 0)
+            check(backend.tabs[0]["path"] == fa and backend.currentTab == 0 and backend.location == fa,
+                  f"accept a tab from another window: {backend.tabs}")
+            backend.closeTab(0)
+            # a real torn-off window: starts beside this one (not handed over to it) and closes cleanly
+            prog_, args_ = self_command(["--new-window", "--secondary", "--pos=200,200", fa])
+            env = dict(os.environ, HARBOUR_EXIT_AFTER="2500", QT_QPA_PLATFORM="offscreen")
+            t0 = time.monotonic()
+            r = subprocess.run([prog_] + args_, env=env, timeout=90, capture_output=True, text=True)
+            print(f"torn-off window ran {time.monotonic() - t0:.1f}s, exit {r.returncode}", file=sys.stderr)
+            check(r.returncode == 0 and time.monotonic() - t0 > 2.0,
+                  f"torn-off window: exit {r.returncode}: {(r.stderr or '')[-400:]}")
+            check(backend._server is not None and backend._server.isListening(), "the main window lost its socket")
+
         def check_tabs():
             fa, inner = np(os.path.join(tmp, "Folder A")), np(os.path.join(tmp, "Folder A", "inner"))
             backend.navigate(tmp)
@@ -7065,6 +7159,7 @@ def run_selftest(app, engine, backend):
             ("network", lambda: backend.navigate("network:")),
             ("recent", lambda: backend.navigate("recent:")),
             ("tabs", check_tabs),
+            ("drag a tab out to a new window", check_tear_off),
             ("copies side by side, pause and stop", check_parallel_jobs),
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
@@ -7388,6 +7483,8 @@ def main():
 
     mark("app")
     Backend.start_hidden = background
+    Backend.secondary = "--secondary" in sys.argv
+    pos = next((a[6:] for a in sys.argv if a.startswith("--pos=")), "")
     backend = Backend(start)
     mark("folder")
     engine = QQmlApplicationEngine()
@@ -7402,9 +7499,16 @@ def main():
     if engine.rootObjects():
         win = engine.rootObjects()[0]
         backend.window = win
+        if pos and backend.secondary:     # put the new window where the tab was dropped (not on Wayland)
+            try:
+                px, py = (int(v) for v in pos.split(","))
+                win.setProperty("x", px - 160)
+                win.setProperty("y", py - 18)
+            except ValueError:
+                pass
         if IS_WIN and not selftest and backend.resident:
             backend.start_win_e_hook()
-        if IS_WIN:
+        if IS_WIN and not backend.secondary:
             try:
                 backend._tray = TrayIcon(backend)
             except Exception as ex:
@@ -7425,6 +7529,8 @@ def main():
         win.frameSwapped.connect(on_frame)
     if selftest:
         sys.exit(run_selftest(app, engine, backend))
+    if os.environ.get("HARBOUR_EXIT_AFTER"):          # used by the self-test's torn-off window check
+        QTimer.singleShot(int(os.environ["HARBOUR_EXIT_AFTER"]), app.quit)
     if not engine.rootObjects():
         sys.exit(1)
     if IS_WIN and QGuiApplication.platformName() == "windows":

@@ -68,9 +68,9 @@ ApplicationWindow {
 
     Component.onCompleted: {
         keyCatcher.forceActiveFocus()
-        width = fm.cfg.winW
-        height = fm.cfg.winH
-        if (fm.cfg.maximized && !fm.startHidden) showMaximized()
+        width = fm.isSecondary ? Math.min(fm.cfg.winW, 1100) : fm.cfg.winW
+        height = fm.isSecondary ? Math.min(fm.cfg.winH, 740) : fm.cfg.winH
+        if (fm.cfg.maximized && !fm.startHidden && !fm.isSecondary) showMaximized()
     }
     // closing while a copy/move runs: ask, and optionally let it finish in a small window
     // closing while something is copying: the window goes, the progress windows stay, and
@@ -78,7 +78,7 @@ ApplicationWindow {
     property bool finishingInBackground: false
     property string bgError: ""
     onClosing: (close) => {
-        saveWindowState()
+        if (!fm.isSecondary) saveWindowState()     // a torn-off window doesn't change the main window's size
         if (fm.busy) { finishingInBackground = true; bgError = ""; fm.setBackground(true); return }
         if (fm.resident) { fm.setBackground(true); return }   // stay ready: the window just hides
         Qt.quit()
