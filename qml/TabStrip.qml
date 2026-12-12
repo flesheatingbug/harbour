@@ -82,8 +82,10 @@ Item {
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                             property real pressX: 0
+                            property bool wasCurrent: false
+                            property bool didDrag: false
                             onPressed: (m) => {
-                                if (m.button === Qt.LeftButton) { pressX = m.x; fm.switchTab(tab.index) }
+                                if (m.button === Qt.LeftButton) { pressX = m.x; wasCurrent = tab.current; fm.switchTab(tab.index) }
                             }
                             onPositionChanged: (m) => {
                                 if (!(m.buttons & Qt.LeftButton) || strip.count < 2) return
@@ -93,13 +95,16 @@ Item {
                                 strip.dragTo = Math.max(0, Math.min(strip.count - 1, Math.floor(x / (strip.tabW + tabRow.spacing))))
                             }
                             onReleased: (m) => {
+                                didDrag = strip.dragFrom >= 0
                                 if (strip.dragFrom >= 0 && strip.dragTo >= 0 && strip.dragFrom !== strip.dragTo)
                                     fm.moveTab(strip.dragFrom, strip.dragTo)
                                 strip.dragFrom = -1; strip.dragTo = -1
                             }
                             onCanceled: { strip.dragFrom = -1; strip.dragTo = -1 }
                             onClicked: (m) => {
-                                if (m.button === Qt.MiddleButton) fm.closeTab(tab.index)
+                                // clicking the tab you're already on goes back to the top of its list
+                                if (m.button === Qt.LeftButton && wasCurrent && !didDrag) strip.w.scrollToTop()
+                                else if (m.button === Qt.MiddleButton) fm.closeTab(tab.index)
                                 else if (m.button === Qt.RightButton) { strip.menuIndex = tab.index; tabMenu.popup() }
                             }
                         }
@@ -165,6 +170,12 @@ Item {
     GMenu {
         id: tabMenu
         GMenuItem { glyph: Ic.plus; text: "New Tab"; onTriggered: fm.newTab("") }
+        GMenuItem {
+            glyph: Ic.folderOpen
+            text: fm.isWindows ? "Open in File Explorer" : "Open in Dolphin"
+            visible: strip.menuIndex >= 0 && strip.menuIndex < strip.count && Ic.isLocal(fm.tabs[strip.menuIndex].path)
+            onTriggered: fm.openInDolphin(fm.tabs[strip.menuIndex].path)
+        }
         GMenuItem { glyph: Ic.newTab; text: "Duplicate Tab"; onTriggered: { fm.switchTab(strip.menuIndex); fm.duplicateTab() } }
         GSep {}
         GMenuItem { glyph: Ic.chevLeft; text: "Move Left"; enabled: strip.menuIndex > 0; onTriggered: fm.moveTab(strip.menuIndex, strip.menuIndex - 1) }

@@ -320,8 +320,9 @@ GDialog {
                         }
                         GSwitch {
                             visible: fm.isWindows
-                            text: "Stay ready in the background"
-                            desc: "Harbour starts when you sign in and keeps waiting after you close it, so it opens instantly. "
+                            text: "Keep running in the background"
+                            desc: "Harbour starts when you sign in and stays in the notification area (by the clock) after you close it, "
+                                  + "so it opens instantly. Click its icon to open it; right-click for Settings, shortcuts and Quit. "
                                   + "Newer Windows 11 versions also need this for Win+E to open Harbour"
                             checked: fm.resident
                             onToggled: (on) => fm.setResident(on)

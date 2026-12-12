@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.5.2"
+APP_VERSION = "2.6.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -1275,9 +1275,10 @@ def tree_size(path, stop=None):
 
 
 class Progress:
-    """Counts bytes for one operation and reports at most ~8 times a second."""
-    def __init__(self, total, emit, stop):
-        self.total, self.done, self.emit, self.stop = total, 0, emit, stop
+    """Counts bytes for one operation and reports at most ~8 times a second.
+    `pause`, when given, is called between chunks and blocks while the job is paused."""
+    def __init__(self, total, emit, stop, pause=None):
+        self.total, self.done, self.emit, self.stop, self.pause = total, 0, emit, stop, pause
         self.name, self.last = "", 0.0
 
     def file(self, name):
@@ -1286,6 +1287,8 @@ class Progress:
 
     def add(self, n):
         self.done += n
+        if self.pause:
+            self.pause()
         if self.stop():
             raise Cancelled()
         self.report()
@@ -1718,6 +1721,43 @@ def win_set_run_at_login(on, exe=None):
         return str(ex)
 
 
+class TrayIcon:
+    """Windows: while Harbour stays ready in the background, an icon in the notification area
+    opens it, and its menu has Settings, the keyboard shortcuts and Quit."""
+
+    def __init__(self, backend):
+        from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+        self.backend = backend
+        self.icon = QSystemTrayIcon(QGuiApplication.windowIcon())
+        self.icon.setToolTip("Harbour")
+        menu = QMenu()
+        menu.addAction("Open Harbour", lambda: backend.trayAction.emit("open"))
+        menu.addAction("New Tab", lambda: (backend.trayAction.emit("open"), backend.newTab("")))
+        menu.addSeparator()
+        menu.addAction("Settings…", lambda: backend.trayAction.emit("settings"))
+        menu.addAction("Keyboard Shortcuts…", lambda: backend.trayAction.emit("shortcuts"))
+        menu.addSeparator()
+        self.keep = menu.addAction("Keep Running in the Background")
+        self.keep.setCheckable(True)
+        self.keep.triggered.connect(lambda on: backend.setResident(on))
+        menu.addAction("Quit Harbour", backend.quitApp)
+        self.menu = menu
+        self.icon.setContextMenu(menu)
+        self.icon.activated.connect(self._activated)
+        backend.residentChanged.connect(self.update)
+        self.update()
+
+    def _activated(self, reason):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.backend.trayAction.emit("open")
+
+    def update(self):
+        on = self.backend.resident
+        self.keep.setChecked(on)
+        self.icon.setVisible(on)
+
+
 class WinEHook:
     """Newer Windows 11 builds (26200+) open File Explorer for Win+E without asking the registry
     entry that Harbour redirects, so a Harbour that is ready in the background catches the key
@@ -1873,6 +1913,67 @@ ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifi
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
          "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut", "foundIn"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
+
+
+def kio_fuse_url(path):
+    """smb://host/share/… for a path inside a kio-fuse mount (/run/user/1000/kio-fuse-XXXX/smb/host/share/…)."""
+    from urllib.parse import quote
+    m = re.match(r"^/run/user/\d+/kio-fuse-[^/]+/([a-z0-9+.-]+)/([^/]+)(/.*)?$", path or "")
+    if not m:
+        return ""
+    return f"{m.group(1)}://{m.group(2)}{quote(m.group(3) or '/')}"
+
+
+JOB_ROLES = ["jobId", "kind", "heading", "subtitle", "file", "progress", "detail", "paused", "cancelling",
+             "canPause", "quick", "waiting"]
+
+
+class JobModel(QAbstractListModel):
+    """Running operations, one row each; every row gets its own progress window."""
+    countChanged = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._rows = []
+
+    def roleNames(self):
+        return {ROLE_BASE + i: QByteArray(r.encode()) for i, r in enumerate(JOB_ROLES)}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self._rows):
+            return None
+        return self._rows[index.row()].get(JOB_ROLES[role - ROLE_BASE])
+
+    def _get_count(self):
+        return len(self._rows)
+    count = Property(int, _get_count, notify=countChanged)
+
+    def add(self, row):
+        self.beginInsertRows(QModelIndex(), len(self._rows), len(self._rows))
+        self._rows.append(row)
+        self.endInsertRows()
+        self.countChanged.emit()
+
+    def update(self, job_id, row):
+        for i, r in enumerate(self._rows):
+            if r["jobId"] == job_id:
+                if r != row:
+                    self._rows[i] = row
+                    ix = self.index(i)
+                    self.dataChanged.emit(ix, ix)
+                return
+
+    def remove(self, job_id):
+        for i, r in enumerate(self._rows):
+            if r["jobId"] == job_id:
+                self.beginRemoveRows(QModelIndex(), i, i)
+                del self._rows[i]
+                self.endRemoveRows()
+                self.countChanged.emit()
+                return
 
 
 class FileModel(QAbstractListModel):
@@ -2189,8 +2290,8 @@ class Backend(QObject):
     _searchBatch = Signal(int, object)
     _searchDone = Signal(int)
     _opDone = Signal(str, object)
-    _opProgress = Signal(str, float)
-    _opBytes = Signal(float, float, str)
+    _opProgress = Signal(int, float)            # job id, fraction (ops counted by items)
+    _opBytes = Signal(int, float, float, str)   # job id, bytes done, bytes total, current file
     _kioDone = Signal(int, str)
     _conflictQ = Signal(object)
     _sizeDone = Signal(str, str)
@@ -2234,9 +2335,12 @@ class Backend(QObject):
         self._search_query = ""
         self._search_gen = 0
         self._searching = False
-        self._busy = False
-        self._progress = 0.0
-        self._op_text = ""
+        self._connecting = ""          # "Connecting to …" while a network folder opens
+        self._jobs = {}                # id -> running operation (see _start_op)
+        self._job_seq = 0
+        self.jobModel = JobModel(self)
+        self._conflict_lock = threading.Lock()
+        self._tls = threading.local()
         self._details = {}
         self._devices, self._cloud, self._network = [], [], []
         self._quick = []
@@ -2256,20 +2360,11 @@ class Backend(QObject):
         self._kioDone.connect(self._on_kio_done)
         self._conflictQ.connect(self._on_conflict)
         self._conflict = {}
-        self._conflict_all = {}
-        self._light_busy = False
-        self._queue = []
-        self._op_kind = ""
-        self._kio_active = False
-        self._kio_pid = None
         self._cut_paths = set()
         QGuiApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._start_server()
         self._watch_system_accent()
         mark("services")
-        self._cancel = False
-        self._op_bytes = (0.0, 0.0, "")
-        self._op_started = 0.0
         self._sizeDone.connect(self.folderSizeReady)
         self._updResult.connect(self._on_upd_result)
         self._netBatch.connect(self._on_net_batch)
@@ -3653,17 +3748,145 @@ class Backend(QObject):
         if cut:
             QGuiApplication.clipboard().clear()
 
+    # ---------------- running operations: each one runs straight away in its own thread,
+    # with its own progress window (Pause / Resume / Stop), like Windows 10's copy dialogs
     def _get_busy(self):
-        return self._busy
+        return bool(self._jobs) or bool(self._connecting)
     busy = Property(bool, _get_busy, notify=busyChanged)
 
+    def _primary(self):
+        """The newest operation, for the one-line summary in the status bar."""
+        return list(self._jobs.values())[-1] if self._jobs else None
+
+    def _job_frac(self, job):
+        if job["total"] > 0:
+            return min(1.0, job["done"] / job["total"])
+        return job["frac"]
+
     def _get_progress(self):
-        return self._progress
+        j = self._primary()
+        return self._job_frac(j) if j else 0.0
     progress = Property(float, _get_progress, notify=busyChanged)
 
     def _get_op_text(self):
-        return self._op_text
+        if self._connecting:
+            return self._connecting
+        j = self._primary()
+        if not j:
+            return ""
+        more = len(self._jobs) - 1
+        return j["verb"] + "…" + (f"  (+{more} more)" if more > 0 else "")
     opText = Property(str, _get_op_text, notify=busyChanged)
+
+    def _job_detail(self, job):
+        done, total = job["done"], job["total"]
+        if job.get("cancelling"):
+            return "Stopping…"
+        if job["paused_at"]:
+            return (f"{human_size(done)} of {human_size(total)} · " if total > 0 else "") + "Paused"
+        if total <= 0:
+            return "Preparing…" if job["kind"] in ("copy", "move") and job["frac"] <= 0 else ""
+        el = max(0.001, time.monotonic() - job["started"] - job["paused_total"])
+        speed = done / el
+        text = f"{human_size(done)} of {human_size(total)}"
+        if done > 0 and el > 1.5:
+            left = (total - done) / speed if speed > 0 else 0
+            mins = int(left // 60)
+            eta = "a few seconds left" if left < 10 else (f"{int(left)} s left" if left < 60 else f"about {mins} min left")
+            text += f" · {human_size(speed)}/s · {eta}"
+        return text
+
+    def _job_row(self, job):
+        n = len(job["srcs"])
+        what = os.path.basename(job["srcs"][0].rstrip("/")) if n == 1 else f"{n} items"
+        dest = job.get("dest") or ""
+        to = ""
+        if job["kind"] in ("copy", "move", "restore_to", "link") and dest and is_local(dest):
+            to = "to “" + (os.path.basename(dest.rstrip("/")) or dest) + "”"
+        src_dir = os.path.basename(os.path.dirname(job["srcs"][0].rstrip("/"))) if job["srcs"] else ""
+        frm = f"from “{src_dir}” " if src_dir and job["kind"] in ("copy", "move") else ""
+        return {"jobId": job["id"], "kind": job["kind"], "heading": f"{job['verb']} {what}",
+                "subtitle": (frm + to).strip(), "file": job["name"],
+                "progress": self._job_frac(job), "detail": self._job_detail(job),
+                "paused": bool(job["paused_at"]), "cancelling": bool(job.get("cancelling")),
+                "canPause": job.get("kio_pid") is None, "quick": job["kind"] not in ("copy", "move", "extract"),
+                "waiting": bool(job.get("waiting"))}
+
+    def _job_changed(self, job):
+        if job["id"] in self._jobs:
+            self.jobModel.update(job["id"], self._job_row(job))
+        self.busyChanged.emit()
+
+    def _get_op_detail(self):
+        j = self._primary()
+        return self._job_detail(j) if j else ""
+    opDetail = Property(str, _get_op_detail, notify=busyChanged)
+
+    def _get_op_file(self):
+        j = self._primary()
+        return j["name"] if j else ""
+    opFile = Property(str, _get_op_file, notify=busyChanged)
+
+    def _get_op_kind(self):
+        j = self._primary()
+        return j["kind"] if j else ""
+    opKind = Property(str, _get_op_kind, notify=busyChanged)
+
+    def _get_kio_active(self):
+        return any(j.get("kio_pid") for j in self._jobs.values())
+    kioActive = Property(bool, _get_kio_active, notify=busyChanged)
+
+    def _new_job(self, kind, srcs, dest):
+        self._job_seq += 1
+        verb = {"copy": "Copying", "move": "Moving", "delete": "Deleting", "trash": f"Moving to {TRASH_NAME}:",
+                "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working on")
+        run = threading.Event()
+        run.set()
+        job = {"id": self._job_seq, "kind": kind, "verb": verb, "srcs": list(srcs), "dest": dest,
+               "done": 0.0, "total": 0.0, "frac": 0.0, "name": "", "started": time.monotonic(),
+               "paused_at": 0.0, "paused_total": 0.0, "run": run, "cancel": False, "conflict_all": {}}
+        self._jobs[job["id"]] = job
+        self.jobModel.add(self._job_row(job))
+        self.busyChanged.emit()
+        return job
+
+    def _wait_if_paused(self, job):
+        """Called by the worker between chunks and items: blocks while the job is paused."""
+        while not job["run"].wait(0.2):
+            if job["cancel"]:
+                raise Cancelled()
+
+    @Slot(int)
+    def pauseJob(self, job_id):
+        job = self._jobs.get(job_id)
+        if job and not job["paused_at"] and job.get("kio_pid") is None:
+            job["paused_at"] = time.monotonic()
+            job["run"].clear()
+            self._job_changed(job)
+
+    @Slot(int)
+    def resumeJob(self, job_id):
+        job = self._jobs.get(job_id)
+        if job and job["paused_at"]:
+            job["paused_total"] += time.monotonic() - job["paused_at"]
+            job["paused_at"] = 0.0
+            job["run"].set()
+            self._job_changed(job)
+
+    @Slot(int)
+    def cancelJob(self, job_id):
+        job = self._jobs.get(job_id)
+        if not job:
+            return
+        job["cancel"] = True
+        job["cancelling"] = True
+        job["run"].set()                     # a paused job wakes up to stop
+        if job.get("kio_pid"):
+            try:
+                os.kill(job["kio_pid"], signal.SIGTERM)    # KDE aborts the job when its client goes
+            except OSError:
+                pass
+        self._job_changed(job)
 
     def _start_op(self, kind, srcs, dest=None):
         # copies and moves can be handed to KDE: Plasma shows the progress (with pause/cancel),
@@ -3691,55 +3914,16 @@ class Backend(QObject):
                     return
         if not srcs:
             return
-        light = kind not in ("copy", "move")
-        if light and self._busy and self._op_kind in ("copy", "move"):
-            # a quick job (delete, trash, restore…) while a transfer runs: do it alongside
-            if self._light_busy:
-                self._queue.append((kind, list(srcs), dest))
-                return
-            self._light_busy = True
-            job = {"light": True, "cancel": False}
-            threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest, job), daemon=True).start()
-            return
-        if self._busy:
-            self._queue.append((kind, list(srcs), dest))
-            if kind in ("copy", "move"):
-                self.infoMessage.emit(("Copy" if kind == "copy" else "Move") + " queued — it starts when the current one finishes")
-            return
-        self._busy = True
-        self._progress = 0.0
-        self._cancel = False
-        self._conflict_all = {}
-        self._op_bytes = (0.0, 0.0, "")
-        self._op_started = time.monotonic()
-        self._op_kind = kind
-        self._op_text = {"copy": "Copying", "move": "Moving", "delete": "Deleting",
-                         "trash": f"Moving to {TRASH_NAME}", "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working") + "…"
-        self.busyChanged.emit()
-        job = {"light": False, "cancel": False}
-        self._main_job = job
+        job = self._new_job(kind, srcs, dest)
         threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest, job), daemon=True).start()
 
-    def _run_queue(self):
-        """Start the next queued job once a lane is free."""
-        progressed = True
-        while progressed and self._queue:
-            progressed = False
-            for i, (kind, srcs, dest) in enumerate(list(self._queue)):
-                light = kind not in ("copy", "move")
-                if not self._busy or (light and not self._light_busy and self._op_kind in ("copy", "move")):
-                    self._queue.pop(i)
-                    self._start_op(kind, [p for p in srcs if os.path.lexists(p)], dest)
-                    progressed = True
-                    break
-
-    def _op_worker(self, kind, srcs, dest, job=None):
-        job = job or {"light": False, "cancel": False}
+    def _op_worker(self, kind, srcs, dest, job):
         errors, done_paths, admin = [], [], []
-        stop = lambda: self._cancel if not job["light"] else job["cancel"]
+        stop = lambda: job["cancel"]
+        self._tls.job = job                 # so _ask_conflict and remote copies know which job asks
 
         def finish(result):
-            result["light"] = job["light"]
+            result["id"] = job["id"]
             self._opDone.emit(kind, result)
         prog = None
         if kind in ("copy", "move"):
@@ -3747,16 +3931,21 @@ class Backend(QObject):
             try:
                 d_dev = os.stat(dest).st_dev
                 need = [p for p in srcs if kind == "copy" or os.lstat(p).st_dev != d_dev]
-                self._opBytes.emit(0.0, 0.0, "Preparing…")
+                self._opBytes.emit(job["id"], 0.0, 0.0, "")
                 total = sum(tree_size(p, stop) for p in need)
             except Cancelled:
                 finish({"errors": [], "paths": [], "admin": [], "cancelled": True})
                 return
             except OSError:
                 total = 0
-            prog = Progress(total, lambda d, t, n: self._opBytes.emit(float(d), float(t), n), stop)
+            prog = Progress(total, lambda d, t, n: self._opBytes.emit(job["id"], float(d), float(t), n), stop,
+                            lambda: self._wait_if_paused(job))
         total = len(srcs)
         for i, s in enumerate(srcs):
+            try:
+                self._wait_if_paused(job)
+            except Cancelled:
+                pass
             if stop():
                 finish({"errors": [], "paths": done_paths, "admin": admin, "cancelled": True})
                 return
@@ -3828,8 +4017,7 @@ class Backend(QObject):
             except Exception as ex:
                 msg = getattr(ex, "strerror", None) or str(ex)
                 errors.append(f"{os.path.basename(s)}: {msg}")
-            if not job["light"]:
-                self._opProgress.emit(kind, (i + 1) / total)
+            self._opProgress.emit(job["id"], (i + 1) / total)
         if kind == "delete" and dest == "empty-trash":
             clean_trash_info()
         finish({"errors": errors, "paths": done_paths, "admin": admin})
@@ -3859,7 +4047,7 @@ class Backend(QObject):
                         return t
                     tmp = unique_path(t + ".harbour-part")
                     try:
-                        copy_with_progress(s, tmp, prog)
+                        self._copy_item(s, tmp, prog)
                     except BaseException:
                         if os.path.lexists(tmp):
                             try:
@@ -3879,7 +4067,7 @@ class Backend(QObject):
                 if ex.errno != errno.EXDEV:
                     raise
         try:
-            copy_with_progress(s, t, prog)
+            self._copy_item(s, t, prog)
         except BaseException:
             if os.path.lexists(t):                                 # only ever a path we created
                 try:
@@ -3889,6 +4077,78 @@ class Backend(QObject):
             raise
         copied.append(s)
         return t
+
+    def _remote_url(self, path):
+        """The smb:// / sftp:// address of a path inside a network folder, else ""."""
+        root = self._remote_root_for(os.path.abspath(path))
+        if root:
+            return self._kio_url(path)
+        return kio_fuse_url(os.path.abspath(path))
+
+    def _copy_item(self, s, t, prog):
+        """Copy s to t. Writing into a network share through kio-fuse can fail with
+        "Input/output error" (it buffers the file and uploads it when closed), so copies
+        to or from a network folder go through KDE's own network code instead."""
+        if not IS_WIN and kio_client() and (self._remote_url(os.path.dirname(t)) or self._remote_url(s)):
+            self._kio_copy(s, t, prog)
+            return
+        try:
+            copy_with_progress(s, t, prog)
+        except OSError as ex:
+            if ex.errno == errno.EIO and not IS_WIN and kio_client():
+                if os.path.lexists(t):
+                    try:
+                        force_remove(t)
+                    except OSError:
+                        pass
+                self._kio_copy(s, t, prog)
+                return
+            raise
+
+    def _kio_copy(self, s, t, prog):
+        src = self._remote_url(s) or QUrl.fromLocalFile(os.path.abspath(s)).toString()
+        dst = self._remote_url(t) or QUrl.fromLocalFile(os.path.abspath(t)).toString()
+        size = tree_size(s)
+        if prog:
+            prog.file(os.path.basename(s))
+        proc = subprocess.Popen([kio_client(), "--noninteractive", "copy", src, dst],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        seen = 0
+        try:
+            while proc.poll() is None:
+                time.sleep(0.3)
+                if prog and prog.stop():
+                    proc.terminate()
+                    raise Cancelled()
+                now = 0
+                for cand in (t, t + ".part"):
+                    if os.path.lexists(cand):
+                        try:
+                            now = max(now, tree_size(cand))
+                        except OSError:
+                            pass
+                now = min(now, size)
+                if prog and now > seen:
+                    prog.done += now - seen
+                    prog.report()
+                    seen = now
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            raise
+        err = (proc.stderr.read() or b"").decode("utf-8", "ignore").strip()
+        if proc.returncode != 0 or not os.path.lexists(t):
+            # kio-fuse can be slow to show a new file: ask KDE whether it arrived
+            if proc.returncode == 0:
+                for _ in range(20):
+                    time.sleep(0.25)
+                    if os.path.lexists(t):
+                        break
+            if not os.path.lexists(t) and proc.returncode != 0:
+                raise OSError(errno.EIO, err.splitlines()[-1] if err else "the network copy failed")
+        if prog and size > seen:
+            prog.done += size - seen
+            prog.report(force=True)
 
     def _finish_move(self, src, copied):
         """After a move, remove what was copied; anything skipped stays where it was."""
@@ -3922,11 +4182,27 @@ class Backend(QObject):
                 "newer": st.st_mtime}
 
     def _ask_conflict(self, src, dst, both_dirs):
+        job = getattr(self._tls, "job", None) or {"cancel": False, "conflict_all": {}, "run": None}
         key = "dir" if both_dirs else "file"
-        if key in self._conflict_all:
-            return self._conflict_all[key]
+        if key in job["conflict_all"]:
+            return job["conflict_all"][key]
+        # several operations can run at once: ask one question at a time
+        while not self._conflict_lock.acquire(timeout=0.2):
+            if job["cancel"]:
+                raise Cancelled()
+        try:
+            if key in job["conflict_all"]:
+                return job["conflict_all"][key]
+            return self._ask_conflict_locked(src, dst, both_dirs, job, key)
+        finally:
+            self._conflict_lock.release()
+
+    def _ask_conflict_locked(self, src, dst, both_dirs, job, key):
+        if job.get("id") in self._jobs:
+            job["waiting"] = True
+            self._opBytes.emit(job["id"], float(job["done"]), float(job["total"]), job["name"])
         a, b = self._describe(dst), self._describe(src)
-        info = {"name": os.path.basename(dst), "isDir": both_dirs,
+        info = {"name": os.path.basename(dst), "isDir": both_dirs, "job": self._job_row(job)["heading"] if job.get("id") in self._jobs else "",
                 "existing": a, "incoming": b,
                 "existingIn": os.path.basename(os.path.dirname(dst)) or "/",
                 "incomingFrom": os.path.basename(os.path.dirname(src)) or "/",
@@ -3934,15 +4210,21 @@ class Backend(QObject):
         self._conflict_event = threading.Event()
         self._conflict_answer = None
         self._conflictQ.emit(info)
-        while not self._conflict_event.wait(0.2):
-            if self._cancel:
-                raise Cancelled()
+        try:
+            while not self._conflict_event.wait(0.2):
+                if job["cancel"]:
+                    self._conflictQ.emit({})       # take the question down
+                    raise Cancelled()
+        finally:
+            job["waiting"] = False
+            if job.get("id") in self._jobs:
+                self._opBytes.emit(job["id"], float(job["done"]), float(job["total"]), job["name"])
         choice, apply_all = self._conflict_answer or ("cancel", False)
         if choice == "cancel":
-            self._cancel = True
+            job["cancel"] = True
             raise Cancelled()
         if apply_all:
-            self._conflict_all[key] = choice
+            job["conflict_all"][key] = choice
         return choice
 
     def _on_conflict(self, info):
@@ -3962,49 +4244,29 @@ class Backend(QObject):
         if ev:
             ev.set()
 
-    def _on_op_progress(self, kind, frac):
-        if self._op_bytes[1] <= 0:              # byte-counted ops report through _on_op_bytes
-            self._progress = frac
-        self.busyChanged.emit()
+    def _on_op_progress(self, job_id, frac):
+        job = self._jobs.get(job_id)
+        if job:
+            job["frac"] = frac
+            self._job_changed(job)
 
-    def _on_op_bytes(self, done, total, name):
-        self._op_bytes = (done, total, name)
-        if total > 0:
-            self._progress = min(1.0, done / total)
-        self.busyChanged.emit()
-
-    def _get_op_detail(self):
-        done, total, _name = self._op_bytes
-        if total <= 0:
-            return ""
-        el = max(0.001, time.monotonic() - self._op_started)
-        speed = done / el
-        text = f"{human_size(done)} of {human_size(total)}"
-        if done > 0 and el > 1.5:
-            left = (total - done) / speed if speed > 0 else 0
-            mins = int(left // 60)
-            eta = "a few seconds left" if left < 10 else (f"{int(left)} s left" if left < 60 else f"about {mins} min left")
-            text += f" · {human_size(speed)}/s · {eta}"
-        return text
-    opDetail = Property(str, _get_op_detail, notify=busyChanged)
-
-    def _get_op_file(self):
-        return self._op_bytes[2]
-    opFile = Property(str, _get_op_file, notify=busyChanged)
+    def _on_op_bytes(self, job_id, done, total, name):
+        job = self._jobs.get(job_id)
+        if job:
+            job["done"], job["total"] = done, total
+            if name:
+                job["name"] = name
+            self._job_changed(job)
 
     # ---- following a KDE (kioclient) transfer so Harbour can show its progress too
     def _track_kio(self, pid, kind, srcs, targets):
-        self._kio_pid = pid
-        self._kio_active = True
-        self._op_kind = kind
-        self._op_text = ("Moving" if kind == "move" else "Copying") + "…"
-        self._op_started = time.monotonic()
-        self._op_bytes = (0.0, 0.0, "Preparing…")
-        self._progress = 0.0
-        self.busyChanged.emit()
-        threading.Thread(target=self._kio_watch, args=(pid, list(srcs), targets), daemon=True).start()
+        job = self._new_job(kind, srcs, os.path.dirname(targets[0]) if targets else "")
+        job["kio_pid"] = pid
+        job["verb"] += " with KDE"
+        self._job_changed(job)
+        threading.Thread(target=self._kio_watch, args=(pid, list(srcs), targets, job), daemon=True).start()
 
-    def _kio_watch(self, pid, srcs, targets):
+    def _kio_watch(self, pid, srcs, targets, job):
         """Follow a KDE transfer by the data arriving at the destination (KIO writes '.part'
         files while copying), not just by the kioclient process, which can exit early."""
         try:
@@ -4012,10 +4274,10 @@ class Backend(QObject):
         except Exception:
             total = 0
         label = os.path.basename(srcs[0]) if len(srcs) == 1 else f"{len(srcs)} items"
-        cross = self._op_kind == "move" and any(self._dev(p) != self._dev(os.path.dirname(targets[0])) for p in srcs)
+        cross = job["kind"] == "move" and any(self._dev(p) != self._dev(os.path.dirname(targets[0])) for p in srcs)
         last, still, started = -1, 0, time.monotonic()
         while True:
-            if getattr(self, "_kio_pid", None) != pid:          # a newer transfer took over the card
+            if job["id"] not in self._jobs:
                 return
             done = 0
             for t in targets:
@@ -4025,9 +4287,9 @@ class Backend(QObject):
                             done += tree_size(cand)
                         except Exception:
                             pass
-            self._opBytes.emit(float(min(done, total)), float(total), label)
+            self._opBytes.emit(job["id"], float(min(done, total)), float(total), label)
             arrived = total == 0 or done >= total
-            if self._op_kind == "move":
+            if job["kind"] == "move":
                 originals_gone = not any(os.path.lexists(p) for p in srcs)
                 finished = originals_gone and all(os.path.lexists(t) for t in targets) and (arrived or not cross)
             else:
@@ -4052,26 +4314,27 @@ class Backend(QObject):
             return None
 
     def _on_kio_done(self, pid, how):
-        if pid != getattr(self, "_kio_pid", None):
+        job = next((j for j in self._jobs.values() if j.get("kio_pid") == pid), None)
+        if not job:
             return
-        done, total, _ = self._op_bytes
-        self._kio_active = False
-        self._op_bytes = (0.0, 0.0, "")
-        self._progress = 0.0
-        cancelled = self._op_text == "Cancelling…"
-        self.busyChanged.emit()
+        done, total = job["done"], job["total"]
+        cancelled = job.get("cancelling")
+        self._end_job(job)
         self._load(keep=True)
         if cancelled:
-            self.infoMessage.emit("Cancelled")
+            self.infoMessage.emit("Stopped")
         elif how == "done":
-            self.infoMessage.emit(("Moved" if self._op_kind == "move" else "Copied") + (f" {human_size(total)}" if total else ""))
+            self.infoMessage.emit(("Moved" if job["kind"] == "move" else "Copied") + (f" {human_size(total)}" if total else ""))
         else:
             self.errorMessage.emit(f"The transfer stopped — {human_size(done)} of {human_size(total)} arrived" if total
                                    else "The transfer stopped")
 
-    def _get_kio_active(self):
-        return getattr(self, "_kio_active", False)
-    kioActive = Property(bool, _get_kio_active, notify=busyChanged)
+    def _end_job(self, job):
+        self._jobs.pop(job["id"], None)
+        self.jobModel.remove(job["id"])
+        self.busyChanged.emit()
+        if not self._jobs and self._quit_when_idle:
+            QTimer.singleShot(300, self.quitApp)
 
     def _kio_url(self, path):
         """Network folders are browsed through kio-fuse; give KDE the real smb:// / sftp:// address."""
@@ -4166,6 +4429,19 @@ class Backend(QObject):
         if hook:
             hook.enabled = self._is_resident() and bool(self.state["cfg"].get("winDefault"))
 
+    trayAction = Signal(str)
+    _quit_when_idle = False
+
+    @Slot()
+    def quitApp(self):
+        """Quit from the tray icon: straight away, or once running transfers have finished."""
+        if self._jobs:
+            self._quit_when_idle = True
+            self.notify("Harbour", "Harbour will quit when the running transfers finish")
+            return
+        self._save_state()
+        QGuiApplication.quit()
+
     @Slot()
     def bringToFront(self):
         if self.window is not None:
@@ -4182,36 +4458,19 @@ class Backend(QObject):
                                              "--method", "org.freedesktop.Notifications.Notify",
                                              "Harbour", "0", "harbour", title, body, "[]", "{}", "6000"])
 
-    def _get_op_kind(self):
-        return getattr(self, "_op_kind", "")
-    opKind = Property(str, _get_op_kind, notify=busyChanged)
-
     @Slot()
     def cancelOp(self):
-        if self._kio_active and self._kio_pid:
-            try:
-                os.kill(self._kio_pid, signal.SIGTERM)    # KDE aborts the job when its client goes
-            except OSError:
-                pass
-            self._op_text = "Cancelling…"
-            self.busyChanged.emit()
-            return
-        if self._busy:
-            self._cancel = True
-            self._op_text = "Cancelling…"
-            self.busyChanged.emit()
+        """Stop everything that is running."""
+        for job_id in list(self._jobs):
+            self.cancelJob(job_id)
 
     def _on_op_done(self, kind, result):
-        if result.get("light"):
-            self._light_busy = False
-        else:
-            self._busy = False
-            self._op_bytes = (0.0, 0.0, "")
-            self.busyChanged.emit()
-        QTimer.singleShot(0, self._run_queue)
+        job = self._jobs.get(result.get("id"))
+        if job:
+            self._end_job(job)
         if result.get("cancelled"):
-            self.infoMessage.emit("Cancelled — the item being moved was left where it was"
-                                  if kind == "move" else "Cancelled")
+            self.infoMessage.emit("Stopped — the item being moved was left where it was"
+                                  if kind == "move" else "Stopped")
         if result.get("admin"):
             self.adminNeeded.emit(result["admin"])
         elif result["errors"]:
@@ -4711,11 +4970,10 @@ class Backend(QObject):
         self.busyChanged.emit()
 
     def _open_remote(self, url, remember=False):
-        if self._busy:
-            self.errorMessage.emit("Another operation is still running")
+        if self._connecting:
+            self.errorMessage.emit("Still connecting to another server")
             return
-        self._busy, self._progress = True, 0.0
-        self._op_text = "Connecting to " + re.sub(r"^\w+://([^@/]*@)?", "", url).split("/")[0] + "…"
+        self._connecting = "Connecting to " + re.sub(r"^\w+://([^@/]*@)?", "", url).split("/")[0] + "…"
         self.busyChanged.emit()
 
         def work():
@@ -4726,7 +4984,7 @@ class Backend(QObject):
     def _on_remote_ready(self, url, path, err):
         remember = url.startswith("remember:")
         url = url[9:] if remember else url
-        self._busy = False
+        self._connecting = ""
         self.busyChanged.emit()
         if not path:
             self.errorMessage.emit(err or "Couldn't connect")
@@ -5102,6 +5360,42 @@ class Backend(QObject):
         proc.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                       "-File", os.path.abspath(script), os.path.abspath(tmp),
                                       os.path.abspath(script[:-4] + ".txt")])
+
+    @Slot(str, str, str)
+    def extractFromArk(self, service, obj_path, dest):
+        """Files dragged out of Ark: tell Ark where they were dropped and it extracts them there
+        (the same way Dolphin does it)."""
+        dest = QUrl(dest).toLocalFile() if str(dest).startswith("file:") else str(dest)
+        service, obj_path = (service or "").strip(), (obj_path or "").strip()
+        if not service or not obj_path or not os.path.isdir(dest):
+            self.errorMessage.emit("Can't drop files here")
+            return
+        before = set(os.listdir(dest))
+        tool = shutil.which("gdbus")
+        if tool:
+            args = ["call", "--session", "--dest", service, "--object-path", obj_path,
+                    "--method", "org.kde.ark.DndExtract.extractSelectedFilesTo", dest]
+        else:
+            tool = shutil.which("qdbus6") or shutil.which("qdbus")
+            args = [service, obj_path, "org.kde.ark.DndExtract.extractSelectedFilesTo", dest]
+        if not tool:
+            self.errorMessage.emit("Can't talk to Ark (gdbus or qdbus is missing)")
+            return
+        proc = QProcess(self)
+        self._procs.append(proc)
+
+        def done(code, _status):
+            self._procs.remove(proc)
+            err = bytes(proc.readAllStandardError().data()).decode("utf-8", "ignore").strip()
+            if code != 0:
+                self.errorMessage.emit("Ark didn't extract the files" + (f": {err.splitlines()[-1]}" if err else ""))
+                return
+            self._load(keep=True)
+            new = [np(os.path.join(dest, n)) for n in sorted(set(os.listdir(dest)) - before)]
+            if new:
+                self._select_new(new)
+        proc.finished.connect(done)
+        proc.start(tool, args)
 
     def dropUrlsTo(self, urls, dest, mode):
         srcs = self._paths_from(urls)
@@ -6054,9 +6348,15 @@ def run_selftest(app, engine, backend):
                     spin(60)
                 spin(800)
                 check(hits == [""], f"Win+E was not caught: {hits}")
+            tray = getattr(backend, "_tray", None)
+            from PySide6.QtWidgets import QSystemTrayIcon
+            check(tray is not None, "no tray icon")
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                check(tray.icon.isVisible(), "tray icon hidden while running in the background")
             backend.setResident(False)
             backend.setCfg("winDefault", False)
             check(not hook.enabled, "Win+E hook still on after turning it off")
+            check(not tray.icon.isVisible(), "tray icon still shown after turning it off")
 
         def check_network_delete():
             if not IS_WIN:
@@ -6133,6 +6433,39 @@ def run_selftest(app, engine, backend):
                 finally:
                     os.environ.pop("HARBOUR_OUTLOOK_TEST", None)
 
+        def check_parallel_jobs():
+            big = np(os.path.join(tmp, "big"))
+            os.makedirs(big, exist_ok=True)
+            for n in ("a.bin", "b.bin"):
+                with open(os.path.join(big, n), "wb") as f:
+                    f.write(os.urandom(1 << 20) * 24)        # 24 MB each
+            d1, d2 = np(os.path.join(tmp, "dest1")), np(os.path.join(tmp, "dest2"))
+            os.makedirs(d1, exist_ok=True)
+            os.makedirs(d2, exist_ok=True)
+            backend._start_op("copy", [np(os.path.join(big, "a.bin"))], d1)
+            backend._start_op("copy", [np(os.path.join(big, "b.bin"))], d2)
+            check(len(backend._jobs) == 2 and backend.jobModel.count == 2, "the second copy didn't start alongside the first")
+            j1, j2 = list(backend._jobs)
+            backend.pauseJob(j1)
+            backend.pauseJob(j2)
+            spin(150)
+            check(backend._jobs[j1]["paused_at"] > 0, "pause didn't take")
+            before = backend._jobs[j1]["done"]
+            spin(600)
+            check(backend._jobs.get(j1) and backend._jobs[j1]["done"] - before <= (1 << 20), "paused copy kept going")
+            backend.resumeJob(j1)
+            backend.cancelJob(j2)
+            for _ in range(400):
+                spin(30)
+                if not backend._jobs:
+                    break
+            spin(300)
+            check(not backend._jobs and backend.jobModel.count == 0, f"jobs left over: {list(backend._jobs)}")
+            check(os.path.getsize(os.path.join(d1, "a.bin")) == 24 << 20, "resumed copy incomplete")
+            check(not os.path.exists(os.path.join(d2, "b.bin")), "stopped copy left a partial file")
+            check(kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt") == "smb://nas/media/a%20b.txt",
+                  kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt"))
+
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
@@ -6155,6 +6488,7 @@ def run_selftest(app, engine, backend):
             ("network", lambda: backend.navigate("network:")),
             ("recent", lambda: backend.navigate("recent:")),
             ("tabs", check_tabs),
+            ("copies side by side, pause and stop", check_parallel_jobs),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
@@ -6231,6 +6565,20 @@ def run_selftest(app, engine, backend):
                 backend.refresh()
                 spin(800)
                 root.grabWindow().save(shot + "-compact.png")
+                big = np(os.path.join(tmp, "big"))
+                if os.path.isdir(big):
+                    os.makedirs(os.path.join(tmp, "dest3"), exist_ok=True)
+                    backend._start_op("copy", [np(os.path.join(big, "a.bin")), np(os.path.join(big, "b.bin"))],
+                                      np(os.path.join(tmp, "dest3")))
+                    jid = list(backend._jobs)[-1]
+                    backend.pauseJob(jid)
+                    spin(900)
+                    SELFTEST_LOG.append("windows: " + repr([(w_.title(), w_.isVisible()) for w_ in QGuiApplication.topLevelWindows()]))
+                    for w_ in QGuiApplication.topLevelWindows():
+                        if w_.isVisible() and "2 items" in w_.title() and hasattr(w_, "grabWindow"):
+                            w_.grabWindow().save(shot + "-progress.png")
+                    backend.cancelJob(jid)
+                    spin(500)
                 backend.setCfg("viewMode", "list")
                 backend.closeOtherTabs(backend.currentTab)
                 backend.navigate(tmp)
@@ -6435,6 +6783,7 @@ def main():
     ctx = engine.rootContext()
     ctx.setContextProperty("fm", backend)
     ctx.setContextProperty("files", backend.files)
+    ctx.setContextProperty("jobs", backend.jobModel)
     qml = os.path.join(APP_DIR, "qml", "Main.qml")
     engine.load(QUrl.fromLocalFile(qml))
     mark("interface")
@@ -6443,6 +6792,11 @@ def main():
         backend.window = win
         if IS_WIN and not selftest and backend.resident:
             backend.start_win_e_hook()
+        if IS_WIN:
+            try:
+                backend._tray = TrayIcon(backend)
+            except Exception as ex:
+                print("tray icon unavailable:", ex)
         if background:
             backend.setBackground(True)
             if IS_WIN:

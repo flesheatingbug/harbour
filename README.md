@@ -70,6 +70,7 @@ Uninstall: `./install.sh --uninstall`
 - **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
 - **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)
 - **Select with the mouse**: like Dolphin, drag from anywhere except an item's icon or name to draw a selection box (hold Ctrl to add to the selection); Ctrl+click and Shift+click too
+- **Copies side by side**: every copy, move or delete starts straight away in its own small progress window with **Pause**, **Resume** and **Stop**; the windows stay when Harbour's window is closed
 - **Copy & move with care**: progress with speed and time left, Cancel, finish in the background, and a Replace / Merge / Keep Both / Skip prompt when names clash (with “do this for all”)
 - **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)
 - **Per-folder views**: grid/list, icon size and sorting are remembered for each folder, and subfolders inherit the view of the nearest folder above them that you changed (both toggles in Settings › Behaviour)

@@ -73,62 +73,55 @@ ApplicationWindow {
         if (fm.cfg.maximized && !fm.startHidden) showMaximized()
     }
     // closing while a copy/move runs: ask, and optionally let it finish in a small window
-    property bool allowClose: false
+    // closing while something is copying: the window goes, the progress windows stay, and
+    // Harbour quits (with a notification) once they're all done
     property bool finishingInBackground: false
-    property bool quitWhenIdle: false
     property string bgError: ""
     onClosing: (close) => {
-        if (fm.busy && !allowClose) {
-            close.accepted = false
-            closeBusyDialog.open()
-            return
-        }
         saveWindowState()
+        if (fm.busy) { finishingInBackground = true; bgError = ""; fm.setBackground(true); return }
         if (fm.resident) { fm.setBackground(true); return }   // stay ready: the window just hides
-        if (!fm.busy) Qt.quit()
+        Qt.quit()
     }
-    // Harbour opened again while finishing in the background: show this window again
-    // Harbour opened again (a folder from Explorer, Win+E, the Start menu) while it was running
-    function bringBack(path) {
-        var wasOpen = win.visible && !finishingInBackground
-        finishingInBackground = false
-        fm.setBackground(false)
-        allowClose = false
-        bgWin.hide()
+    function scrollToTop() {
+        grid.positionViewAtBeginning(); list.positionViewAtBeginning(); compact.positionViewAtBeginning()
+    }
+    function showWindow() {
         if (win.visibility === Window.Minimized) win.showNormal()
         else if (!win.visible) { if (fm.cfg.maximized) win.showMaximized(); else win.show() }
         win.raise()
         win.requestActivate()
         fm.bringToFront()
-        if (wasOpen) fm.newTab(path)               // already open: add a tab instead of replacing this one
+    }
+    // Harbour opened again (a folder from Explorer, Win+E, the Start menu, the tray icon) while it was running
+    function bringBack(path) {
+        var wasOpen = win.visible
+        finishingInBackground = false
+        fm.setBackground(false)
+        showWindow()
+        if (wasOpen) { if (path !== "") fm.newTab(path) }   // already open: add a tab instead of replacing this one
         else if (path !== "") fm.navigate(path)
         else if (fm.cfg.reopenLast !== true) fm.navigate(fm.homePath)
-    }
-    function finishInBackground() {
-        finishingInBackground = true
-        fm.setBackground(true)
-        allowClose = true
-        bgWin.show()
-        bgWin.raise()
-        win.close()
     }
     Connections {
         target: fm
         function onBusyChanged() {
-            if (fm.busy) return
-            if (win.quitWhenIdle) { win.saveWindowState(); Qt.quit(); return }
-            if (win.finishingInBackground) {
-                if (win.bgError !== "") fm.notify("Harbour: something went wrong", win.bgError)
-                else fm.notify("Harbour", "Finished " + bgWin.what.toLowerCase())
-                if (fm.resident) { bgWin.hide(); win.finishingInBackground = false; return }
-                Qt.quit()
-            }
+            if (fm.busy || !win.finishingInBackground) return
+            win.finishingInBackground = false
+            if (win.bgError !== "") fm.notify("Harbour: something went wrong", win.bgError)
+            else fm.notify("Harbour", "All done")
+            if (!fm.resident) Qt.quit()
         }
         function onErrorMessage(msg) { if (win.finishingInBackground) win.bgError = msg }
         function onShowRequested(path) { win.bringBack(path) }
+        function onTrayAction(what) {
+            if (what === "settings") { win.bringBack(""); settingsDialog.openPage(0) }
+            else if (what === "shortcuts") { win.bringBack(""); settingsDialog.openPage(5) }
+            else win.bringBack("")
+        }
         function onConflictChanged() {
             if (fm.conflict && fm.conflict.name !== undefined) {
-                if (win.finishingInBackground) win.bringBack("")   // the question needs a window
+                if (!win.visible) win.showWindow()             // the question needs a window
                 conflictApplyAll.checked = false
                 conflictDialog.open()
             } else if (conflictDialog.opened) {
@@ -216,6 +209,12 @@ ApplicationWindow {
         for (var i = 0; i < formats.length; i++)
             if (String(formats[i]).indexOf("FileGroupDescriptorW") >= 0) return formats[i]
         return ""
+    }
+    // files dragged out of an archive open in Ark: Ark extracts them when told where they went
+    function isArkDrag(formats) { return formats.indexOf("application/x-kde-ark-dndextract-service") >= 0 }
+    function dropFromArk(drop, dest) {
+        fm.extractFromArk(drop.getDataAsString("application/x-kde-ark-dndextract-service"),
+                          drop.getDataAsString("application/x-kde-ark-dndextract-path"), dest)
     }
     function dropVirtual(drop, dest) {
         var desc = virtualFormat(drop.formats)
@@ -930,9 +929,10 @@ ApplicationWindow {
                                 id: viewDrop
                                 anchors.fill: parent
                                 enabled: fm.isRealDir && fm.searchQuery === ""
-                                onEntered: (drag) => { drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" }
+                                onEntered: (drag) => { drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" || win.isArkDrag(drag.formats) }
                                 onDropped: (drop) => {
-                                    if (drop.hasUrls) win.handleDrop(Ic.urlList(drop.urls), fm.location)
+                                    if (win.isArkDrag(drop.formats)) win.dropFromArk(drop, fm.location)
+                                    else if (drop.hasUrls) win.handleDrop(Ic.urlList(drop.urls), fm.location)
                                     else win.dropVirtual(drop, fm.location)
                                     drop.accept(Qt.CopyAction)
                                 }
@@ -1828,86 +1828,6 @@ ApplicationWindow {
             }
         }
 
-        // ------------------------------------------------------------ progress card (copy / move / delete …)
-        Rectangle {
-            id: opCard
-            property bool shown: false
-            visible: opacity > 0
-            opacity: shown ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 180 } }
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            anchors.rightMargin: (win.c.showDetails === true ? 360 : 20)
-            anchors.bottomMargin: 58
-            width: 400
-            height: opCol.implicitHeight + 32
-            radius: 14
-            color: win.t.menu
-            border.color: win.t.border
-            // only appear for operations that take a moment
-            readonly property bool working: fm.busy || fm.kioActive
-            Timer { id: opShowTimer; interval: 350; onTriggered: opCard.shown = opCard.working }
-            Connections {
-                target: fm
-                function onBusyChanged() {
-                    if (opCard.working && !opCard.shown && !opShowTimer.running) opShowTimer.start()
-                    if (!opCard.working) { opShowTimer.stop(); opCard.shown = false }
-                }
-            }
-            Column {
-                id: opCol
-                x: 18; y: 16
-                width: parent.width - 36
-                spacing: 8
-                Item {
-                    width: parent.width; height: 22
-                    Text { text: fm.opText + (fm.kioActive ? "  (KDE)" : ""); color: win.t.text; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-                    Text {
-                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                        text: Math.round(fm.progress * 100) + "%"; color: win.t.sub; font.pixelSize: 13
-                        visible: fm.progress > 0
-                    }
-                }
-                Text {
-                    visible: fm.opFile !== ""
-                    width: parent.width
-                    text: fm.opFile
-                    color: win.t.sub; font.pixelSize: 13
-                    elide: Text.ElideMiddle
-                }
-                Rectangle {
-                    width: parent.width; height: 6; radius: 3
-                    color: win.t.track
-                    clip: true
-                    Rectangle {
-                        visible: fm.progress > 0
-                        width: parent.width * fm.progress; height: parent.height; radius: 3
-                        color: win.t.accent
-                        Behavior on width { NumberAnimation { duration: 150 } }
-                    }
-                    Rectangle {   // "working…" shimmer while the size is still being counted
-                        visible: fm.progress <= 0
-                        width: parent.width * 0.3; height: parent.height; radius: 3
-                        color: win.t.accent
-                        SequentialAnimation on x {
-                            running: opCard.shown && fm.progress <= 0
-                            loops: Animation.Infinite
-                            NumberAnimation { from: -opCol.width * 0.3; to: opCol.width; duration: 1100 }
-                        }
-                    }
-                }
-                Item {
-                    width: parent.width; height: 30
-                    Text {
-                        anchors.left: parent.left; anchors.right: cancelBtn.left; anchors.rightMargin: 10
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: fm.opDetail; color: win.t.sub; font.pixelSize: 12; elide: Text.ElideRight
-                    }
-                    GButton { id: cancelBtn; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; implicitHeight: 30; text: "Cancel"; onClicked: fm.cancelOp() }
-                }
-            }
-        }
-
         // ------------------------------------------------------------ type-to-jump
         Item {
             id: keyCatcher
@@ -2052,6 +1972,12 @@ ApplicationWindow {
     GMenu {
         id: itemMenu
         GMenuItem { glyph: Ic.folderOpen; text: win.menuPaths.length > 1 ? "Open " + win.menuPaths.length + " items" : "Open"; onTriggered: fm.openSelected() }
+        GMenuItem {
+            glyph: Ic.folderOpen
+            text: fm.isWindows ? "Open in File Explorer" : "Open in Dolphin"
+            visible: win.menuEntry.isDir === true && win.menuPaths.length === 1 && Ic.isLocal(win.menuPath)
+            onTriggered: fm.openInDolphin(win.menuPath)
+        }
         GMenuItem {
             glyph: Ic.newTab
             text: win.menuPaths.length > 1 ? "Open in New Tabs" : "Open in New Tab"
@@ -2483,68 +2409,12 @@ ApplicationWindow {
         }
     }
 
-    GDialog {
-        id: closeBusyDialog
-        width: 470
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 12
-            Text { text: fm.opText.replace("…", "") + " is still in progress"; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
-            Text {
-                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: win.t.sub; font.pixelSize: 14
-                text: (fm.opDetail !== "" ? fm.opDetail + ". " : "")
-                      + "If Harbour closes now, it can't finish. Let it carry on in a small window and get a notification when it's done?"
-            }
-            RowLayout {
-                Layout.alignment: Qt.AlignRight
-                Layout.topMargin: 8
-                spacing: 8
-                GButton { text: "Cancel and Close"; onClicked: { closeBusyDialog.close(); win.quitWhenIdle = true; fm.cancelOp() } }
-                GButton { text: "Keep Open"; onClicked: closeBusyDialog.close() }
-                GButton { text: "Finish in Background"; accent: true; onClicked: { closeBusyDialog.close(); win.finishInBackground() } }
-            }
-        }
-    }
-
-    Window {
-        id: bgWin
-        property string what: ""
-        title: "Harbour — " + fm.opText
-        transientParent: null          // a window of its own, so it stays when the main window closes
-        width: 440
-        height: bgCol.implicitHeight + 40
-        minimumWidth: 360
-        color: win.t.bg
-        flags: Qt.Window
-        onVisibleChanged: if (visible) what = fm.opText.replace("…", "")
-        Column {
-            id: bgCol
-            x: 20; y: 20
-            width: bgWin.width - 40
-            spacing: 10
-            Row {
-                spacing: 12
-                Image { source: fm.appIcon; sourceSize: Qt.size(64, 64); width: 32; height: 32 }
-                Text { text: fm.opText; color: win.t.text; font.pixelSize: 16; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-            }
-            Text { visible: fm.opFile !== ""; width: parent.width; text: fm.opFile; color: win.t.sub; font.pixelSize: 13; elide: Text.ElideMiddle }
-            Rectangle {
-                width: parent.width; height: 6; radius: 3; color: win.t.track; clip: true
-                Rectangle { width: parent.width * fm.progress; height: parent.height; radius: 3; color: win.t.accent }
-            }
-            Text { width: parent.width; text: fm.opDetail; color: win.t.sub; font.pixelSize: 12; elide: Text.ElideRight }
-            Text {
-                width: parent.width; wrapMode: Text.WordWrap; color: win.t.dim; font.pixelSize: 11
-                text: "You can close this window; the transfer carries on and you'll get a notification. Open Harbour again to see it."
-            }
-            Row {
-                anchors.right: parent.right
-                spacing: 8
-                GButton { text: "Cancel"; onClicked: { win.quitWhenIdle = true; fm.cancelOp() } }
-                GButton { text: "Show Harbour"; onClicked: win.bringBack("") }
-            }
-        }
-        onClosing: (close) => { }   // closing this small window just hides it; the transfer carries on
+    // ------------------------------------------------------------ progress windows
+    // one window of its own per operation (not inside the main window), so several copies can
+    // run side by side and each can be paused, resumed or stopped
+    Instantiator {
+        model: jobs
+        delegate: JobWindow { owner: win }
     }
 
     GDialog {
