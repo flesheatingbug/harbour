@@ -164,8 +164,10 @@ ApplicationWindow {
             bgMenu.popup()
         }
     }
+    // rename right on the item's name (like Dolphin and Explorer); the dialog is only a fallback
     function startRename(path) {
         if (!path) return
+        if (inlineRename.begin(path)) return
         renameDialog.path = path
         var n = path.substring(path.lastIndexOf("/") + 1)
         renameField.text = n
@@ -976,6 +978,7 @@ ApplicationWindow {
 
                                 delegate: Item {
                                     id: cell
+                                    property Item nameItem: cellName
                                     width: grid.cellWidth
                                     height: grid.cellHeight
                                     property var tagColorsList: model.tagColors
@@ -1238,6 +1241,7 @@ ApplicationWindow {
 
                                 delegate: Rectangle {
                                     id: row
+                                    property Item nameItem: rowName
                                     width: list.width
                                     height: 40
                                     radius: 7
@@ -1386,6 +1390,7 @@ ApplicationWindow {
 
                                 delegate: Rectangle {
                                     id: crow
+                                    property Item nameItem: crowName
                                     width: compact.cellWidth - 6
                                     height: compact.cellHeight - 2
                                     radius: 6
@@ -2481,6 +2486,78 @@ ApplicationWindow {
                 GButton { text: "Cancel"; onClicked: connectDialog.close() }
                 GButton { text: "Connect"; accent: true; enabled: connectAddr.text.trim() !== ""; onClicked: connectDialog.go() }
             }
+        }
+    }
+
+    GField {
+        id: inlineRename
+        objectName: "inlineRename"
+        visible: false
+        z: 100
+        property string path: ""
+        property bool busy: false
+        leftPadding: 6; rightPadding: 6
+        font.pixelSize: win.gridMode ? 15 : (win.compactMode ? 13 : 14)
+        background: Rectangle { radius: 5; color: win.t.field; border.color: win.t.accent; border.width: 1 }
+        property int row: -1
+        readonly property var view: win.gridMode ? grid : (win.compactMode ? compact : list)
+        // sits over the item's name and follows it when the view scrolls
+        function place() {
+            if (!visible || row < 0) return
+            var item = view.itemAtIndex(row)
+            if (!item || !item.nameItem) { y = -1000; return }
+            var name = item.nameItem
+            var p = name.mapToItem(viewArea, 0, 0)
+            height = win.gridMode ? 30 : 26
+            if (win.gridMode) { var c = item.mapToItem(viewArea, 0, 0); x = c.x + 6; width = item.width - 12; y = p.y - 4 }
+            else {
+                x = p.x - 7
+                width = Math.max(160, Math.min(viewArea.width - x - 8, Math.max(name.width + 14, 260)))
+                y = p.y + (name.height - height) / 2
+            }
+        }
+        Connections {
+            target: inlineRename.visible ? inlineRename.view : null
+            function onContentYChanged() { inlineRename.place() }
+            function onContentXChanged() { inlineRename.place() }
+            function onWidthChanged() { inlineRename.place() }
+        }
+        function begin(p) {
+            var r = files.rowOf(p)
+            if (r < 0) return false
+            view.positionViewAtIndex(r, win.gridMode || win.compactMode ? GridView.Contain : ListView.Contain)
+            view.forceLayout()
+            var item = view.itemAtIndex(r)
+            if (!item || !item.nameItem) return false
+            path = p
+            row = r
+            parent = viewArea
+            var n = p.substring(p.lastIndexOf("/") + 1)
+            text = n
+            horizontalAlignment = win.gridMode ? TextInput.AlignHCenter : TextInput.AlignLeft
+            visible = true
+            place()
+            forceActiveFocus()
+            var dot = n.lastIndexOf(".")
+            select(0, dot > 0 && !files.get(r).isDir ? dot : n.length)
+            return true
+        }
+        function finish(save) {
+            if (!visible || busy) return
+            busy = true
+            var ok = !save || text === path.substring(path.lastIndexOf("/") + 1) || fm.rename(path, text)
+            busy = false
+            if (!ok) { forceActiveFocus(); return }            // keep editing after an error (the toast says why)
+            visible = false
+            row = -1
+            win.focusFiles()
+        }
+        onAccepted: finish(true)
+        Keys.onEscapePressed: finish(false)
+        onActiveFocusChanged: if (!activeFocus && visible && !busy) finish(true)
+        Connections {
+            target: fm
+            function onLocationChanged() { if (inlineRename.visible) inlineRename.finish(false) }
         }
     }
 

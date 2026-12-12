@@ -36,18 +36,26 @@ Window {
     Timer {
         interval: jw.quick ? 700 : 150
         running: true
-        onTriggered: {
-            // stack the windows below each other, near the main window if it's open
-            var o = jw.owner
-            var sx = o && o.visible ? o.x + (o.width - jw.width) / 2 : Screen.virtualX + (Screen.width - jw.width) / 2
-            var sy = o && o.visible ? o.y + 110 : Screen.virtualY + Screen.height / 4
-            jw.x = Math.round(sx + jw.index * 24)
-            jw.y = Math.round(sy + jw.index * (jw.height + 14))
-            jw.visible = true
-        }
+        onTriggered: jw.reveal()
     }
-    // closing the window doesn't stop the work; it just hides (Stop does that)
+    property bool shownOnce: false
+    // bottom right of the screen (above the taskbar), stacked upwards when there are several
+    function reveal() {
+        var o = jw.owner
+        var g = o && o.visible ? fm.workArea(o.x + o.width / 2, o.y + o.height / 2)   // the screen without the taskbar
+                               : fm.workArea(jw.x + jw.width / 2, jw.y + jw.height / 2)
+        jw.x = Math.round(g.x + g.width - jw.width - 20)
+        jw.y = Math.round(g.y + g.height - (jw.index + 1) * (jw.height + 14) - 6)
+        jw.visible = true
+        jw.shownOnce = true
+    }
+    // closing the window doesn't stop the work; it just hides (Stop does that), and it comes
+    // back by itself when Harbour's main window is closed
     onClosing: (close) => { }
+    Connections {
+        target: jw.owner
+        function onVisibleChanged() { if (jw.owner && !jw.owner.visible && jw.shownOnce && !jw.visible) jw.reveal() }
+    }
 
     Column {
         id: col

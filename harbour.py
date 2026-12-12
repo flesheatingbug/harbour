@@ -2243,6 +2243,13 @@ class FileModel(QAbstractListModel):
             self._anchor = min(int(r) for r in rows)
         self._refresh_rows()
 
+    @Slot(str, result=int)
+    def rowOf(self, path):
+        for i, e in enumerate(self._items):
+            if e["path"] == path:
+                return i
+        return -1
+
     @Slot(str)
     def selectPath(self, path):
         for i, e in enumerate(self._items):
@@ -4432,6 +4439,14 @@ class Backend(QObject):
     trayAction = Signal(str)
     _quit_when_idle = False
 
+    @Slot(float, float, result="QVariantMap")
+    def workArea(self, x, y):
+        """The part of the screen at (x, y) that windows can use (without the taskbar)."""
+        from PySide6.QtCore import QPoint
+        scr = QGuiApplication.screenAt(QPoint(int(x), int(y))) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        return {"x": g.x(), "y": g.y(), "width": g.width(), "height": g.height()}
+
     @Slot()
     def quitApp(self):
         """Quit from the tray icon: straight away, or once running transfers have finished."""
@@ -6433,6 +6448,25 @@ def run_selftest(app, engine, backend):
                 finally:
                     os.environ.pop("HARBOUR_OUTLOOK_TEST", None)
 
+        def check_inline_rename():
+            from PySide6.QtCore import QObject as _QO
+            for mode in ("list", "grid", "compact"):
+                backend.setCfg("viewMode", mode)
+                backend.navigate(tmp)
+                spin(300)
+                old = np(os.path.join(tmp, "notes.txt"))
+                QMetaObject.invokeMethod(root, "startRename", Q_ARG("QVariant", old))
+                spin(200)
+                ed = root.findChild(_QO, "inlineRename")
+                check(ed is not None and ed.property("visible"), f"no inline rename editor in {mode} view")
+                ed.setProperty("text", "renamed.txt")
+                QMetaObject.invokeMethod(ed, "finish", Q_ARG("QVariant", True))
+                spin(300)
+                check(os.path.exists(os.path.join(tmp, "renamed.txt")) and not ed.property("visible"), f"inline rename failed in {mode} view")
+                os.rename(os.path.join(tmp, "renamed.txt"), old)
+            backend.setCfg("viewMode", "list")
+            backend.refresh()
+
         def check_parallel_jobs():
             big = np(os.path.join(tmp, "big"))
             os.makedirs(big, exist_ok=True)
@@ -6489,6 +6523,7 @@ def run_selftest(app, engine, backend):
             ("recent", lambda: backend.navigate("recent:")),
             ("tabs", check_tabs),
             ("copies side by side, pause and stop", check_parallel_jobs),
+            ("rename in place", check_inline_rename),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
@@ -6565,6 +6600,14 @@ def run_selftest(app, engine, backend):
                 backend.refresh()
                 spin(800)
                 root.grabWindow().save(shot + "-compact.png")
+                backend.setCfg("viewMode", "grid")
+                spin(400)
+                QMetaObject.invokeMethod(root, "startRename", Q_ARG("QVariant", np(os.path.join(tmp, "archive.zip"))))
+                spin(400)
+                root.grabWindow().save(shot + "-rename.png")
+                ed_ = root.findChild(QObject, "inlineRename")
+                if ed_:
+                    QMetaObject.invokeMethod(ed_, "finish", Q_ARG("QVariant", False))
                 big = np(os.path.join(tmp, "big"))
                 if os.path.isdir(big):
                     os.makedirs(os.path.join(tmp, "dest3"), exist_ok=True)
@@ -6575,6 +6618,11 @@ def run_selftest(app, engine, backend):
                     spin(900)
                     SELFTEST_LOG.append("windows: " + repr([(w_.title(), w_.isVisible()) for w_ in QGuiApplication.topLevelWindows()]))
                     for w_ in QGuiApplication.topLevelWindows():
+                        if w_.isVisible() and "2 items" in w_.title():
+                            g_ = w_.screen().availableGeometry()
+                            if not (g_.right() - 60 <= w_.x() + w_.width() <= g_.right() + 1
+                                    and g_.bottom() - 60 <= w_.y() + w_.height() <= g_.bottom() + 1):
+                                problems.append(f"progress window not at the bottom right: {w_.geometry()} on {g_}")
                         if w_.isVisible() and "2 items" in w_.title() and hasattr(w_, "grabWindow"):
                             w_.grabWindow().save(shot + "-progress.png")
                     backend.cancelJob(jid)
