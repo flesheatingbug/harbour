@@ -127,6 +127,7 @@ DEFAULT_CFG = {
     "singleClick": False, "dropAction": "ask", "foldersFirst": True, "startIn": "home", "reopenLast": True,
     "lastLocation": "", "showQuickAccess": True,
     "lastTabs": [], "lastTab": 0,  # tabs to reopen next time (with reopenLast)
+    "transferDetails": True,       # the transfers window shows speed graphs (More/Fewer details)
     "tabBar": "always",            # tab bar: "always" or "multi" (only with two or more tabs)
     "sbRecent": True, "sbStarred": True, "sbNetwork": True, "sbPinned": True, "sbCloud": True,
     "sbTags": True, "sbUnmounted": True,
@@ -1252,15 +1253,15 @@ class Cancelled(Exception):
     pass
 
 
-def tree_size(path, stop=None):
-    """Total bytes of regular files under path (doesn't follow symlinks)."""
+def tree_stats(path, stop=None):
+    """(bytes, files) of the regular files under path (doesn't follow symlinks)."""
     try:
         st = os.lstat(path)
     except OSError:
-        return 0
+        return 0, 0
     if not stat.S_ISDIR(st.st_mode):
-        return st.st_size if stat.S_ISREG(st.st_mode) else 0
-    total = 0
+        return (st.st_size, 1) if stat.S_ISREG(st.st_mode) else (0, 0)
+    total = count = 0
     for root, _dirs, files in os.walk(path, onerror=lambda e: None):
         if stop and stop():
             raise Cancelled()
@@ -1269,9 +1270,32 @@ def tree_size(path, stop=None):
                 st = os.lstat(os.path.join(root, f))
                 if stat.S_ISREG(st.st_mode):
                     total += st.st_size
+                    count += 1
             except OSError:
                 pass
-    return total
+    return total, count
+
+
+def tree_size(path, stop=None):
+    """Total bytes of regular files under path (doesn't follow symlinks)."""
+    return tree_stats(path, stop)[0]
+
+
+def time_left_text(sec):
+    """'About 2 minutes and 30 seconds', like Windows' copy dialog."""
+    sec = int(round(sec))
+    if sec < 5:
+        return "A few seconds"
+    if sec < 60:
+        return f"About {sec} seconds" if sec >= 10 else "About 10 seconds"
+    if sec < 3600:
+        m, s_ = divmod(sec, 60)
+        s_ = s_ // 10 * 10
+        mins = f"{m} minute" + ("s" if m != 1 else "")
+        return f"About {mins}" + (f" and {s_} seconds" if s_ and m < 10 else "")
+    h, m = divmod(sec // 60, 60)
+    hrs = f"{h} hour" + ("s" if h != 1 else "")
+    return f"About {hrs}" + (f" and {m} minute" + ("s" if m != 1 else "") if m else "")
 
 
 class Progress:
@@ -1280,9 +1304,11 @@ class Progress:
     def __init__(self, total, emit, stop, pause=None):
         self.total, self.done, self.emit, self.stop, self.pause = total, 0, emit, stop, pause
         self.name, self.last = "", 0.0
+        self.files = 0          # files started so far
 
     def file(self, name):
         self.name = name
+        self.files += 1
         self.report(force=True)
 
     def add(self, n):
@@ -1925,7 +1951,8 @@ def kio_fuse_url(path):
 
 
 JOB_ROLES = ["jobId", "kind", "heading", "subtitle", "file", "progress", "detail", "paused", "cancelling",
-             "canPause", "quick", "waiting"]
+             "canPause", "quick", "waiting", "verbText", "what", "fromName", "toName", "graph", "speed",
+             "speedText", "timeLeft", "itemsLeft"]
 
 
 class JobModel(QAbstractListModel):
@@ -3812,12 +3839,39 @@ class Backend(QObject):
             to = "to “" + (os.path.basename(dest.rstrip("/")) or dest) + "”"
         src_dir = os.path.basename(os.path.dirname(job["srcs"][0].rstrip("/"))) if job["srcs"] else ""
         frm = f"from “{src_dir}” " if src_dir and job["kind"] in ("copy", "move") else ""
+        frac = self._job_frac(job)
+        speed = job.get("speed", 0.0)
+        left = ""
+        if job.get("cancelling"):
+            left = "Stopping…"
+        elif job["paused_at"]:
+            left = "Paused"
+        elif job["total"] > 0 and speed > 0 and time.monotonic() - job["started"] - job["paused_total"] > 1.5:
+            left = time_left_text((job["total"] - job["done"]) / speed)
+        elif job["kind"] in ("copy", "move") and job["total"] <= 0:
+            left = "Calculating…"
+        items = ""
+        nf = job.get("files_total", 0)
+        if nf:
+            prog = job.get("prog")
+            started = prog.files if prog else 0
+            rem = max(0, nf - max(0, started - 1)) if frac < 1 else 0
+            items = f"{rem:,} ({human_size(max(0.0, job['total'] - job['done']))})"
+        elif job["kind"] not in ("copy", "move"):
+            n_ = len(job["srcs"])
+            items = f"{max(0, n_ - int(frac * n_)):,}"
         return {"jobId": job["id"], "kind": job["kind"], "heading": f"{job['verb']} {what}",
                 "subtitle": (frm + to).strip(), "file": job["name"],
-                "progress": self._job_frac(job), "detail": self._job_detail(job),
+                "progress": frac, "detail": self._job_detail(job),
                 "paused": bool(job["paused_at"]), "cancelling": bool(job.get("cancelling")),
                 "canPause": job.get("kio_pid") is None, "quick": job["kind"] not in ("copy", "move", "extract"),
-                "waiting": bool(job.get("waiting"))}
+                "waiting": bool(job.get("waiting")),
+                "verbText": job["verb"], "what": what,
+                "fromName": src_dir if job["kind"] in ("copy", "move") else "",
+                "toName": (os.path.basename(dest.rstrip("/")) or dest) if to else "",
+                "graph": [list(g) for g in job.get("graph", [])], "speed": float(speed),
+                "speedText": (human_size(speed) + "/s") if speed > 0 and not job["paused_at"] else "",
+                "timeLeft": left, "itemsLeft": items}
 
     def _job_changed(self, job):
         if job["id"] in self._jobs:
@@ -3877,6 +3931,7 @@ class Backend(QObject):
         if job and job["paused_at"]:
             job["paused_total"] += time.monotonic() - job["paused_at"]
             job["paused_at"] = 0.0
+            job["s_t"], job["s_d"] = time.monotonic(), job["done"]
             job["run"].set()
             self._job_changed(job)
 
@@ -3939,7 +3994,9 @@ class Backend(QObject):
                 d_dev = os.stat(dest).st_dev
                 need = [p for p in srcs if kind == "copy" or os.lstat(p).st_dev != d_dev]
                 self._opBytes.emit(job["id"], 0.0, 0.0, "")
-                total = sum(tree_size(p, stop) for p in need)
+                stats = [tree_stats(p, stop) for p in need]
+                total = sum(b for b, _ in stats)
+                job["files_total"] = sum(c for _, c in stats)
             except Cancelled:
                 finish({"errors": [], "paths": [], "admin": [], "cancelled": True})
                 return
@@ -3947,6 +4004,7 @@ class Backend(QObject):
                 total = 0
             prog = Progress(total, lambda d, t, n: self._opBytes.emit(job["id"], float(d), float(t), n), stop,
                             lambda: self._wait_if_paused(job))
+            job["prog"] = prog
         total = len(srcs)
         for i, s in enumerate(srcs):
             try:
@@ -4263,7 +4321,30 @@ class Backend(QObject):
             job["done"], job["total"] = done, total
             if name:
                 job["name"] = name
+            self._sample_speed(job)
             self._job_changed(job)
+
+    def _sample_speed(self, job):
+        """About twice a second, note the transfer speed against how far along it is,
+        for the speed graph in the transfers window."""
+        now = time.monotonic()
+        if job["paused_at"] or job["total"] <= 0:
+            job["s_t"], job["s_d"] = now, job["done"]
+            return
+        if "s_t" not in job:
+            job["s_t"], job["s_d"] = now, job["done"]
+            return
+        dt = now - job["s_t"]
+        if dt < 0.5:
+            return
+        inst = max(0.0, (job["done"] - job["s_d"]) / dt)
+        prev = job.get("speed", 0.0)
+        job["speed"] = inst if prev <= 0 else prev * 0.6 + inst * 0.4
+        job["s_t"], job["s_d"] = now, job["done"]
+        g = job.setdefault("graph", [])
+        g.append((round(min(1.0, job["done"] / job["total"]), 4), job["speed"]))
+        if len(g) > 240:                     # keep it light: drop every other point
+            del g[::2]
 
     # ---- following a KDE (kioclient) transfer so Harbour can show its progress too
     def _track_kio(self, pid, kind, srcs, targets):
@@ -6482,8 +6563,11 @@ def run_selftest(app, engine, backend):
             j1, j2 = list(backend._jobs)
             backend.pauseJob(j1)
             backend.pauseJob(j2)
-            spin(150)
+            spin(400)
             check(backend._jobs[j1]["paused_at"] > 0, "pause didn't take")
+            tws = [w_ for w_ in QGuiApplication.topLevelWindows() if w_.objectName() == "transfers"]
+            check(len(tws) == 1 and tws[0].isVisible() and "2 running actions" in tws[0].title(),
+                  f"transfers window: {[(w_.title(), w_.isVisible()) for w_ in tws]}")
             before = backend._jobs[j1]["done"]
             spin(600)
             check(backend._jobs.get(j1) and backend._jobs[j1]["done"] - before <= (1 << 20), "paused copy kept going")
@@ -6497,8 +6581,50 @@ def run_selftest(app, engine, backend):
             check(not backend._jobs and backend.jobModel.count == 0, f"jobs left over: {list(backend._jobs)}")
             check(os.path.getsize(os.path.join(d1, "a.bin")) == 24 << 20, "resumed copy incomplete")
             check(not os.path.exists(os.path.join(d2, "b.bin")), "stopped copy left a partial file")
+            check(time_left_text(150) == "About 2 minutes and 30 seconds", time_left_text(150))
+            check(time_left_text(3) == "A few seconds" and time_left_text(45) == "About 45 seconds", time_left_text(45))
+            fake = {"paused_at": 0.0, "total": 100.0, "done": 0.0}
+            backend._sample_speed(fake)
+            fake["s_t"] -= 1.0
+            fake["done"] = 40.0
+            backend._sample_speed(fake)
+            check(abs(fake["speed"] - 40.0) < 2 and fake["graph"] == [(0.4, fake["speed"])], f"speed sample: {fake}")
             check(kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt") == "smb://nas/media/a%20b.txt",
                   kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt"))
+
+        def check_fit_column():
+            from PySide6.QtCore import QObject as _QO
+            long_name = "A really quite long file name that wont fit in a small window - final version 2.pdf"
+            open(os.path.join(tmp, long_name), "w").write("x")
+            backend.setCfg("viewMode", "list")
+            backend.navigate(tmp)
+            w0 = root.width()
+            pane = backend.cfg.get("showDetails", True) if isinstance(backend.cfg, dict) else True
+            backend.setCfg("showDetails", False)
+            root.setWidth(760)
+            spin(500)
+            lv = root.findChild(_QO, "detailsList")
+            check(lv is not None, "no details list")
+            if lv is None:
+                return
+            QMetaObject.invokeMethod(lv, "fitColumn", Q_ARG("QVariant", "name"))
+            spin(300)
+            name_w, view_w = lv.property("colName"), lv.property("width")
+            print(f"fit column: name {name_w}, view {view_w}, row {lv.property('rowW')}", file=sys.stderr)
+            check(name_w > view_w - 200, f"Name column didn't widen in a small window: {name_w} in {view_w}")
+            check(lv.property("contentWidth") > view_w, "the list doesn't scroll sideways")
+            shot_ = os.environ.get("HARBOUR_SELFTEST_SHOT")
+            if shot_:
+                lv.setProperty("contentX", 0)
+                spin(200)
+                root.grabWindow().save(shot_ + "-fit-column.png")
+            for k in ("colName", "colDate", "colType"):
+                backend.setCfg(k, 0)
+            os.remove(os.path.join(tmp, long_name))
+            backend.setCfg("showDetails", pane)
+            root.setWidth(w0)
+            backend.refresh()
+            spin(300)
 
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
@@ -6524,6 +6650,7 @@ def run_selftest(app, engine, backend):
             ("tabs", check_tabs),
             ("copies side by side, pause and stop", check_parallel_jobs),
             ("rename in place", check_inline_rename),
+            ("fit a column in a small window", check_fit_column),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
@@ -6611,22 +6738,41 @@ def run_selftest(app, engine, backend):
                 big = np(os.path.join(tmp, "big"))
                 if os.path.isdir(big):
                     os.makedirs(os.path.join(tmp, "dest3"), exist_ok=True)
+                    os.makedirs(os.path.join(tmp, "Backups"), exist_ok=True)
                     backend._start_op("copy", [np(os.path.join(big, "a.bin")), np(os.path.join(big, "b.bin"))],
                                       np(os.path.join(tmp, "dest3")))
-                    jid = list(backend._jobs)[-1]
-                    backend.pauseJob(jid)
+                    backend._start_op("move", [np(os.path.join(big, "a.bin"))], np(os.path.join(tmp, "Backups")))
+                    jids = list(backend._jobs)[-2:]
+                    for jid in jids:
+                        backend._jobs[jid]["run"].clear()       # hold the workers, then draw a made-up run
+                    spin(600)
+                    import math as _m
+                    for k, jid in enumerate(jids):
+                        j_ = backend._jobs[jid]
+                        f_ = (0.37, 0.62)[k]
+                        j_.update({"total": 1.2e9 * (k + 1), "done": 1.2e9 * (k + 1) * f_, "files_total": 300 + 180 * k,
+                                   "name": ("IMG_2041.CR3", "Season 2 Episode 4.mkv")[k],
+                                   "graph": [(f_ * i / 60, 9.5e6 + 2.2e6 * _m.sin(i / (4 + k)) + 1.2e6 * _m.sin(i * 1.7))
+                                             for i in range(1, 61)],
+                                   "speed": 10.9e6 - 3e6 * k, "started": time.monotonic() - 30})
+                        backend._job_changed(j_)
                     spin(900)
                     SELFTEST_LOG.append("windows: " + repr([(w_.title(), w_.isVisible()) for w_ in QGuiApplication.topLevelWindows()]))
                     for w_ in QGuiApplication.topLevelWindows():
-                        if w_.isVisible() and "2 items" in w_.title():
+                        if w_.isVisible() and w_.objectName() == "transfers":
                             g_ = w_.screen().availableGeometry()
                             if not (g_.right() - 60 <= w_.x() + w_.width() <= g_.right() + 1
                                     and g_.bottom() - 60 <= w_.y() + w_.height() <= g_.bottom() + 1):
-                                problems.append(f"progress window not at the bottom right: {w_.geometry()} on {g_}")
-                        if w_.isVisible() and "2 items" in w_.title() and hasattr(w_, "grabWindow"):
-                            w_.grabWindow().save(shot + "-progress.png")
-                    backend.cancelJob(jid)
-                    spin(500)
+                                problems.append(f"transfers window not at the bottom right: {w_.geometry()} on {g_}")
+                            if hasattr(w_, "grabWindow"):
+                                w_.grabWindow().save(shot + "-progress.png")
+                                backend.setCfg("transferDetails", False)
+                                spin(400)
+                                w_.grabWindow().save(shot + "-progress-less.png")
+                                backend.setCfg("transferDetails", True)
+                    for jid in jids:
+                        backend.cancelJob(jid)
+                    spin(800)
                 backend.setCfg("viewMode", "list")
                 backend.closeOtherTabs(backend.currentTab)
                 backend.navigate(tmp)

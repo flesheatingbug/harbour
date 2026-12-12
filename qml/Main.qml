@@ -1095,6 +1095,7 @@ ApplicationWindow {
 
                             ListView {
                                 id: list
+                                objectName: "detailsList"
                                 visible: win.detailsMode
                                 anchors.fill: parent
                                 anchors.leftMargin: 14
@@ -1103,17 +1104,24 @@ ApplicationWindow {
                                 boundsBehavior: Flickable.StopAtBounds
                                 headerPositioning: ListView.OverlayHeader
                                 ScrollBar.vertical: ScrollBar { width: 8; z: 3; policy: ScrollBar.AsNeeded }
+                                ScrollBar.horizontal: ScrollBar { height: 8; z: 3; policy: list.rowW > list.width + 0.5 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
                                 // column widths: dragged by the header dividers, saved in settings (0 = automatic)
                                 // like Dolphin: a divider is the right edge of the column on its left; dragging it
                                 // resizes only that column and shifts the ones after it. Size takes what's left.
+                                // A column you set keeps its width in a small window too (like Explorer): the
+                                // list then scrolls sideways, header and all.
                                 property real dragName: -1
                                 property real dragDate: -1
                                 property real dragType: -1
                                 readonly property real minSize: 70
-                                readonly property real colDate: Math.round(Math.max(60, Math.min(dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : Math.min(170, width * 0.24)), width - 120 - 60 - minSize - 10)))
-                                readonly property real colType: Math.round(Math.max(60, Math.min(dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(190, width * 0.18)), width - 120 - colDate - minSize - 10)))
-                                readonly property real colName: Math.round(Math.max(120, Math.min(dragName >= 0 ? dragName : (win.c.colName > 0 ? win.c.colName : width - colDate - colType - 90 - 10), width - colDate - colType - minSize - 10)))
-                                readonly property real colSize: width - colName - colDate - colType - 10
+                                readonly property real colDate: Math.round(Math.max(60, dragDate >= 0 ? dragDate : (win.c.colDate > 0 ? win.c.colDate : Math.min(170, width * 0.24, width - 120 - 60 - minSize - 10))))
+                                readonly property real colType: Math.round(Math.max(60, dragType >= 0 ? dragType : (win.c.colType > 0 ? win.c.colType : Math.min(190, width * 0.18, width - 120 - colDate - minSize - 10))))
+                                readonly property real colName: Math.round(Math.max(120, dragName >= 0 ? dragName : (win.c.colName > 0 ? win.c.colName : width - colDate - colType - 90 - 10)))
+                                readonly property real colSize: Math.max(minSize, width - colName - colDate - colType - 10)
+                                readonly property real rowW: colName + colDate + colType + colSize + 10
+                                contentWidth: rowW
+                                flickableDirection: rowW > width + 0.5 ? Flickable.HorizontalAndVerticalFlick : Flickable.VerticalFlick
+                                onRowWChanged: if (rowW <= width + 0.5) contentX = 0
                                 FontMetrics { id: nameMetrics; font.pixelSize: 14 }
                                 FontMetrics { id: colMetrics; font.pixelSize: 13 }
                                 function fitColumn(key) {
@@ -1127,9 +1135,8 @@ ApplicationWindow {
                                     // the header label must fit too
                                     var label = key === "name" ? "Name" : key === "modified" ? "Modified" : "Type"
                                     w = Math.max(w, colMetrics.advanceWidth(label) + 40)
-                                    // keep the other columns as they are; Size takes what's left (at least its minimum)
-                                    var others = (key === "name" ? 0 : colName) + (key === "modified" ? 0 : colDate) + (key === "type" ? 0 : colType)
-                                    w = Math.min(w, width - others - minSize - 10)
+                                    // the full width of the text, however small the window: the other columns keep
+                                    // their widths and the list scrolls sideways if it no longer fits
                                     var cfgKey = key === "name" ? "colName" : key === "modified" ? "colDate" : "colType"
                                     fm.setCfg("colName", Math.round(colName))
                                     fm.setCfg("colDate", Math.round(colDate))
@@ -1150,7 +1157,7 @@ ApplicationWindow {
 
                                 header: Rectangle {
                                     z: 3
-                                    width: list.width
+                                    width: list.rowW
                                     height: 36
                                     color: win.t.bg
                                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.t.line }
@@ -1212,7 +1219,7 @@ ApplicationWindow {
                                                         onPressed: (m) => {
                                                             startX = mapToItem(list, m.x, 0).x
                                                             startW = headCell.w
-                                                            maxW = startW + list.colSize - list.minSize
+                                                            maxW = Math.max(startW + list.colSize - list.minSize, 3000)
                                                             // freeze the columns as they are, so only this one changes
                                                             list.dragName = list.colName; list.dragDate = list.colDate; list.dragType = list.colType
                                                         }
@@ -1242,7 +1249,7 @@ ApplicationWindow {
                                 delegate: Rectangle {
                                     id: row
                                     property Item nameItem: rowName
-                                    width: list.width
+                                    width: list.rowW
                                     height: 40
                                     radius: 7
                                     color: rowDrop.containsDrag || model.selected ? win.t.accentSoft : (rowMa.containsMouse ? win.t.hover : "transparent")
@@ -2414,13 +2421,10 @@ ApplicationWindow {
         }
     }
 
-    // ------------------------------------------------------------ progress windows
-    // one window of its own per operation (not inside the main window), so several copies can
-    // run side by side and each can be paused, resumed or stopped
-    Instantiator {
-        model: jobs
-        delegate: JobWindow { owner: win }
-    }
+    // ------------------------------------------------------------ running actions
+    // one window (not inside the main window) listing every copy, move, delete … that's running,
+    // each with Pause/Resume, Stop and a speed graph
+    TransfersWindow { owner: win }
 
     GDialog {
         id: placeRenameDialog
