@@ -1344,17 +1344,111 @@ def copy_with_progress(src, dst, prog):
     if not stat.S_ISREG(st.st_mode):
         return                                  # sockets, fifos, devices: skip
     prog.file(os.path.basename(src))
+    copy_file_fast(src, dst, prog)
+    try:
+        shutil.copystat(src, dst, follow_symlinks=False)
+    except OSError:
+        pass
+
+
+FAST_COPY = {"how": ""}       # the last way a file was copied (for the self-test)
+
+
+def copy_file_fast(src, dst, prog):
+    """Copy one file's data the fastest way the system offers, still counting bytes so the
+    transfers window, Pause and Stop keep working:
+    Windows: CopyFileEx (what Explorer uses; server-side copies on shares, keeps metadata).
+    Linux: a reflink (instant on Btrfs/XFS: the copy shares the data until changed), else
+    copy_file_range (the kernel copies, server-side on NFS/SMB mounts), else plain reads/writes."""
+    if IS_WIN and _win_copy_file(src, dst, prog):
+        return
     with open(src, "rb") as fi, open(dst, "xb") as fo:
+        size = os.fstat(fi.fileno()).st_size
+        if not IS_WIN and size > 0:
+            try:
+                import fcntl
+                fcntl.ioctl(fo.fileno(), 0x40049409, fi.fileno())          # FICLONE
+                FAST_COPY["how"] = "reflink"
+                prog.add(size)
+                return
+            except (OSError, ImportError):
+                pass
+            if hasattr(os, "copy_file_range"):
+                try:
+                    while True:
+                        n = os.copy_file_range(fi.fileno(), fo.fileno(), 8 << 20)
+                        if n <= 0:
+                            break
+                        prog.add(n)
+                    if fo.tell() >= size:
+                        FAST_COPY["how"] = "copy_file_range"
+                        return
+                except OSError as ex:
+                    if ex.errno not in (errno.EXDEV, errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL,
+                                        errno.EBADF, errno.EPERM, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP)):
+                        raise
+                # carry on from where the kernel stopped
+                fi.seek(fo.tell())
+        FAST_COPY["how"] = "read/write"
         while True:
             chunk = fi.read(1 << 20)
             if not chunk:
                 break
             fo.write(chunk)
             prog.add(len(chunk))
+
+
+_WIN_COPY = {}
+
+
+def _win_copy_file(src, dst, prog):
+    """CopyFileExW with a progress callback; Pause blocks inside the callback, Stop cancels the
+    copy (Windows then removes the partial file). Returns False if it isn't available."""
     try:
-        shutil.copystat(src, dst, follow_symlinks=False)
-    except OSError:
-        pass
+        import ctypes
+        from ctypes import wintypes
+        if "fn" not in _WIN_COPY:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            cb_type = ctypes.WINFUNCTYPE(wintypes.DWORD, ctypes.c_longlong, ctypes.c_longlong, ctypes.c_longlong,
+                                         ctypes.c_longlong, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+                                         wintypes.HANDLE, ctypes.c_void_p)
+            fn = k32.CopyFileExW
+            fn.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, cb_type, ctypes.c_void_p,
+                           ctypes.POINTER(wintypes.BOOL), wintypes.DWORD]
+            fn.restype = wintypes.BOOL
+            _WIN_COPY.update(fn=fn, cb_type=cb_type)
+    except Exception:
+        return False
+    state = {"seen": 0, "exc": None}
+
+    def progress(total, transferred, _ss, _st, _sn, _reason, _hs, _hd, _data):
+        try:
+            delta = transferred - state["seen"]
+            state["seen"] = transferred
+            if delta > 0:
+                prog.add(delta)
+            elif prog.stop():
+                raise Cancelled()
+            return 0                      # PROGRESS_CONTINUE
+        except BaseException as ex:       # Cancelled, or anything else: stop the copy and re-raise below
+            state["exc"] = ex
+            return 1                      # PROGRESS_CANCEL
+    cb = _WIN_COPY["cb_type"](progress)
+    cancel = wintypes.BOOL(False)
+    ok = _WIN_COPY["fn"](os.path.abspath(src), os.path.abspath(dst), cb, None, ctypes.byref(cancel), 0x1)  # FAIL_IF_EXISTS
+    if state["exc"] is not None:
+        if os.path.lexists(dst):
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+        raise state["exc"]
+    if not ok:
+        e = ctypes.WinError(ctypes.get_last_error())
+        e.filename = src
+        raise e
+    FAST_COPY["how"] = "CopyFileEx"
+    return True
 
 
 def pid_alive(pid):
@@ -2042,6 +2136,181 @@ JOB_ROLES = ["jobId", "kind", "heading", "subtitle", "file", "progress", "detail
              "speedText", "timeLeft", "itemsLeft"]
 
 
+class _JobViewReceiver(QObject):
+    """Takes KDE's Stop / Pause / Resume buttons (on the progress notification) back to the job."""
+    def __init__(self, backend, job_id):
+        super().__init__(backend)
+        self.b, self.jid = backend, job_id
+
+    @Slot()
+    def cancel(self):
+        self.b.cancelJob(self.jid)
+
+    @Slot()
+    def suspend(self):
+        self.b.pauseJob(self.jid)
+
+    @Slot()
+    def resume(self):
+        self.b.resumeJob(self.jid)
+
+
+class SystemProgress(QObject):
+    """Shows running transfers where the system shows them, alongside Harbour's own window:
+    KDE: a progress notification per job (org.kde.JobViewServerV2, like Dolphin's), with Stop
+    and Pause; the panel's Harbour icon shows the progress too.
+    Windows: the progress bar on Harbour's taskbar button (ITaskbarList3)."""
+    SERVICE, PATH = "org.kde.JobViewServer", "/JobViewServer"
+
+    def __init__(self, backend):
+        super().__init__(backend)
+        self.b = backend
+        self.views = {}              # job id -> {"path", "iface", "rec", "at"}
+        self.kde = not IS_WIN and bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS")) \
+            and ("--selftest" not in sys.argv or os.environ.get("HARBOUR_JOBVIEW_TEST") == "1")
+        self.tb = None
+        self.tb_state = -1
+
+    # ---- KDE
+    def _bus(self):
+        from PySide6.QtDBus import QDBusConnection
+        return QDBusConnection.sessionBus()
+
+    def start(self, job, row):
+        if not self.kde or row["quick"] or job.get("kio_pid") is not None:
+            return
+        try:
+            from PySide6.QtDBus import QDBusInterface, QDBusMessage
+            from PySide6.QtCore import SLOT
+            bus = self._bus()
+            if not bus.isConnected():
+                self.kde = False
+                return
+            srv = QDBusInterface(self.SERVICE, self.PATH, "org.kde.JobViewServerV2", bus)
+            if not srv.isValid():
+                self.kde = False         # not on Plasma: don't keep asking
+                return
+            caps = 1 | (2 if row["canPause"] else 0)          # Killable | Suspendable
+            reply = srv.call("requestView", "harbour", caps, {})
+            if reply.type() != QDBusMessage.MessageType.ReplyMessage or not reply.arguments():
+                return
+            a = reply.arguments()[0]
+            path = a.path() if hasattr(a, "path") else str(a)
+            rec = _JobViewReceiver(self.b, job["id"])
+            for sig, slot in (("cancelRequested", "cancel()"), ("suspendRequested", "suspend()"),
+                              ("resumeRequested", "resume()")):
+                bus.connect(self.SERVICE, path, "org.kde.JobViewV3", sig, rec, SLOT(slot))
+            self.views[job["id"]] = {"path": path, "rec": rec, "at": 0.0, "last": None,
+                                     "iface": QDBusInterface(self.SERVICE, path, "org.kde.JobViewV3", bus)}
+        except Exception as ex:
+            print("harbour: KDE progress:", ex, file=sys.stderr)
+
+    def _hints(self, job, row):
+        h = {"title": row["heading"], "suspended": bool(row["paused"])}
+        if row["fromName"]:
+            h.update(descriptionLabel1="Source", descriptionValue1=row["fromName"])
+        if row["toName"]:
+            h.update(descriptionLabel2="Destination", descriptionValue2=row["toName"])
+        if row["progress"] > 0:
+            h["percent"] = int(row["progress"] * 100)
+        if job["total"] > 0:
+            h.update(totalBytes=int(job["total"]), processedBytes=int(job["done"]))
+        if job.get("files_total"):
+            prog = job.get("prog")
+            h.update(totalFiles=int(job["files_total"]), processedFiles=max(0, (prog.files - 1) if prog else 0))
+        if row["speed"] > 0 and not row["paused"]:
+            h["speed"] = int(row["speed"])
+        if row["file"]:
+            h["infoMessage"] = row["file"]
+        return h
+
+    def update(self, job, row):
+        v = self.views.get(job["id"])
+        if v:
+            now = time.monotonic()
+            paused = bool(row["paused"])
+            if now - v["at"] < 0.5 and v["last"] == paused:
+                return
+            v["at"], v["last"] = now, paused
+            try:
+                from PySide6.QtDBus import QDBus
+                v["iface"].call(QDBus.CallMode.NoBlock, "update", self._hints(job, row))
+            except Exception:
+                pass
+        self._taskbar()
+
+    def end(self, job, ok=True, message=""):
+        v = self.views.pop(job["id"], None)
+        if v:
+            # terminate(uint, …): PySide can't send a uint, so ask gdbus/qdbus (they read the signature)
+            tool = shutil.which("gdbus")
+            code = "0" if ok else "1"
+            if tool:
+                args = [tool, "call", "--session", "--dest", self.SERVICE, "--object-path", v["path"],
+                        "--method", "org.kde.JobViewV3.terminate", code, message, "{}"]
+            else:
+                tool = shutil.which("qdbus6") or shutil.which("qdbus")
+                args = [tool, self.SERVICE, v["path"], "org.kde.JobViewV3.terminate", code, message, ""] if tool else None
+            if args:
+                try:
+                    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError:
+                    pass
+            v["rec"].deleteLater()
+        self._taskbar()
+
+    # ---- Windows taskbar
+    def _taskbar(self):
+        if not IS_WIN:
+            return
+        try:
+            win = getattr(self.b, "window", None)
+            if win is None:
+                return
+            import ctypes
+            if self.tb is None:
+                ole = ctypes.OleDLL("ole32")
+
+                class GUID(ctypes.Structure):
+                    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+                def guid(text):
+                    g = GUID()
+                    ole.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(g))
+                    return g
+                p = ctypes.c_void_p()
+                ole.CoCreateInstance(ctypes.byref(guid("{56FDF344-FD6D-11d0-958A-006097C9A090}")), None, 1,
+                                     ctypes.byref(guid("{ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf}")), ctypes.byref(p))
+                vt = ctypes.cast(ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+                proto = ctypes.WINFUNCTYPE
+                hr_init = proto(ctypes.c_long, ctypes.c_void_p)(vt[3])
+                hr_init(p)
+                self.tb = {"p": p,
+                           "value": proto(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_ulonglong)(vt[9]),
+                           "state": proto(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(vt[10])}
+            hwnd = ctypes.c_void_p(int(win.winId()))
+            jobs = [j for j in self.b._jobs.values() if j["kind"] in ("copy", "move", "extract", "delete", "trash")]
+            if not jobs:
+                state = 0                                     # TBPF_NOPROGRESS
+            elif all(j["paused_at"] for j in jobs):
+                state = 8                                     # TBPF_PAUSED
+            elif not any(j["total"] > 0 or j["frac"] > 0 for j in jobs):
+                state = 1                                     # TBPF_INDETERMINATE
+            else:
+                state = 2                                     # TBPF_NORMAL
+            if state != self.tb_state:
+                self.tb["state"](self.tb["p"], hwnd, state)
+                self.tb_state = state
+            if state in (2, 8):
+                fr = [self.b._job_frac(j) for j in jobs]
+                self.tb["value"](self.tb["p"], hwnd, int(sum(fr) / len(fr) * 1000), 1000)
+            self.tb_ok = True
+        except Exception as ex:
+            if self.tb is None:
+                self.tb = False
+            print("harbour: taskbar progress:", ex, file=sys.stderr)
+
+
 class JobModel(QAbstractListModel):
     """Running operations, one row each; every row gets its own progress window."""
     countChanged = Signal()
@@ -2461,6 +2730,7 @@ class Backend(QObject):
         self._jobs = {}                # id -> running operation (see _start_op)
         self._job_seq = 0
         self.jobModel = JobModel(self)
+        self.sysProgress = SystemProgress(self)
         self._conflict_lock = threading.Lock()
         self._tls = threading.local()
         self._details = {}
@@ -3963,7 +4233,9 @@ class Backend(QObject):
 
     def _job_changed(self, job):
         if job["id"] in self._jobs:
-            self.jobModel.update(job["id"], self._job_row(job))
+            row = self._job_row(job)
+            self.jobModel.update(job["id"], row)
+            self.sysProgress.update(job, row)
         self.busyChanged.emit()
 
     def _get_op_detail(self):
@@ -3995,7 +4267,10 @@ class Backend(QObject):
                "done": 0.0, "total": 0.0, "frac": 0.0, "name": "", "started": time.monotonic(),
                "paused_at": 0.0, "paused_total": 0.0, "run": run, "cancel": False, "conflict_all": {}}
         self._jobs[job["id"]] = job
-        self.jobModel.add(self._job_row(job))
+        row = self._job_row(job)
+        self.jobModel.add(row)
+        self.sysProgress.start(job, row)
+        self.sysProgress.update(job, row)
         self.busyChanged.emit()
         return job
 
@@ -4505,9 +4780,10 @@ class Backend(QObject):
             self.errorMessage.emit(f"The transfer stopped — {human_size(done)} of {human_size(total)} arrived" if total
                                    else "The transfer stopped")
 
-    def _end_job(self, job):
+    def _end_job(self, job, ok=True, message=""):
         self._jobs.pop(job["id"], None)
         self.jobModel.remove(job["id"])
+        self.sysProgress.end(job, ok, message)
         self.busyChanged.emit()
         if not self._jobs and self._quit_when_idle:
             QTimer.singleShot(300, self.quitApp)
@@ -4651,7 +4927,9 @@ class Backend(QObject):
     def _on_op_done(self, kind, result):
         job = self._jobs.get(result.get("id"))
         if job:
-            self._end_job(job)
+            errs = result.get("errors") or []
+            self._end_job(job, not errs and not result.get("cancelled"),
+                          "Stopped" if result.get("cancelled") else (errs[0] if errs else ""))
         if result.get("cancelled"):
             self.infoMessage.emit("Stopped — the item being moved was left where it was"
                                   if kind == "move" else "Stopped")
@@ -6680,6 +6958,13 @@ def run_selftest(app, engine, backend):
             spin(300)
             check(not backend._jobs and backend.jobModel.count == 0, f"jobs left over: {list(backend._jobs)}")
             check(os.path.getsize(os.path.join(d1, "a.bin")) == 24 << 20, "resumed copy incomplete")
+            print("copied with " + FAST_COPY["how"], file=sys.stderr)
+            if IS_WIN:
+                check(bool(backend.sysProgress.tb), f"no taskbar progress: {backend.sysProgress.tb!r}")
+            check(FAST_COPY["how"] == "CopyFileEx" if IS_WIN else FAST_COPY["how"] in ("reflink", "copy_file_range", "read/write"),
+                  f"copied with {FAST_COPY['how']!r}")
+            check(open(os.path.join(d1, "a.bin"), "rb").read() == open(os.path.join(big, "a.bin"), "rb").read(),
+                  "the copy isn't identical")
             check(not os.path.exists(os.path.join(d2, "b.bin")), "stopped copy left a partial file")
             check(time_left_text(150) == "About 2 minutes and 30 seconds", time_left_text(150))
             check(time_left_text(3) == "A few seconds" and time_left_text(45) == "About 45 seconds", time_left_text(45))
