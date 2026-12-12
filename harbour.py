@@ -1408,12 +1408,53 @@ def _win_sid():
 
 
 _TRASH_DIRS = {"at": 0.0, "dirs": []}
+_TOP_TRASH = {"at": 0.0, "dirs": []}
+_PSEUDO_FS = {"proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2", "securityfs", "pstore",
+              "bpf", "debugfs", "tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs", "autofs", "efivarfs",
+              "binfmt_misc", "ramfs", "squashfs", "overlay", "nsfs", "rpc_pipefs", "selinuxfs"}
+
+
+def _topdir_trashes():
+    """Trash folders on other drives (freedesktop "$topdir/.Trash-$uid" and "$topdir/.Trash/$uid"):
+    things deleted from a second disk or a USB stick go there, not into the home Trash, and KDE's
+    Trash shows (and empties) them too. Network mounts are left out: looking at them can hang."""
+    if time.time() - _TOP_TRASH["at"] < 20:
+        return list(_TOP_TRASH["dirs"])
+    out = []
+    home_files = os.path.realpath(os.path.join(TRASH_DIR, "files"))
+    try:
+        with open("/proc/self/mounts", encoding="utf-8", errors="replace") as f:
+            mounts = [ln.split() for ln in f]
+    except OSError:
+        mounts = []
+    seen = set()
+    for m in mounts:
+        if len(m) < 3 or m[2] in _PSEUDO_FS or m[2] in ("cifs", "smb3", "nfs", "nfs4", "sshfs", "fuse.sshfs",
+                                                          "fuse.kio-fuse", "fuse.gvfsd-fuse", "9p", "davfs"):
+            continue
+        top = m[1].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+        if top in seen or top.startswith(("/proc", "/sys", "/dev", "/run/user")):
+            continue
+        seen.add(top)
+        for cand in (os.path.join(top, f".Trash-{UID}", "files"), os.path.join(top, ".Trash", str(UID), "files")):
+            try:
+                if os.path.isdir(cand) and os.path.realpath(cand) != home_files:
+                    out.append(cand)
+            except OSError:
+                pass
+    _TOP_TRASH["at"], _TOP_TRASH["dirs"] = time.time(), out
+    return out
+
+
+def _info_dir(files_dir):
+    """The info folder that goes with a Trash files folder."""
+    return os.path.join(os.path.dirname(files_dir), "info")
 
 
 def trash_dirs():
     """Folders that hold trashed items: the freedesktop Trash, or this user's Recycle Bin on each drive."""
     if not IS_WIN:
-        return [os.path.join(TRASH_DIR, "files")]
+        return [os.path.join(TRASH_DIR, "files")] + _topdir_trashes()
     # looked up at most every 20 s: checking every drive letter is slow with network drives
     if time.time() - _TRASH_DIRS["at"] < 20:
         return list(_TRASH_DIRS["dirs"])
@@ -1477,15 +1518,20 @@ def trash_meta(folder, top):
     try:
         if IS_WIN:
             return _win_recycle_info(folder + "/" + top)
-        info = os.path.join(TRASH_DIR, "info", top + ".trashinfo")
+        info = os.path.join(_info_dir(folder), top + ".trashinfo")
         cp = configparser.RawConfigParser(strict=False, delimiters=("=",), interpolation=None)
         cp.optionxform = str
         cp.read(info, encoding="utf-8")
         ti = cp["Trash Info"]
         dd = ti.get("DeletionDate", "")
-        return unquote(ti.get("Path", "")), (datetime.datetime.fromisoformat(dd).timestamp() if dd else 0), info
+        orig = unquote(ti.get("Path", ""))
+        if orig and not orig.startswith("/"):        # a Trash on another drive keeps paths relative to that drive
+            tdir = os.path.dirname(folder)            # …/.Trash-1000 or …/.Trash/1000
+            topdir = os.path.dirname(tdir) if os.path.basename(tdir).startswith(".Trash-") else os.path.dirname(os.path.dirname(tdir))
+            orig = os.path.join(topdir, orig)
+        return orig, (datetime.datetime.fromisoformat(dd).timestamp() if dd else 0), info
     except Exception:
-        return "", 0, (None if IS_WIN else os.path.join(TRASH_DIR, "info", top + ".trashinfo"))
+        return "", 0, (None if IS_WIN else os.path.join(_info_dir(folder), top + ".trashinfo"))
 
 
 def trash_items():
@@ -1545,16 +1591,57 @@ def clean_trash_info():
     """Remove .trashinfo records whose item is gone (left behind by interrupted deletes)."""
     if IS_WIN:
         return
-    idir, fdir = os.path.join(TRASH_DIR, "info"), os.path.join(TRASH_DIR, "files")
+    for fdir in trash_dirs():
+        idir = _info_dir(fdir)
+        try:
+            for de in os.scandir(idir):
+                if de.name.endswith(".trashinfo") and not os.path.lexists(os.path.join(fdir, de.name[:-10])):
+                    try:
+                        os.remove(de.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    # KDE's size cache and "is the Trash empty" flag (the Trash icon on the panel/desktop reads it)
     try:
-        for de in os.scandir(idir):
-            if de.name.endswith(".trashinfo") and not os.path.lexists(os.path.join(fdir, de.name[:-10])):
-                try:
-                    os.remove(de.path)
-                except OSError:
-                    pass
+        if not any(os.listdir(d) for d in trash_dirs() if os.path.isdir(d)):
+            open(os.path.join(TRASH_DIR, "directorysizes"), "w").close()
+            rc = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "trashrc")
+            if os.path.exists(rc):
+                txt = open(rc, encoding="utf-8").read()
+                if re.search(r"(?m)^Empty=false", txt):
+                    open(rc, "w", encoding="utf-8").write(re.sub(r"(?m)^Empty=false", "Empty=true", txt))
     except OSError:
         pass
+
+
+def finish_empty_trash():
+    """After Harbour has deleted what it lists, let the system empty anything left that Harbour
+    can't see (Recycle Bins on other drives, Trash on network mounts), so the bin on the desktop
+    and panel shows empty too."""
+    if IS_WIN:
+        try:
+            import ctypes
+            # SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND; it fails harmlessly when already empty
+            if "--selftest" not in sys.argv:          # never touch a real Recycle Bin from the self-test
+                ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x1 | 0x2 | 0x4)
+        except Exception:
+            pass
+        _TRASH_DIRS["at"] = 0.0
+        return
+    if "--selftest" not in sys.argv:          # never touch a real Trash from the self-test
+        kt = shutil.which("ktrash6") or shutil.which("ktrash5") or shutil.which("ktrash")
+        if kt:
+            try:
+                subprocess.run([kt, "--empty"], timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+        elif shutil.which("gio"):
+            try:
+                subprocess.run(["gio", "trash", "--empty"], timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+    clean_trash_info()
 
 
 def in_trash(path):
@@ -4085,7 +4172,7 @@ class Backend(QObject):
                 errors.append(f"{os.path.basename(s)}: {msg}")
             self._opProgress.emit(job["id"], (i + 1) / total)
         if kind == "delete" and dest == "empty-trash":
-            clean_trash_info()
+            finish_empty_trash()
         finish({"errors": errors, "paths": done_paths, "admin": admin})
 
     # ---------------- name clashes during copy / move
@@ -4670,9 +4757,9 @@ class Backend(QObject):
         if IS_WIN:
             self.errorMessage.emit("Windows won't let Harbour delete this — try emptying the Recycle Bin from the desktop")
             return
-        fdir = os.path.join(TRASH_DIR, "files")
+        fdirs = [os.path.abspath(d) for d in trash_dirs()]
         targets = [os.path.abspath(str(p)) for p in paths]
-        targets = [p for p in targets if p.startswith(fdir + os.sep) and os.path.dirname(p) == fdir]
+        targets = [p for p in targets if os.path.dirname(p) in fdirs]
         if not targets:
             return
         if not shutil.which("pkexec"):
@@ -4686,7 +4773,7 @@ class Backend(QObject):
             if proc in self._procs:
                 self._procs.remove(proc)
             for p in targets:
-                info = os.path.join(TRASH_DIR, "info", os.path.basename(p) + ".trashinfo")
+                info = os.path.join(_info_dir(os.path.dirname(p)), os.path.basename(p) + ".trashinfo")
                 if not os.path.lexists(p) and os.path.exists(info):
                     try:
                         os.remove(info)
@@ -6639,6 +6726,38 @@ def run_selftest(app, engine, backend):
             backend.refresh()
             spin(300)
 
+        def check_other_drive_trash():
+            """A Trash on another drive ($topdir/.Trash-$uid) is listed, and emptying it leaves nothing behind."""
+            if IS_WIN:
+                return
+            top = os.path.join(tmp, "otherdrive")
+            tfiles = os.path.join(top, f".Trash-{UID}", "files")
+            tinfo = os.path.join(top, f".Trash-{UID}", "info")
+            os.makedirs(os.path.join(tfiles, "old folder", "ro"), exist_ok=True)
+            os.makedirs(tinfo, exist_ok=True)
+            open(os.path.join(tfiles, "old folder", "ro", "x.txt"), "w").write("x")
+            os.chmod(os.path.join(tfiles, "old folder", "ro"), 0o500)          # a read-only folder inside
+            open(os.path.join(tinfo, "old folder.trashinfo"), "w").write(
+                "[Trash Info]\nPath=photos/old%20folder\nDeletionDate=2026-12-01T10:00:00\n")
+            open(os.path.join(tinfo, "ghost.txt.trashinfo"), "w").write("[Trash Info]\nPath=ghost.txt\n")
+            saved = dict(_TOP_TRASH)
+            _TOP_TRASH.update({"at": time.time() + 3600, "dirs": [tfiles]})
+            try:
+                hits = [(p_, o_) for p_, o_, _t in trash_items() if p_.startswith(np(tfiles))]
+                check(len(hits) == 1 and hits[0][1] == os.path.join(top, "photos/old folder"),
+                      f"other-drive Trash item: {hits}")
+                backend._start_op("delete", [h[0] for h in hits], "empty-trash")
+                for _ in range(200):
+                    spin(30)
+                    if not backend.busy:
+                        break
+                spin(200)
+                check(not os.listdir(tfiles), f"left in the other drive's Trash: {os.listdir(tfiles)}")
+                check(not os.listdir(tinfo), f"records left in the other drive's Trash: {os.listdir(tinfo)}")
+            finally:
+                _TOP_TRASH.update(saved)
+                _TOP_TRASH["at"] = 0.0
+
         backend.errorMessage.connect(lambda m: SELFTEST_LOG.append("Harbour error: " + m))
         steps = [
             ("open temp folder", lambda: backend.navigate(tmp)),
@@ -6664,6 +6783,7 @@ def run_selftest(app, engine, backend):
             ("copies side by side, pause and stop", check_parallel_jobs),
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
+            ("empty a Trash on another drive", check_other_drive_trash),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
