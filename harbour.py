@@ -6521,7 +6521,7 @@ def run_selftest(app, engine, backend):
                 try:
                     for names in (["Re: one email.msg".replace(":", "_")], ["Quarterly report é.msg", "invoice.pdf"]):
                         backend._save_from_outlook(names, tempfile.mkdtemp(prefix="harbour-drop-"), tmp)
-                        for _ in range(300):
+                        for _ in range(900):            # PowerShell can be slow to start on the CI
                             spin(50)
                             if all(os.path.exists(os.path.join(tmp, n)) for n in names) and not backend.busy:
                                 break
