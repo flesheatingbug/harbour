@@ -39,9 +39,14 @@ Window {
         tw.x = Math.round(g.x + g.width - tw.width - 20)
         tw.y = Math.round(g.y + g.height - tw.height - 20)
     }
+    // a new action brings the window back (shown, not minimised, in front), with the new one on top
     function reveal() {
         if (tw.count === 0) return
-        if (!tw.visible) { place(); tw.visible = true }
+        if (!tw.visible || tw.visibility === Window.Minimized) {
+            place()
+            tw.showNormal()
+        }
+        tw.raise()
         tw.shownOnce = true
     }
     onHeightChanged: if (visible) Qt.callLater(place)
@@ -115,6 +120,7 @@ Window {
                     height: jc.implicitHeight + 14
                     onProgressChanged: if (index === 0) tw.firstProgress = progress
                     Component.onCompleted: if (index === 0) tw.firstProgress = progress
+                    onIndexChanged: if (index === 0) tw.firstProgress = progress
 
                     Rectangle {   // separator between actions
                         visible: jd.index > 0

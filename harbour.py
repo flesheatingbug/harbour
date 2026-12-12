@@ -1979,8 +1979,9 @@ class JobModel(QAbstractListModel):
     count = Property(int, _get_count, notify=countChanged)
 
     def add(self, row):
-        self.beginInsertRows(QModelIndex(), len(self._rows), len(self._rows))
-        self._rows.append(row)
+        # newest on top, like Windows' running-actions window
+        self.beginInsertRows(QModelIndex(), 0, 0)
+        self._rows.insert(0, row)
         self.endInsertRows()
         self.countChanged.emit()
 
@@ -6558,12 +6559,24 @@ def run_selftest(app, engine, backend):
             os.makedirs(d1, exist_ok=True)
             os.makedirs(d2, exist_ok=True)
             backend._start_op("copy", [np(os.path.join(big, "a.bin"))], d1)
-            backend._start_op("copy", [np(os.path.join(big, "b.bin"))], d2)
-            check(len(backend._jobs) == 2 and backend.jobModel.count == 2, "the second copy didn't start alongside the first")
-            j1, j2 = list(backend._jobs)
+            j1 = list(backend._jobs)[-1]
             backend.pauseJob(j1)
+            spin(500)                                  # the window is up with one copy …
+            tw_ = [w_ for w_ in QGuiApplication.topLevelWindows() if w_.objectName() == "transfers"]
+            h1 = tw_[0].height() if tw_ else 0
+            backend._start_op("copy", [np(os.path.join(big, "b.bin"))], d2)   # … then a second one joins it
+            check(len(backend._jobs) == 2 and backend.jobModel.count == 2, "the second copy didn't start alongside the first")
+            j2 = list(backend._jobs)[-1]
             backend.pauseJob(j2)
-            spin(400)
+            check(backend.jobModel._rows[0]["jobId"] == j2, "the newest copy isn't at the top of the transfers window")
+            spin(500)
+            if tw_:
+                g_ = tw_[0].screen().availableGeometry()
+                print(f"transfers window: {h1} -> {tw_[0].geometry()} on {g_}", file=sys.stderr)
+                check(tw_[0].height() > h1 + 60, f"the window didn't grow for the second copy: {h1} -> {tw_[0].height()}")
+                check(tw_[0].y() + tw_[0].height() <= g_.bottom() + 1, f"the window runs off the screen: {tw_[0].geometry()}")
+                if os.environ.get("HARBOUR_SELFTEST_SHOT"):
+                    tw_[0].grabWindow().save(os.environ["HARBOUR_SELFTEST_SHOT"] + "-two-copies.png")
             check(backend._jobs[j1]["paused_at"] > 0, "pause didn't take")
             tws = [w_ for w_ in QGuiApplication.topLevelWindows() if w_.objectName() == "transfers"]
             check(len(tws) == 1 and tws[0].isVisible() and "2 running actions" in tws[0].title(),
@@ -6741,7 +6754,7 @@ def run_selftest(app, engine, backend):
                     os.makedirs(os.path.join(tmp, "Backups"), exist_ok=True)
                     backend._start_op("copy", [np(os.path.join(big, "a.bin")), np(os.path.join(big, "b.bin"))],
                                       np(os.path.join(tmp, "dest3")))
-                    backend._start_op("move", [np(os.path.join(big, "a.bin"))], np(os.path.join(tmp, "Backups")))
+                    backend._start_op("copy", [np(os.path.join(big, "a.bin"))], np(os.path.join(tmp, "Backups")))
                     jids = list(backend._jobs)[-2:]
                     for jid in jids:
                         backend._jobs[jid]["run"].clear()       # hold the workers, then draw a made-up run
