@@ -3502,6 +3502,18 @@ class Backend(QObject):
         except OSError:
             pass
 
+    @Slot(str)
+    def noteTabDrop(self, who):
+        """A Harbour tab bar (any window: they all live in this process) took a dragged tab."""
+        WINDOWS["tabDrop"] = who
+
+    @Slot(result=str)
+    def takeTabDrop(self):
+        """Who took the tab that was just dragged: "self", "other" or "" (nobody in Harbour). KDE on
+        Wayland doesn't reliably report a drop outside every window as ignored, so Harbour keeps count."""
+        who, WINDOWS["tabDrop"] = WINDOWS["tabDrop"], ""
+        return who
+
     @Slot()
     def closeWindow(self):
         """An extra window was closed: it goes once anything it's copying has finished."""
@@ -7513,7 +7525,7 @@ def run_selftest(app, engine, backend):
 SELFTEST_LOG = []
 
 
-WINDOWS = {"app": None, "primary": None, "extra": [], "closed": []}
+WINDOWS = {"app": None, "primary": None, "extra": [], "closed": [], "tabDrop": ""}
 
 
 def make_window(start, secondary=False, pos=""):

@@ -34,24 +34,27 @@ Item {
         Drag.hotSpot.x: 40
         Drag.hotSpot.y: 18
         Drag.onDragFinished: (action) => {
-            fm.dragLog("tab drag finished, action " + action)
+            // go by which Harbour tab bar took it, not by the action the desktop reports
+            // (on KDE/Wayland a drop outside every window doesn't always come back as "ignored")
+            var who = fm.takeTabDrop()
+            fm.dragLog("tab drag finished, action " + action + ", taken by " + (who || "nobody"))
             var i = tearProxy.index
             tearProxy.index = -1
-            if (i < 0 || i >= strip.count) return
+            if (i < 0 || i >= strip.count || who === "self") return    // back on this bar: already moved
             if (strip.count < 2) {                                      // a window's only tab: it stays here too
-                if (action === Qt.IgnoreAction) fm.openInNewWindow(fm.tabPath(i))
+                if (who === "") fm.openInNewWindow(fm.tabPath(i))
                 return
             }
-            if (action === Qt.MoveAction) fm.closeTab(i)               // another window took it
-            else if (action === Qt.IgnoreAction) {                     // dropped outside any tab bar
+            if (who === "other") fm.closeTab(i)                         // another window took it
+            else {                                                      // dropped outside any tab bar
                 var p = fm.cursorPos()
                 fm.tearOffTab(i, p.x, p.y)
             }
-            // CopyAction: dropped back on this tab bar, which already moved it
         }
     }
     function startTearOff(tabItem, i) {
         fm.dragLog("tab " + i + " pulled out of the bar")
+        fm.takeTabDrop()
         strip.dragFrom = -1; strip.dragTo = -1
         tearProxy.index = i
         var ok = tabItem.grabToImage(function (res) {
@@ -72,9 +75,11 @@ Item {
             if (drop.source === tearProxy) {                           // back onto our own bar: reorder
                 var from = tearProxy.index
                 if (from >= 0) fm.moveTab(from, Math.min(at > from ? at - 1 : at, strip.count - 1))
+                fm.noteTabDrop("self")
                 drop.accept(Qt.CopyAction)
                 return
             }
+            fm.noteTabDrop("other")
             fm.acceptTab(drop.getDataAsString(strip.tabMime), at)
             drop.accept(Qt.MoveAction)
         }
