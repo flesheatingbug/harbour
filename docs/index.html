@@ -308,7 +308,7 @@ footer a:hover { color: var(--text); }
     <div class="logo-wrap"><img src="icon.png" alt="Harbour icon"></div>
     <div class="pill"><span class="dot"></span>Latest release <b id="ver">v1.10</b> · free &amp; open source</div>
     <h1>Your files,<br><span class="grad">beautifully organised.</span></h1>
-    <p class="lead">Harbour is a modern file manager for KDE Plasma 6 and Windows, with themes, an editable sidebar, network shares, archive extraction and one-click updates.</p>
+    <p class="lead">Harbour is a modern file manager for KDE Plasma 6 and Windows, with browser-style tabs, themes, an editable sidebar, fast copies you can pause, network shares and one-click updates.</p>
     <div class="cta">
       <a class="btn primary" href="https://github.com/flesheatingbug/harbour/releases/latest/download/harbour.zip">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10.5M7 10l5 5 5-5M5 19.5h14"/></svg>
@@ -322,7 +322,7 @@ footer a:hover { color: var(--text); }
     </div>
     <p class="small">Linux: CachyOS, Arch and other Plasma 6 desktops (needs <code>pyside6</code>) · Windows 10 and 11</p>
   </div>
-  <div class="stage"><div class="window" id="hero-window"><img src="screenshot-main.png" alt="Harbour main window showing the Home folder, sidebar and details pane"></div></div>
+  <div class="stage"><div class="window" id="hero-window"><img src="screenshot-main.png" alt="Harbour main window with tabs, showing the Home folder, sidebar and details pane"></div></div>
 </header>
 
 <section id="screenshots">
@@ -349,6 +349,40 @@ footer a:hover { color: var(--text); }
       <p class="section-lead">The everyday things a file manager should do well, plus a few you'll wonder how you lived without.</p>
     </div>
     <div class="grid" id="feature-grid"></div>
+  </div>
+</section>
+
+<section id="tabs">
+  <div class="wrap split">
+    <div class="shot reveal"><img src="screenshot-tabs.png" alt="Harbour with four tabs open, showing photo thumbnails in Pictures" loading="lazy"></div>
+    <div class="reveal">
+      <div class="eyebrow">Tabs</div>
+      <h2>Tabs, like your browser.</h2>
+      <p class="section-lead">Keep several folders open in one window and move between them in a click. Each tab remembers its own Back and Forward history.</p>
+      <ul class="ticks">
+        <li><b>Ctrl+T</b> or <b>+</b> opens a tab; middle-click a folder to open it in one.</li>
+        <li><b>Drag a tab out</b> of the bar to give it a window of its own, or onto another Harbour window to move it there.</li>
+        <li><b>Ctrl+Shift+T</b> brings back a tab you closed; click the current tab to jump to the top.</li>
+        <li>Harbour <b>reopens your tabs</b> where you left off next time.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="transfers">
+  <div class="wrap split rev">
+    <div class="shot reveal"><img src="screenshot-transfers.png" alt="Harbour's transfers window with two copies running, each with a speed graph" loading="lazy"></div>
+    <div class="reveal">
+      <div class="eyebrow">Copying</div>
+      <h2>Copies that run side by side.</h2>
+      <p class="section-lead">Every copy, move and delete starts straight away. They all share one window, with a live speed graph and the time left.</p>
+      <ul class="ticks">
+        <li><b>Pause, resume or stop</b> any of them; the window stays when Harbour's own window is closed.</li>
+        <li><b>Fast:</b> copies on Btrfs are almost instant, and Windows copies use the same method as Explorer.</li>
+        <li><b>Progress shows</b> in KDE's notifications and on Harbour's Windows taskbar button too.</li>
+        <li><b>Name clash?</b> Replace, Merge, Keep Both or Skip, for one file or all of them.</li>
+      </ul>
+    </div>
   </div>
 </section>
 
@@ -465,7 +499,10 @@ footer a:hover { color: var(--text); }
 <script>
 // ---------- screenshot gallery ----------
 const G = [
-  ["Overview", "screenshot-main.png", "<b>Home</b>, with the sidebar on the left and the details pane on the right. Folders get their own blue icons."],
+  ["Overview", "screenshot-main.png", "<b>Home</b>, with tabs along the top, the sidebar on the left and the details pane on the right."],
+  ["Tabs", "screenshot-tabs.png", "<b>Browser-style tabs.</b> Drag one out of the bar to open it in a window of its own."],
+  ["Details list", "screenshot-list.png", "<b>Name, date, type and size columns.</b> Double-click a divider to fit the longest name."],
+  ["Transfers", "screenshot-transfers.png", "<b>Every running copy in one window</b>, with a speed graph and Pause, Resume and Stop."],
   ["Sidebar", "screenshot-sidebar.png", "<b>Places, Remote, Recent, Devices and Tags.</b> Drag folders in, rename and reorder them, and see free space at a glance."],
   ["Details pane", "screenshot-details.png", "<b>Everything about the selection:</b> preview, size, dates, contents and tags, with Open, Open with and Share one click away."],
   ["Themes", "screenshot-settings.png", "<b>Six themes and ten accent colours</b>, plus icon size, folder style and title bar options."],
@@ -508,6 +545,8 @@ addEventListener("keydown", e => { if (e.key === "Escape") lb.classList.remove("
 
 // ---------- feature cards (icons are Harbour's own glyphs) ----------
 const F = [
+  ["M3.5 8.5h17v11h-17z M3.5 8.5V5.5h6l1.5 3", "Tabs", "Browser-style tabs with their own history. Drag a tab out to open it in a new window."],
+  ["M4 17l4-5 3 3 4-6 5 8 M4 20h16", "Copies side by side", "Copies run at once in one window with speed graphs, Pause, Resume and Stop."],
   ["M12 3.5a8.5 8.5 0 0 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1-1.5-1-2.6 0-1 .8-1.7 1.8-1.7h2.2a3.7 3.7 0 0 0 3.7-3.7C20.5 6.8 16.7 3.5 12 3.5z M7.5 11h.01 M9.5 7.5h.01 M14 7h.01",
    "Themes & accents", "Six themes, from Dark Grey to OLED Black to Light, and ten accent colours."],
   ["M4 5h16v14H4z M9.5 5v14", "Editable sidebar", "Places, Remote, Recent, Devices and Tags. Add, rename and reorder by dragging or right-clicking."],
@@ -549,8 +588,9 @@ ACC.forEach((c, i) => {
 const K = [["Type letters","Jump to a name"],["Enter","Open"],["F2","Rename"],["Delete","Move to Trash"],
            ["Shift+Delete","Delete permanently"],["Ctrl+C / X / V","Copy / Cut / Paste"],["Ctrl+Shift+N","New folder"],
            ["Alt+← / Alt+→","Back / Forward"],["Backspace","Up a folder"],["Ctrl+L","Type a location"],["Ctrl+F","Search"],
-           ["Ctrl+H","Hidden files"],["Ctrl+1 / Ctrl+2","Grid / list"],["Ctrl+wheel","Icon size"],["F4","Terminal here"],["F11","Details pane"],
-           ["Ctrl+A","Select all"],["Home / End","First / last item"]];
+           ["Ctrl+H","Hidden files"],["Ctrl+1 / 2 / 3","Grid / list / compact"],["Ctrl+wheel","Icon size"],["F4","Terminal here"],["F11","Details pane"],
+           ["Ctrl+A","Select all"],["Home / End","First / last item"],["Ctrl+T","New tab"],["Ctrl+W","Close tab"],
+           ["Ctrl+Tab","Next tab"],["Ctrl+Shift+T","Reopen closed tab"]];
 document.getElementById("keys").innerHTML = K.map(([k, v]) => `<div class="key"><span>${v}</span><kbd>${k}</kbd></div>`).join("");
 
 // ---------- copy buttons on code blocks ----------
