@@ -34,6 +34,7 @@ Item {
         Drag.hotSpot.x: 40
         Drag.hotSpot.y: 18
         Drag.onDragFinished: (action) => {
+            fm.dragLog("tab drag finished, action " + action)
             var i = tearProxy.index
             tearProxy.index = -1
             if (i < 0 || i >= strip.count) return
@@ -50,6 +51,7 @@ Item {
         }
     }
     function startTearOff(tabItem, i) {
+        fm.dragLog("tab " + i + " pulled out of the bar")
         strip.dragFrom = -1; strip.dragTo = -1
         tearProxy.index = i
         var ok = tabItem.grabToImage(function (res) {
@@ -142,6 +144,9 @@ Item {
                             id: tabMa
                             anchors.fill: parent
                             hoverEnabled: true
+                            // keep the press: otherwise the title-bar drag (window move) takes it over as soon
+                            // as the tab is pulled down or up, and the tab can't be dragged out (KDE/Wayland)
+                            preventStealing: true
                             acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                             property real pressX: 0
                             property bool wasCurrent: false

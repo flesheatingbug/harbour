@@ -3467,7 +3467,7 @@ class Backend(QObject):
         if os.environ.get("HARBOUR_TEAROFF_DRYRUN"):
             self._tearoff_args = args
         else:
-            QProcess.startDetached(*self_command(args))
+            QTimer.singleShot(0, lambda: open_extra_window(path, x, y))
         if i == self._tab:
             self._save_tab()
         del self._tabs[i]
@@ -3487,7 +3487,31 @@ class Backend(QObject):
         if os.environ.get("HARBOUR_TEAROFF_DRYRUN"):
             self._tearoff_args = args
         else:
-            QProcess.startDetached(*self_command(args))
+            QTimer.singleShot(0, lambda: open_extra_window(path, p.x(), p.y()))
+
+    @Slot(str)
+    def dragLog(self, msg):
+        """A short record of tab/folder drags (drag.log in the settings folder), to see what
+        the desktop did with a drag when dragging out doesn't work."""
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            p = CONFIG_DIR / "drag.log"
+            lines = p.read_text(encoding="utf-8").splitlines()[-60:] if p.exists() else []
+            lines.append(time.strftime("%Y-%m-%d %H:%M:%S ") + QGuiApplication.platformName() + ": " + msg)
+            p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    @Slot()
+    def closeWindow(self):
+        """An extra window was closed: it goes once anything it's copying has finished."""
+        self._closing_window = True
+        if not self._jobs:
+            QTimer.singleShot(0, lambda: close_extra_window(self))
+
+    @Slot(result=int)
+    def otherWindows(self):
+        return len(WINDOWS["extra"])
 
     @Slot(str, int)
     def dragFinished(self, uris, action):
@@ -3495,6 +3519,8 @@ class Backend(QObject):
         nothing took it) opens in a new window, like dragging a tab out."""
         outside = getattr(self, "_drag_outside", False)
         self._drag_outside = False
+        if outside or action == 0:
+            self.dragLog(f"file drag finished, action {action}, left the window: {outside}")
         if action != 0 or not outside:          # 0 = Qt.IgnoreAction: nobody accepted it
             return
         paths = [QUrl(u.strip()).toLocalFile() for u in str(uris).splitlines() if u.strip()]
@@ -4882,6 +4908,8 @@ class Backend(QObject):
         self._jobs.pop(job["id"], None)
         self.jobModel.remove(job["id"])
         self.sysProgress.end(job, ok, message)
+        if not self._jobs and getattr(self, "_closing_window", False):
+            QTimer.singleShot(0, lambda: close_extra_window(self))
         self.busyChanged.emit()
         if not self._jobs and self._quit_when_idle:
             QTimer.singleShot(300, self.quitApp)
@@ -6899,14 +6927,24 @@ def run_selftest(app, engine, backend):
                 check(not backend._tearoff_args, "a new window opened for a drag that stayed inside")
             finally:
                 os.environ.pop("HARBOUR_TEAROFF_DRYRUN", None)
-            # a real torn-off window: starts beside this one (not handed over to it) and closes cleanly
-            prog_, args_ = self_command(["--new-window", "--secondary", "--pos=200,200", fa])
-            env = dict(os.environ, HARBOUR_EXIT_AFTER="2500", QT_QPA_PLATFORM="offscreen")
+            # a real extra window: in this process, with its own place and tabs, and it closes cleanly
             t0 = time.monotonic()
-            r = subprocess.run([prog_] + args_, env=env, timeout=90, capture_output=True, text=True)
-            print(f"torn-off window ran {time.monotonic() - t0:.1f}s, exit {r.returncode}", file=sys.stderr)
-            check(r.returncode == 0 and time.monotonic() - t0 > 2.0,
-                  f"torn-off window: exit {r.returncode}: {(r.stderr or '')[-400:]}")
+            b2 = open_extra_window(fa, 200, 200)
+            spin(300)
+            took = time.monotonic() - t0
+            print(f"extra window opened in {took:.2f}s", file=sys.stderr)
+            check(b2 is not None and b2.window is not None and b2.window.isVisible(), "the extra window didn't open")
+            if b2 is not None:
+                check(b2.location == fa and backend.location != fa and b2.secondary and not backend.secondary,
+                      f"extra window shows {b2.location}, main {backend.location}")
+                check(len(b2.tabs) == 1, f"extra window tabs: {b2.tabs}")
+                b2.closeWindow()
+                spin(400)
+                from PySide6.QtCore import QCoreApplication, QEvent
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)   # as the event loop would
+                spin(100)
+                check(b2 not in WINDOWS["extra"] and b2.window is None, "the extra window didn't close")
+                check(root.isVisible(), "closing the extra window closed the main one")
             check(backend._server is not None and backend._server.isListening(), "the main window lost its socket")
 
         def check_tabs():
@@ -7475,6 +7513,113 @@ def run_selftest(app, engine, backend):
 SELFTEST_LOG = []
 
 
+WINDOWS = {"app": None, "primary": None, "extra": [], "closed": []}
+
+
+def make_window(start, secondary=False, pos=""):
+    """One Harbour window: its own Backend (location, tabs, history) and QML engine.
+    Extra windows (a tab or folder dragged out) live in this same process, so they open at once."""
+    prev_sec, prev_hidden = Backend.secondary, Backend.start_hidden
+    Backend.secondary = secondary
+    if secondary:
+        Backend.start_hidden = False
+    try:
+        backend = Backend(start)
+    finally:
+        Backend.secondary, Backend.start_hidden = prev_sec, prev_hidden
+    backend.secondary = secondary
+    backend.start_hidden = False if secondary else prev_hidden
+    mark("folder")
+    engine = QQmlApplicationEngine()
+    engine.addImageProvider("icon", IconProvider())
+    ctx = engine.rootContext()
+    ctx.setContextProperty("fm", backend)
+    ctx.setContextProperty("files", backend.files)
+    ctx.setContextProperty("jobs", backend.jobModel)
+    engine.load(QUrl.fromLocalFile(os.path.join(APP_DIR, "qml", "Main.qml")))
+    mark("interface")
+    if not engine.rootObjects():
+        return engine, backend, None
+    win = engine.rootObjects()[0]
+    backend.window = win
+    backend._engine = engine
+    backend._drag_watch = _DragWatch(backend)
+    win.installEventFilter(backend._drag_watch)
+    if pos and secondary:     # where the tab or folder was dropped (Wayland places windows itself)
+        try:
+            px, py = (int(float(v)) for v in str(pos).split(","))
+            win.setProperty("x", px - 160)
+            win.setProperty("y", py - 18)
+        except ValueError:
+            pass
+    if IS_WIN and QGuiApplication.platformName() == "windows":
+        try:
+            snap = WinSnapFilter(QGuiApplication.instance(), win)
+            backend._snap = snap
+            QTimer.singleShot(0, snap.apply)
+            backend.cfgChanged.connect(lambda: QTimer.singleShot(60, snap.apply))
+            win.visibleChanged.connect(lambda _v: QTimer.singleShot(0, snap.apply))
+        except Exception as ex:
+            print("snap support unavailable:", ex)
+    return engine, backend, win
+
+
+def open_extra_window(path, x, y):
+    """A new window in this process (falls back to a new process if that fails)."""
+    try:
+        engine, backend, win = make_window(path or None, True, f"{int(x)},{int(y)}")
+        if win is None:
+            raise RuntimeError("the window didn't load")
+        WINDOWS["extra"].append(backend)
+        win.setProperty("visible", True)
+        try:
+            win.raise_()
+            win.requestActivate()
+        except Exception:
+            pass
+        return backend
+    except Exception as ex:
+        print("harbour: new window in this process failed, starting another:", ex, file=sys.stderr)
+        QProcess.startDetached(*self_command(["--new-window", "--secondary", f"--pos={int(x)},{int(y)}"]
+                                            + ([path] if path else [])))
+        return None
+
+
+def close_extra_window(backend):
+    """Take an extra window down. Its Backend is kept (inert): background threads may still signal it."""
+    if backend in WINDOWS["extra"]:
+        WINDOWS["extra"].remove(backend)
+    WINDOWS["closed"].append(backend)
+    for t in ("_dev_timer", "_accent_timer", "_reload_timer"):
+        tm = getattr(backend, t, None)
+        if tm is not None:
+            try:
+                tm.stop()
+            except RuntimeError:
+                pass
+    eng = getattr(backend, "_engine", None)
+    win = backend.window
+    backend.window = None
+    if win is not None:
+        win.setProperty("visible", False)
+    if eng is not None:
+        eng.deleteLater()
+    maybe_quit()
+
+
+def maybe_quit():
+    """Quit once nothing is left open: no windows, nothing running, not staying ready."""
+    prim = WINDOWS["primary"]
+    if WINDOWS["extra"] or prim is None:
+        return
+    w = prim.window
+    if w is not None and w.isVisible():
+        return
+    if prim._jobs or prim.resident or getattr(prim, "_background", False):
+        return
+    QTimer.singleShot(200, QGuiApplication.quit)
+
+
 def main():
     # the packaged Windows app has no console: give print() somewhere harmless to go
     if sys.stdout is None:
@@ -7541,31 +7686,11 @@ def main():
 
     mark("app")
     Backend.start_hidden = background
-    Backend.secondary = "--secondary" in sys.argv
     pos = next((a[6:] for a in sys.argv if a.startswith("--pos=")), "")
-    backend = Backend(start)
-    mark("folder")
-    engine = QQmlApplicationEngine()
-    engine.addImageProvider("icon", IconProvider())
-    ctx = engine.rootContext()
-    ctx.setContextProperty("fm", backend)
-    ctx.setContextProperty("files", backend.files)
-    ctx.setContextProperty("jobs", backend.jobModel)
-    qml = os.path.join(APP_DIR, "qml", "Main.qml")
-    engine.load(QUrl.fromLocalFile(qml))
-    mark("interface")
-    if engine.rootObjects():
-        win = engine.rootObjects()[0]
-        backend.window = win
-        backend._drag_watch = _DragWatch(backend)
-        win.installEventFilter(backend._drag_watch)
-        if pos and backend.secondary:     # put the new window where the tab was dropped (not on Wayland)
-            try:
-                px, py = (int(v) for v in pos.split(","))
-                win.setProperty("x", px - 160)
-                win.setProperty("y", py - 18)
-            except ValueError:
-                pass
+    engine, backend, win = make_window(start, "--secondary" in sys.argv, pos)
+    WINDOWS["app"] = app
+    WINDOWS["primary"] = backend
+    if win is not None:
         if IS_WIN and not selftest and backend.resident:
             backend.start_win_e_hook()
         if IS_WIN and not backend.secondary:
@@ -7593,14 +7718,6 @@ def main():
         QTimer.singleShot(int(os.environ["HARBOUR_EXIT_AFTER"]), app.quit)
     if not engine.rootObjects():
         sys.exit(1)
-    if IS_WIN and QGuiApplication.platformName() == "windows":
-        try:
-            snap = WinSnapFilter(app, engine.rootObjects()[0])
-            QTimer.singleShot(0, snap.apply)
-            backend.cfgChanged.connect(lambda: QTimer.singleShot(60, snap.apply))
-            engine.rootObjects()[0].visibleChanged.connect(lambda _v: QTimer.singleShot(0, snap.apply))
-        except Exception as ex:
-            print("snap support unavailable:", ex)
     sys.exit(app.exec())
 
 

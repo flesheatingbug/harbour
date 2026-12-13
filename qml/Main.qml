@@ -78,9 +78,12 @@ ApplicationWindow {
     property bool finishingInBackground: false
     property string bgError: ""
     onClosing: (close) => {
-        if (!fm.isSecondary) saveWindowState()     // a torn-off window doesn't change the main window's size
+        // an extra window (a tab or folder dragged out) just goes; anything it's copying finishes first
+        if (fm.isSecondary) { fm.closeWindow(); return }
+        saveWindowState()
         if (fm.busy) { finishingInBackground = true; bgError = ""; fm.setBackground(true); return }
         if (fm.resident) { fm.setBackground(true); return }   // stay ready: the window just hides
+        if (fm.otherWindows() > 0) return                    // other Harbour windows are still open
         Qt.quit()
     }
     function scrollToTop() {
@@ -110,7 +113,7 @@ ApplicationWindow {
             win.finishingInBackground = false
             if (win.bgError !== "") fm.notify("Harbour: something went wrong", win.bgError)
             else fm.notify("Harbour", "All done")
-            if (!fm.resident) Qt.quit()
+            if (!fm.resident && fm.otherWindows() === 0) Qt.quit()
         }
         function onErrorMessage(msg) { if (win.finishingInBackground) win.bgError = msg }
         function onShowRequested(path) { win.bringBack(path) }
