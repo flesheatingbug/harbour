@@ -1165,6 +1165,182 @@ def extract_archive(path, mode):
         raise
 
 
+COMPRESS_FORMATS = (".zip", ".tar.gz", ".tar.xz", ".7z")
+
+
+def seven_zip_tool():
+    """The 7-Zip command-line program, if one is installed (for .7z archives)."""
+    for name in ("7z", "7zz", "7za"):
+        p = shutil.which(name)
+        if p:
+            return p
+    if IS_WIN:
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+            p = os.path.join(base, "7-Zip", "7z.exe")
+            if os.path.isfile(p):
+                return p
+    return ""
+
+
+def compress_target(paths, ext):
+    """Where 'Compress' puts the new archive: next to the items, named after the one item
+    (without its extension, like Windows does) or after their folder when there are several."""
+    paths = [os.path.abspath(p) for p in paths]
+    parent = os.path.dirname(paths[0])
+    if len(paths) == 1:
+        name = os.path.basename(paths[0].rstrip(os.sep)) or "Archive"
+        if not os.path.isdir(paths[0]):
+            name = archive_stem(name) or os.path.splitext(name)[0] or name
+    else:
+        name = os.path.basename(parent.rstrip(os.sep)) or "Archive"
+    cand, i = os.path.join(parent, name + ext), 1
+    while os.path.lexists(cand):
+        cand = os.path.join(parent, f"{name} ({i}){ext}")
+        i += 1
+    return cand
+
+
+class _CountingReader:
+    """A file wrapper that counts bytes into a Progress as tarfile reads them."""
+    def __init__(self, f, prog):
+        self.f, self.prog = f, prog
+
+    def read(self, n=-1):
+        b = self.f.read(n)
+        if b:
+            self.prog.add(len(b))
+        return b
+
+
+def _compress_walk(paths, skip):
+    """Yield (path, name inside the archive) for the items and everything in them."""
+    for top in paths:
+        top = os.path.abspath(top)
+        base = os.path.dirname(top.rstrip(os.sep))
+        stack = [top]
+        while stack:
+            p = stack.pop()
+            if os.path.normcase(p) == os.path.normcase(skip):
+                continue
+            arc = os.path.relpath(p, base).replace(os.sep, "/")
+            yield p, arc
+            if os.path.isdir(p) and not os.path.islink(p):
+                try:
+                    kids = sorted(os.scandir(p), key=lambda d: d.name, reverse=True)
+                except OSError:
+                    kids = []
+                stack.extend(d.path for d in kids)
+
+
+def compress_items(paths, dest, prog, pause_proc=None):
+    """Make the archive `dest` (.zip, .tar.gz, .tar.xz or .7z) from the files and folders in `paths`,
+    counting bytes into prog so Pause and Stop work. A partly written archive is removed on failure."""
+    low = dest.lower()
+    try:
+        if low.endswith(".7z"):
+            _compress_7z(paths, dest, prog, pause_proc)
+        elif low.endswith(".zip"):
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                for p, arc in _compress_walk(paths, dest):
+                    if os.path.islink(p) and not os.path.exists(p):
+                        continue                                  # broken link: nothing to store
+                    if os.path.isdir(p):
+                        z.writestr(zipfile.ZipInfo.from_file(p, arc), b"")
+                        continue
+                    if not os.path.isfile(p):
+                        continue                                  # sockets, fifos, devices
+                    info = zipfile.ZipInfo.from_file(p, arc)
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    prog.file(os.path.basename(p))
+                    with open(p, "rb") as src, z.open(info, "w", force_zip64=info.file_size > 0x7FFF0000) as out:
+                        while True:
+                            b = src.read(1 << 20)
+                            if not b:
+                                break
+                            out.write(b)
+                            prog.add(len(b))
+        else:
+            mode = "w:xz" if low.endswith((".tar.xz", ".txz")) else "w:gz"
+            with tarfile.open(dest, mode) as t:
+                for p, arc in _compress_walk(paths, dest):
+                    try:
+                        ti = t.gettarinfo(p, arc)
+                    except OSError:
+                        continue
+                    if ti is None:
+                        continue
+                    if ti.isreg():
+                        prog.file(os.path.basename(p))
+                        with open(p, "rb") as src:
+                            t.addfile(ti, _CountingReader(src, prog))
+                    elif ti.isdir() or ti.issym() or ti.islnk():
+                        t.addfile(ti)
+        prog.report(force=True)
+        return dest
+    except BaseException:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        raise
+
+
+def suspend_process(proc, pause):
+    """Freeze or thaw a child process (used to pause 7-Zip)."""
+    try:
+        if IS_WIN:
+            import ctypes
+            fn = ctypes.windll.ntdll.NtSuspendProcess if pause else ctypes.windll.ntdll.NtResumeProcess
+            fn(ctypes.c_void_p(int(proc._handle)))
+        else:
+            os.kill(proc.pid, signal.SIGSTOP if pause else signal.SIGCONT)
+    except Exception:
+        pass
+
+
+def _compress_7z(paths, dest, prog, pause_proc):
+    tool = seven_zip_tool()
+    if not tool:
+        raise RuntimeError("7-Zip isn't installed" + ("" if IS_WIN else "  (sudo pacman -S 7zip)"))
+    if os.path.isfile(dest) and os.path.getsize(dest) == 0:
+        os.remove(dest)                               # the placeholder: 7-Zip would try to add to it
+    parent = os.path.dirname(os.path.abspath(paths[0]))
+    names = [os.path.relpath(os.path.abspath(p), parent) for p in paths]
+    flags = subprocess.CREATE_NO_WINDOW if IS_WIN else 0
+    proc = subprocess.Popen([tool, "a", "-t7z", "-bsp1", "-bso0", "-bse1", "-y", dest, "--"] + names,
+                            cwd=parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, creationflags=flags)
+    out, buf = [], b""
+    try:
+        while True:
+            ch = proc.stdout.read1(4096) if hasattr(proc.stdout, "read1") else proc.stdout.read(64)
+            if not ch:
+                break
+            buf += ch
+            parts = re.split(rb"[\r\n\x08]+", buf)
+            buf = parts.pop()
+            for line in parts:
+                s = line.decode(errors="replace").strip()
+                m = re.match(r"(\d+)%(?:\s+\d+)?\s*[+U]?\s*(.*)", s)
+                if m:
+                    want = prog.total * int(m.group(1)) / 100.0
+                    if m.group(2):
+                        prog.name = os.path.basename(m.group(2).strip())
+                    if pause_proc:
+                        pause_proc(proc)
+                    prog.add(max(0.0, want - prog.done))
+                elif s:
+                    out.append(s)
+        proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    if proc.returncode not in (0, 1):                 # 1 = warnings (e.g. a file was in use)
+        raise RuntimeError(([l for l in out if "rror" in l] or out or ["7-Zip failed"])[-1][:200])
+
+
 def refresh_icon_cache():
     """Make Plasma pick up a changed app icon without logging out."""
     cache_home = os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache"))
@@ -2312,7 +2488,7 @@ class SystemProgress(QObject):
                            "value": proto(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_ulonglong)(vt[9]),
                            "state": proto(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(vt[10])}
             hwnd = ctypes.c_void_p(int(win.winId()))
-            jobs = [j for j in self.b._jobs.values() if j["kind"] in ("copy", "move", "extract", "delete", "trash")]
+            jobs = [j for j in self.b._jobs.values() if j["kind"] in ("copy", "move", "extract", "compress", "delete", "trash")]
             if not jobs:
                 state = 0                                     # TBPF_NOPROGRESS
             elif all(j["paused_at"] for j in jobs):
@@ -4313,7 +4489,7 @@ class Backend(QObject):
         if job["paused_at"]:
             return (f"{human_size(done)} of {human_size(total)} · " if total > 0 else "") + "Paused"
         if total <= 0:
-            return "Preparing…" if job["kind"] in ("copy", "move") and job["frac"] <= 0 else ""
+            return "Preparing…" if job["kind"] in ("copy", "move", "compress") and job["frac"] <= 0 else ""
         el = max(0.001, time.monotonic() - job["started"] - job["paused_total"])
         speed = done / el
         text = f"{human_size(done)} of {human_size(total)}"
@@ -4329,7 +4505,7 @@ class Backend(QObject):
         what = os.path.basename(job["srcs"][0].rstrip("/")) if n == 1 else f"{n} items"
         dest = job.get("dest") or ""
         to = ""
-        if job["kind"] in ("copy", "move", "restore_to", "link") and dest and is_local(dest):
+        if job["kind"] in ("copy", "move", "restore_to", "link", "compress") and dest and is_local(dest):
             to = "to “" + (os.path.basename(dest.rstrip("/")) or dest) + "”"
         src_dir = os.path.basename(os.path.dirname(job["srcs"][0].rstrip("/"))) if job["srcs"] else ""
         frm = f"from “{src_dir}” " if src_dir and job["kind"] in ("copy", "move") else ""
@@ -4342,7 +4518,7 @@ class Backend(QObject):
             left = "Paused"
         elif job["total"] > 0 and speed > 0 and time.monotonic() - job["started"] - job["paused_total"] > 1.5:
             left = time_left_text((job["total"] - job["done"]) / speed)
-        elif job["kind"] in ("copy", "move") and job["total"] <= 0:
+        elif job["kind"] in ("copy", "move", "compress") and job["total"] <= 0 and frac < 1:
             left = "Calculating…"
         items = ""
         nf = job.get("files_total", 0)
@@ -4358,7 +4534,7 @@ class Backend(QObject):
                 "subtitle": (frm + to).strip(), "file": job["name"],
                 "progress": frac, "detail": self._job_detail(job),
                 "paused": bool(job["paused_at"]), "cancelling": bool(job.get("cancelling")),
-                "canPause": job.get("kio_pid") is None, "quick": job["kind"] not in ("copy", "move", "extract"),
+                "canPause": job.get("kio_pid") is None, "quick": job["kind"] not in ("copy", "move", "extract", "compress"),
                 "waiting": bool(job.get("waiting")),
                 "verbText": job["verb"], "what": what,
                 "fromName": src_dir if job["kind"] in ("copy", "move") else "",
@@ -4396,7 +4572,8 @@ class Backend(QObject):
     def _new_job(self, kind, srcs, dest):
         self._job_seq += 1
         verb = {"copy": "Copying", "move": "Moving", "delete": "Deleting", "trash": f"Moving to {TRASH_NAME}:",
-                "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting"}.get(kind, "Working on")
+                "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting",
+                "compress": "Compressing"}.get(kind, "Working on")
         run = threading.Event()
         run.set()
         job = {"id": self._job_seq, "kind": kind, "verb": verb, "srcs": list(srcs), "dest": dest,
@@ -4504,6 +4681,9 @@ class Backend(QObject):
             prog = Progress(total, lambda d, t, n: self._opBytes.emit(job["id"], float(d), float(t), n), stop,
                             lambda: self._wait_if_paused(job))
             job["prog"] = prog
+        if kind == "compress":
+            self._compress_worker(srcs, dest, job, finish, stop)
+            return
         total = len(srcs)
         for i, s in enumerate(srcs):
             try:
@@ -4585,6 +4765,34 @@ class Backend(QObject):
         if kind == "delete" and dest == "empty-trash":
             finish_empty_trash()
         finish({"errors": errors, "paths": done_paths, "admin": admin})
+
+    def _compress_worker(self, srcs, dest, job, finish, stop):
+        try:
+            self._opBytes.emit(job["id"], 0.0, 0.0, "")
+            stats = [tree_stats(p, stop) for p in srcs]
+            job["files_total"] = sum(c for _, c in stats)
+            prog = Progress(sum(b for b, _ in stats),
+                            lambda d, t, n: self._opBytes.emit(job["id"], float(d), float(t), n), stop,
+                            lambda: self._wait_if_paused(job))
+            job["prog"] = prog
+
+            def pause_proc(proc):                   # 7-Zip runs on its own: freeze it while paused
+                if job["paused_at"] and not job["cancel"]:
+                    suspend_process(proc, True)
+                    try:
+                        self._wait_if_paused(job)
+                    finally:
+                        suspend_process(proc, False)
+            compress_items(srcs, dest, prog, pause_proc)
+        except Cancelled:
+            finish({"errors": [], "paths": [], "admin": [], "cancelled": True})
+            return
+        except Exception as ex:
+            msg = getattr(ex, "strerror", None) or str(ex)
+            finish({"errors": [f"{os.path.basename(dest)}: {msg}"], "paths": [], "admin": []})
+            return
+        self._opProgress.emit(job["id"], 1.0)
+        finish({"errors": [], "paths": [dest], "admin": []})
 
     # ---------------- name clashes during copy / move
     def _place(self, s, t, prog, move, copied):
@@ -5088,7 +5296,9 @@ class Backend(QObject):
             n = len(result["paths"])
             self.infoMessage.emit("Extracted to “" + os.path.basename(result["paths"][-1]) + "”" if n == 1
                                   else f"Extracted {n} archives")
-        if kind in ("copy", "move", "link", "extract") and result["paths"]:
+        if kind == "compress" and result["paths"]:
+            self.infoMessage.emit("Compressed to “" + os.path.basename(result["paths"][-1]) + "”")
+        if kind in ("copy", "move", "link", "extract", "compress") and result["paths"]:
             self._select_new(result["paths"])
         if kind in ("restore", "restore_to") and result["paths"]:
             n = len(result["paths"])
@@ -5132,6 +5342,42 @@ class Backend(QObject):
     def extractPath(self, path, mode):
         if archive_stem(os.path.basename(path)):
             self._start_op("extract", [path], self._extract_mode(mode))
+
+    @Slot(str)
+    def compressSelected(self, fmt):
+        self.compressPaths(self.files.selectedPaths(), fmt)
+
+    @Slot("QVariantList", str)
+    def compressPaths(self, paths, fmt):
+        paths = [np(str(p)) for p in paths if p]
+        paths = [p for p in paths if is_local(p) and os.path.lexists(p)]
+        ext = "." + fmt.lstrip(".").lower()
+        if not paths or ext not in COMPRESS_FORMATS:
+            return
+        if ext == ".7z" and not seven_zip_tool():
+            self.errorMessage.emit("Install 7-Zip to make .7z archives")
+            return
+        dest = compress_target(paths, ext)
+        if not os.access(os.path.dirname(dest), os.W_OK):
+            self.errorMessage.emit("No permission to write in " + os.path.dirname(dest))
+            return
+        try:
+            open(dest, "xb").close()               # claim the name, so a second Compress picks another
+        except OSError as ex:
+            self.errorMessage.emit(f"Can't create {os.path.basename(dest)}: {ex.strerror or ex}")
+            return
+        self._start_op("compress", paths, dest)
+
+    @Slot("QVariantList", str, result=str)
+    def compressName(self, paths, fmt):
+        paths = [np(str(p)) for p in paths if p]
+        if not paths or not all(is_local(p) for p in paths):
+            return ""
+        return os.path.basename(compress_target(paths, "." + fmt.lstrip(".")))
+
+    def _has_7z(self):
+        return bool(seven_zip_tool())
+    has7z = Property(bool, _has_7z, constant=True)
 
     @Slot("QVariantList", result=int)
     def archiveCount(self, paths):
@@ -7179,6 +7425,57 @@ def run_selftest(app, engine, backend):
             check(kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt") == "smb://nas/media/a%20b.txt",
                   kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt"))
 
+        def check_compress():
+            croot = np(os.path.join(tmp, "zipme"))
+            os.makedirs(os.path.join(croot, "Photos", "deep"))
+            open(os.path.join(croot, "Photos", "deep", "a.txt"), "w").write("hello")
+            open(os.path.join(croot, "Photos", "b.bin"), "wb").write(os.urandom(300_000))
+            open(os.path.join(croot, "report.pdf"), "w").write("pdf")
+            backend.navigate(croot)
+            spin(300)
+            check(backend.compressName([os.path.join(croot, "report.pdf")], "zip") == "report.zip", "single file name")
+            check(backend.compressName([os.path.join(croot, "Photos"), os.path.join(croot, "report.pdf")], "tar.gz")
+                  == "zipme.tar.gz", "several items name")
+            fmts = ["zip", "tar.gz", "tar.xz"] + (["7z"] if seven_zip_tool() else [])
+            for fmt in fmts:
+                backend.compressPaths([os.path.join(croot, "Photos"), os.path.join(croot, "report.pdf")], fmt)
+                for _ in range(500):
+                    spin(20)
+                    if not backend._jobs:
+                        break
+                out = os.path.join(croot, "zipme." + fmt)
+                check(os.path.isfile(out), f"no {fmt} archive")
+                chk = tempfile.mkdtemp(prefix="harbour-unzip-")
+                _extract_into(out, chk)
+                check(open(os.path.join(chk, "Photos", "deep", "a.txt")).read() == "hello", f"{fmt}: a.txt wrong")
+                check(open(os.path.join(chk, "Photos", "b.bin"), "rb").read()
+                      == open(os.path.join(croot, "Photos", "b.bin"), "rb").read(), f"{fmt}: b.bin differs")
+                check(os.path.isfile(os.path.join(chk, "report.pdf")), f"{fmt}: report.pdf missing")
+                shutil.rmtree(chk, ignore_errors=True)
+            sel = backend.files.selectedPaths()
+            check([os.path.basename(x) for x in sel] == ["zipme." + fmts[-1]], f"new archive not selected: {sel}")
+            # the same name again gets a number, a single folder is named after itself
+            backend.compressPaths([os.path.join(croot, "Photos")], "zip")
+            backend.compressPaths([os.path.join(croot, "Photos")], "zip")
+            for _ in range(500):
+                spin(20)
+                if not backend._jobs:
+                    break
+            check(os.path.isfile(os.path.join(croot, "Photos.zip")) and os.path.isfile(os.path.join(croot, "Photos (1).zip")),
+                  f"numbered names: {sorted(os.listdir(croot))}")
+            # stopping removes the half-written archive
+            open(os.path.join(croot, "huge.bin"), "wb").write(os.urandom(48 << 20))
+            backend.compressPaths([os.path.join(croot, "huge.bin")], "zip")
+            spin(30)
+            for j in list(backend._jobs):
+                backend.cancelJob(j)
+            for _ in range(500):
+                spin(20)
+                if not backend._jobs:
+                    break
+            check(not os.path.exists(os.path.join(croot, "huge.zip")), "stopped compress left a partial archive")
+            print("compressed: " + ", ".join(fmts), file=sys.stderr)
+
         def check_fit_column():
             from PySide6.QtCore import QObject as _QO
             long_name = "A really quite long file name that wont fit in a small window - final version 2.pdf"
@@ -7271,6 +7568,7 @@ def run_selftest(app, engine, backend):
             ("copies side by side, pause and stop", check_parallel_jobs),
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
+            ("compress to zip / tar / 7z", check_compress),
             ("empty a Trash on another drive", check_other_drive_trash),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),

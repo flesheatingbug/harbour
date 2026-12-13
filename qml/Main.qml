@@ -65,6 +65,7 @@ ApplicationWindow {
     property var menuTags: []
     property var menuDevice: ({})
     property int menuArchives: 0
+    property string menuZip: ""          // what "Compress" would call the new .zip
 
     Component.onCompleted: {
         keyCatcher.forceActiveFocus()
@@ -144,6 +145,7 @@ ApplicationWindow {
         menuPath = menuEntry.path || menuPaths[0]
         owApps = menuPaths.length === 1 ? fm.appsFor(menuPath) : []
         menuArchives = fm.archiveCount(menuPaths)
+        menuZip = Ic.isLocal(menuPath) && !fm.isTrash ? fm.compressName(menuPaths, "zip") : ""
         menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
         ctxPaths = menuPaths
         ctxActions = Ic.isLocal(menuPath) && !fm.isTrash ? fm.contextActions(menuPaths) : []
@@ -2044,7 +2046,24 @@ ApplicationWindow {
             onObjectRemoved: (index, object) => itemMenu.removeItem(object)
         }
         MoreOptionsMenu { actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
-        GSep { visible: win.menuArchives > 0 }
+        GSep {}
+        GMenuItem {
+            visible: win.menuZip !== ""
+            glyph: Ic.compress
+            text: "Compress to “" + win.menuZip + "”"
+            onTriggered: fm.compressPaths(win.menuPaths, "zip")
+        }
+        GMenu {
+            id: compressSub
+            title: "Compress To"
+            glyph: Ic.compress
+            enabled: win.menuZip !== ""
+            readonly property string stem: win.menuZip.replace(/\.zip$/, "")
+            GMenuItem { glyph: Ic.compress; text: compressSub.stem + ".zip"; onTriggered: fm.compressPaths(win.menuPaths, "zip") }
+            GMenuItem { glyph: Ic.compress; text: compressSub.stem + ".tar.gz"; onTriggered: fm.compressPaths(win.menuPaths, "tar.gz") }
+            GMenuItem { glyph: Ic.compress; text: compressSub.stem + ".tar.xz"; onTriggered: fm.compressPaths(win.menuPaths, "tar.xz") }
+            GMenuItem { glyph: Ic.compress; text: compressSub.stem + ".7z"; visible: fm.has7z; onTriggered: fm.compressPaths(win.menuPaths, "7z") }
+        }
         GMenuItem {
             visible: win.menuArchives > 0
             glyph: Ic.extract
