@@ -1054,7 +1054,7 @@ ApplicationWindow {
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
                                         Drag.active: cellMa.drag.active
-                                        Drag.onDragFinished: (action) => { dragProxy.x = 0; dragProxy.y = 0 }
+                                        Drag.onDragFinished: (action) => { dragProxy.x = 0; dragProxy.y = 0; fm.dragFinished(dragProxy.uris, action) }
                                     }
                                     MouseArea {
                                         id: cellMa
@@ -1310,7 +1310,7 @@ ApplicationWindow {
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
                                         Drag.active: rowMa.drag.active
-                                        Drag.onDragFinished: (action) => { rowDragProxy.x = 0; rowDragProxy.y = 0 }
+                                        Drag.onDragFinished: (action) => { rowDragProxy.x = 0; rowDragProxy.y = 0; fm.dragFinished(rowDragProxy.uris, action) }
                                     }
                                     MouseArea {
                                         id: rowMa
@@ -1438,7 +1438,7 @@ ApplicationWindow {
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
                                         Drag.active: crowMa.drag.active
-                                        Drag.onDragFinished: (action) => { crowDragProxy.x = 0; crowDragProxy.y = 0 }
+                                        Drag.onDragFinished: (action) => { crowDragProxy.x = 0; crowDragProxy.y = 0; fm.dragFinished(crowDragProxy.uris, action) }
                                     }
                                     MouseArea {
                                         id: crowMa
@@ -1995,6 +1995,12 @@ ApplicationWindow {
             text: win.menuPaths.length > 1 ? "Open in New Tabs" : "Open in New Tab"
             visible: win.menuEntry.isDir === true && win.menuPaths.length <= 10
             onTriggered: win.menuPaths.forEach(p => fm.openTab(p, false))
+        }
+        GMenuItem {
+            glyph: Ic.newTab
+            text: "Open in New Window"
+            visible: win.menuEntry.isDir === true && win.menuPaths.length === 1
+            onTriggered: fm.openInNewWindow(win.menuPath)
         }
         GMenu {
             id: owSub

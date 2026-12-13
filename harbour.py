@@ -2143,6 +2143,22 @@ JOB_ROLES = ["jobId", "kind", "heading", "subtitle", "file", "progress", "detail
              "speedText", "timeLeft", "itemsLeft"]
 
 
+class _DragWatch(QObject):
+    """Notes when a drag leaves the window altogether (QML's drop areas only see the inside)."""
+    def __init__(self, backend):
+        super().__init__(backend)
+        self.b = backend
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        t = ev.type()
+        if t == QEvent.Type.DragLeave:
+            self.b._drag_outside = True
+        elif t in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            self.b._drag_outside = False
+        return False
+
+
 class _JobViewReceiver(QObject):
     """Takes KDE's Stop / Pause / Resume buttons (on the progress notification) back to the job."""
     def __init__(self, backend, job_id):
@@ -3461,6 +3477,29 @@ class Backend(QObject):
             if i < self._tab:
                 self._tab -= 1
             self.tabsChanged.emit()
+
+    @Slot(str)
+    def openInNewWindow(self, path):
+        """Open a folder in a window of its own, near the mouse pointer."""
+        from PySide6.QtGui import QCursor
+        p = QCursor.pos()
+        args = ["--new-window", "--secondary", f"--pos={p.x()},{p.y()}"] + ([path] if path else [])
+        if os.environ.get("HARBOUR_TEAROFF_DRYRUN"):
+            self._tearoff_args = args
+        else:
+            QProcess.startDetached(*self_command(args))
+
+    @Slot(str, int)
+    def dragFinished(self, uris, action):
+        """A drag of files from this window ended. One folder dropped outside every window (where
+        nothing took it) opens in a new window, like dragging a tab out."""
+        outside = getattr(self, "_drag_outside", False)
+        self._drag_outside = False
+        if action != 0 or not outside:          # 0 = Qt.IgnoreAction: nobody accepted it
+            return
+        paths = [QUrl(u.strip()).toLocalFile() for u in str(uris).splitlines() if u.strip()]
+        if len(paths) == 1 and os.path.isdir(paths[0]):
+            self.openInNewWindow(np(paths[0]))
 
     @Slot(int, result=str)
     def tabPath(self, i):
@@ -6841,6 +6880,25 @@ def run_selftest(app, engine, backend):
             check(backend.tabs[0]["path"] == fa and backend.currentTab == 0 and backend.location == fa,
                   f"accept a tab from another window: {backend.tabs}")
             backend.closeTab(0)
+            # a folder dragged out of the window and dropped where nothing takes it opens in a new window
+            from PySide6.QtGui import QDragLeaveEvent
+            QGuiApplication.sendEvent(root, QDragLeaveEvent())
+            check(getattr(backend, "_drag_outside", False), "the window didn't notice the drag leaving")
+            os.environ["HARBOUR_TEAROFF_DRYRUN"] = "1"
+            try:
+                backend._tearoff_args = []
+                backend.dragFinished(QUrl.fromLocalFile(fa).toString() + "\r\n", 2)       # copied somewhere: no window
+                check(not backend._tearoff_args, "a new window opened for a drop that was taken")
+                backend._drag_outside = True
+                backend.dragFinished(QUrl.fromLocalFile(fa).toString() + "\r\n", 0)
+                check("--secondary" in backend._tearoff_args and fa in backend._tearoff_args,
+                      f"folder dragged out: {backend._tearoff_args}")
+                backend._tearoff_args = []
+                backend._drag_outside = False
+                backend.dragFinished(QUrl.fromLocalFile(fa).toString(), 0)                  # let go inside the window
+                check(not backend._tearoff_args, "a new window opened for a drag that stayed inside")
+            finally:
+                os.environ.pop("HARBOUR_TEAROFF_DRYRUN", None)
             # a real torn-off window: starts beside this one (not handed over to it) and closes cleanly
             prog_, args_ = self_command(["--new-window", "--secondary", "--pos=200,200", fa])
             env = dict(os.environ, HARBOUR_EXIT_AFTER="2500", QT_QPA_PLATFORM="offscreen")
@@ -7499,6 +7557,8 @@ def main():
     if engine.rootObjects():
         win = engine.rootObjects()[0]
         backend.window = win
+        backend._drag_watch = _DragWatch(backend)
+        win.installEventFilter(backend._drag_watch)
         if pos and backend.secondary:     # put the new window where the tab was dropped (not on Wayland)
             try:
                 px, py = (int(v) for v in pos.split(","))

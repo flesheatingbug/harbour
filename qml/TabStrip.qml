@@ -37,6 +37,10 @@ Item {
             var i = tearProxy.index
             tearProxy.index = -1
             if (i < 0 || i >= strip.count) return
+            if (strip.count < 2) {                                      // a window's only tab: it stays here too
+                if (action === Qt.IgnoreAction) fm.openInNewWindow(fm.tabPath(i))
+                return
+            }
             if (action === Qt.MoveAction) fm.closeTab(i)               // another window took it
             else if (action === Qt.IgnoreAction) {                     // dropped outside any tab bar
                 var p = fm.cursorPos()
@@ -146,10 +150,11 @@ Item {
                                 if (m.button === Qt.LeftButton) { pressX = m.x; wasCurrent = tab.current; fm.switchTab(tab.index) }
                             }
                             onPositionChanged: (m) => {
-                                if (!(m.buttons & Qt.LeftButton) || strip.count < 2 || tearProxy.index >= 0) return
+                                if (!(m.buttons & Qt.LeftButton) || tearProxy.index >= 0) return
                                 // pulled well above or below the bar: it becomes a tab you can drop elsewhere
                                 var sp = mapToItem(strip, m.x, m.y)
                                 if (sp.y < -28 || sp.y > strip.height + 28) { strip.startTearOff(tab, tab.index); return }
+                                if (strip.count < 2) return
                                 if (strip.dragFrom < 0 && Math.abs(m.x - pressX) < 8) return
                                 strip.dragFrom = tab.index
                                 var x = mapToItem(tabRow, m.x, 0).x
