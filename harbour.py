@@ -2563,11 +2563,30 @@ class PdfThumbProvider(QQuickImageProvider):
         return img
 
 
+def _pdftoppm_first_page(path, width):
+    from PySide6.QtGui import QImage
+    if not shutil.which("pdftoppm"):
+        return QImage()
+    d = tempfile.mkdtemp(prefix="harbour-thumb-")
+    try:
+        subprocess.run(["pdftoppm", "-png", "-f", "1", "-l", "1", "-singlefile", "-scale-to-x", str(int(width)),
+                        "-scale-to-y", "-1", path, os.path.join(d, "p")], capture_output=True, timeout=20,
+                       stdin=subprocess.DEVNULL)
+        return QImage(os.path.join(d, "p.png"))
+    except Exception:
+        return QImage()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def pdf_first_page(path, width):
     """Render page 1 of a PDF on white, `width` pixels wide (QtPdf)."""
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtCore import QSize
-    from PySide6.QtPdf import QPdfDocument
+    try:
+        from PySide6.QtPdf import QPdfDocument
+    except ImportError:                            # Arch's pyside6 has QtPdf only with qt6-webengine
+        return _pdftoppm_first_page(path, width)
     doc = QPdfDocument()
     try:
         doc.load(path)
@@ -7849,8 +7868,12 @@ def run_selftest(app, engine, backend):
             print("compressed: " + ", ".join(fmts), file=sys.stderr)
 
         def check_pdf_tools():
-            from PySide6.QtTest import QTest
-            from PySide6.QtCore import QObject as _QO
+            from PySide6.QtCore import QObject as _QO, QEvent as _QE
+            from PySide6.QtGui import QKeyEvent
+
+            def key(k, mods):                      # QtTest isn't in the Windows build
+                for t in (_QE.Type.KeyPress, _QE.Type.KeyRelease):
+                    QGuiApplication.sendEvent(root, QKeyEvent(t, k, mods))
             import logging
             from pypdf import PdfReader
             logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -7900,7 +7923,7 @@ def run_selftest(app, engine, backend):
             root.requestActivate()
             QMetaObject.invokeMethod(root, "focusFiles")
             spin(100)
-            QTest.keyClick(root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            key(Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
             for _ in range(500):
                 spin(20)
                 if not backend._jobs and any(n.startswith("notes (merged)") or n.startswith("scan (merged)")
@@ -7925,7 +7948,7 @@ def run_selftest(app, engine, backend):
                 check(cap is not None, "no shortcut box")
                 cap.forceActiveFocus()
                 spin(100)
-                QTest.keyClick(root, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+                key(Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
                 spin(200)
                 check(backend.state["cfg"]["shortcuts"].get("compressZip") == "Ctrl+Alt+K",
                       f"captured {backend.state['cfg']['shortcuts']}")

@@ -76,7 +76,7 @@ jobs:
                   "QtQuick\Controls\Fusion","QtQuick\Controls\FluentWinUI3","QtQuick\Controls\iOS","QtQuick\Controls\macOS"
           foreach ($d in $dirs) { if (Test-Path "$q\$d") { Remove-Item -Recurse -Force "$q\$d" } }
           $files = "Qt6WebEngine*","QtWebEngineProcess*","qtwebengine*","Qt63D*","Qt6Quick3D*","Qt6Multimedia*",
-                   "avcodec*","avformat*","avutil*","swresample*","swscale*","Qt6Pdf*","Qt6Charts*",
+                   "avcodec*","avformat*","avutil*","swresample*","swscale*","Qt6Charts*",
                    "Qt6DataVisualization*","Qt6Graphs*","Qt6Location*","Qt6Positioning*","Qt6Sensors*","Qt6Test*",
                    "Qt6RemoteObjects*","Qt6Scxml*","Qt6TextToSpeech*","Qt6VirtualKeyboard*","Qt6SpatialAudio*",
                    "Qt6WebChannel*","Qt6WebSockets*","Qt6WebView*","Qt6Designer*","Qt6Help*","Qt6Bluetooth*","Qt6Nfc*",
