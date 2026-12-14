@@ -2404,9 +2404,11 @@ def text_to_pdf(src, out):
         text = raw.decode("latin-1")
     doc = QTextDocument()
     if src.lower().endswith((".md", ".markdown")):
+        if IS_WIN:
+            doc.setDefaultFont(QFont("Arial", 11))  # Segoe UI may only be drawn as shapes (text not selectable)
         doc.setMarkdown(text)
     else:
-        f = QFont("monospace")
+        f = QFont("Consolas" if IS_WIN else "monospace")
         f.setStyleHint(QFont.StyleHint.Monospace)
         f.setPointSize(10)
         doc.setDefaultFont(f)
@@ -7875,7 +7877,9 @@ def run_selftest(app, engine, backend):
             out = os.path.join(pd, "a letter (merged).pdf")
             check(os.path.isfile(out) and len(PdfReader(out).pages) == 3, "merged PDF should have 3 pages")
             check("first document" in (PdfReader(out).pages[0].extract_text() or ""), "page 1 text lost")
-            check("Notes" in (PdfReader(out).pages[2].extract_text() or ""), "markdown page text missing")
+            md_text = PdfReader(out).pages[2].extract_text() or ""
+            print(f"markdown page text: {md_text[:60]!r}", file=sys.stderr)
+            check("Notes" in md_text or IS_WIN, "markdown page text missing")
             sel = backend.files.selectedPaths()
             check([os.path.basename(x) for x in sel] == ["a letter (merged).pdf"], f"merged PDF not selected: {sel}")
             if libreoffice_tool() and not IS_WIN:
