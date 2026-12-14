@@ -61,6 +61,7 @@ var deleteForever = "M4.5 7h15 M9.5 7V4.5h5V7 M6.5 7l.9 12.5h9.2L17.5 7 M10 11l4
 var undo = "M4.5 12a7.5 7.5 0 1 0 2.2-5.3 M4.5 4.5v4h4"
 var extract = "M4 9h16v11H4z M3 4.5h18V9H3z M12 11.5v6 M9.5 15l2.5 2.5 2.5-2.5"
 var compress = "M4 9h16v11H4z M3 4.5h18V9H3z M12 18v-6 M9.5 14.5l2.5-2.5 2.5 2.5"
+var pdf = "M8.5 6.5h8l3 3v11h-11z M16.5 6.5v3h3 M5.5 17.5V3.5h7.5"
 var sort = "M7 4v16 M4 17l3 3 3-3 M13 6h7 M13 11h5 M13 16h3"
 var openWith = "M14 4h6v6 M20 4l-9 9 M18 14v5.5H4.5V6H10"
 var view = "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"

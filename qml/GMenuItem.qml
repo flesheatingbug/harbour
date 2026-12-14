@@ -8,17 +8,28 @@ MenuItem {
     property string glyph: subMenu && subMenu.glyph !== undefined ? subMenu.glyph : ""
     property string themeIcon: ""
     property bool danger: false
+    property string keys: ""               // a keyboard shortcut shown on the right
     implicitWidth: 250
     implicitHeight: visible ? 34 : 0
     height: visible ? implicitHeight : 0
     contentItem: Text {
         leftPadding: 30
-        rightPadding: mi.checkable ? 34 : 18
+        rightPadding: (mi.checkable ? 34 : 18) + (mi.keys !== "" ? keyText.implicitWidth + 14 : 0)
         text: mi.text
         color: !mi.enabled ? mi.t.dim : (mi.danger ? mi.t.danger : mi.t.text)
         font.pixelSize: 14
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+    }
+    Text {
+        id: keyText
+        visible: mi.keys !== ""
+        text: mi.keys
+        color: mi.t.dim
+        font.pixelSize: 12
+        anchors.right: parent.right
+        anchors.rightMargin: 16
+        anchors.verticalCenter: parent.verticalCenter
     }
     Glyph {
         visible: mi.glyph !== "" && mi.themeIcon === ""

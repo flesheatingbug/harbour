@@ -144,6 +144,7 @@ DEFAULT_CFG = {
     "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
     "useKioTransfers": False,
     "transferEngineV2": True,
+    "shortcuts": {"mergePdf": "Ctrl+Shift+Z"},   # your own keys for commands (Settings › Shortcuts)
 }
 REMOTE_SCHEMES = ("smb", "sftp", "ftp", "ftps", "webdav", "webdavs", "nfs", "fish", "mtp", "afc")
 REMOTE_RE = re.compile(r"^(%s)://" % "|".join(REMOTE_SCHEMES), re.I)
@@ -2297,11 +2298,302 @@ class IconProvider(QQuickImageProvider):
         return pm
 
 
+# ----------------------------------------------------------------- merge / convert to PDF
+PDF_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".jfif")
+PDF_TEXT_EXTS = (".txt", ".md", ".markdown", ".log", ".csv")
+PDF_OFFICE_EXTS = (".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".odp", ".wpd", ".pages")
+_OFFICE_APP = {".doc": "word", ".docx": "word", ".odt": "word", ".rtf": "word", ".wpd": "word",
+               ".xls": "excel", ".xlsx": "excel", ".ods": "excel", ".ppt": "powerpoint", ".pptx": "powerpoint",
+               ".odp": "powerpoint"}
+
+
+def libreoffice_tool():
+    for name in ("soffice", "libreoffice"):
+        p = shutil.which(name)
+        if p:
+            return p
+    if IS_WIN:
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+            p = os.path.join(base, "LibreOffice", "program", "soffice.exe")
+            if os.path.isfile(p):
+                return p
+    return ""
+
+
+_MS_OFFICE = {}
+
+
+def ms_office_apps():
+    """Which Microsoft Office apps are installed (Windows), from their COM registrations."""
+    if not IS_WIN:
+        return set()
+    if "apps" not in _MS_OFFICE:
+        found = set()
+        try:
+            import winreg
+            for app, progid in (("word", "Word.Application"), ("excel", "Excel.Application"),
+                                ("powerpoint", "PowerPoint.Application")):
+                try:
+                    winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + r"\CLSID"))
+                    found.add(app)
+                except OSError:
+                    pass
+        except Exception:
+            pass
+        _MS_OFFICE["apps"] = found
+    return _MS_OFFICE["apps"]
+
+
+def pdf_kind(path):
+    """How a file can go into a PDF: 'pdf', 'image', 'text', 'office', or '' if it can't."""
+    if os.path.isdir(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pdf":
+        return "pdf"
+    if ext in PDF_IMAGE_EXTS:
+        return "image"
+    if ext in PDF_TEXT_EXTS:
+        return "text"
+    if ext in PDF_OFFICE_EXTS and (libreoffice_tool() or _OFFICE_APP.get(ext) in ms_office_apps()):
+        return "office"
+    return ""
+
+
+def _pdf_writer(path, w_pt, h_pt):
+    from PySide6.QtGui import QPageSize, QPageLayout, QPdfWriter
+    from PySide6.QtCore import QMarginsF, QSizeF
+    wr = QPdfWriter(path)
+    wr.setResolution(300)
+    wr.setPageSize(QPageSize(QSizeF(w_pt, h_pt), QPageSize.Unit.Point, "", QPageSize.SizeMatchPolicy.ExactMatch))
+    wr.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout.Unit.Point)
+    wr.setCreator("Harbour")
+    return wr
+
+
+def image_to_pdf(src, out):
+    """One image as one A4 page (turned to suit the picture), filling the page width."""
+    from PySide6.QtGui import QImageReader, QPainter
+    from PySide6.QtCore import QRectF
+    rd = QImageReader(src)
+    rd.setAutoTransform(True)                      # phone photos: honour the EXIF rotation
+    img = rd.read()
+    if img.isNull():
+        raise RuntimeError("couldn't read the picture")
+    w_pt, h_pt = (595.0, 842.0) if img.height() >= img.width() else (842.0, 595.0)
+    wr = _pdf_writer(out, w_pt, h_pt)
+    p = QPainter(wr)
+    try:
+        pw, ph = wr.width(), wr.height()
+        s = min(pw / img.width(), ph / img.height())
+        w, h = img.width() * s, img.height() * s
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawImage(QRectF((pw - w) / 2, (ph - h) / 2, w, h), img)
+    finally:
+        p.end()
+
+
+def text_to_pdf(src, out):
+    from PySide6.QtGui import QTextDocument, QFont, QPageLayout, QPageSize
+    from PySide6.QtCore import QMarginsF
+    raw = open(src, "rb").read()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    doc = QTextDocument()
+    if src.lower().endswith((".md", ".markdown")):
+        doc.setMarkdown(text)
+    else:
+        f = QFont("monospace")
+        f.setStyleHint(QFont.StyleHint.Monospace)
+        f.setPointSize(10)
+        doc.setDefaultFont(f)
+        doc.setPlainText(text)
+    wr = _pdf_writer(out, 595.0, 842.0)
+    wr.setPageMargins(QMarginsF(48, 48, 48, 48), QPageLayout.Unit.Point)
+    doc.print_(wr) if hasattr(doc, "print_") else doc.print(wr)
+
+
+_PS_OFFICE = r"""
+$ErrorActionPreference = 'Stop'
+$src = $args[0]; $out = $args[1]; $app = $args[2]
+if ($app -eq 'word') {
+  $o = New-Object -ComObject Word.Application; $o.Visible = $false; $o.DisplayAlerts = 0
+  try { $d = $o.Documents.Open($src, $false, $true); $d.ExportAsFixedFormat($out, 17); $d.Close($false) } finally { $o.Quit() }
+} elseif ($app -eq 'excel') {
+  $o = New-Object -ComObject Excel.Application; $o.Visible = $false; $o.DisplayAlerts = $false
+  try { $d = $o.Workbooks.Open($src, 0, $true); $d.ExportAsFixedFormat(0, $out); $d.Close($false) } finally { $o.Quit() }
+} else {
+  $o = New-Object -ComObject PowerPoint.Application
+  try { $d = $o.Presentations.Open($src, -1, 0, 0); $d.SaveAs($out, 32); $d.Close() } finally { $o.Quit() }
+}
+"""
+
+
+def office_to_pdf(src, out_dir, procs):
+    """A document through LibreOffice (headless), or Microsoft Office on Windows. Returns the PDF path."""
+    ext = os.path.splitext(src)[1].lower()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    lo = libreoffice_tool()
+    if IS_WIN and _OFFICE_APP.get(ext) in ms_office_apps():
+        out = os.path.join(out_dir, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+               "& {" + _PS_OFFICE + "}", os.path.abspath(src), out, _OFFICE_APP[ext]]
+    elif lo:
+        out = os.path.join(out_dir, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+        # its own profile, so it works even while LibreOffice is open on the desktop
+        prof = QUrl.fromLocalFile(os.path.join(out_dir, "lo-profile")).toString()
+        cmd = [lo, "-env:UserInstallation=" + prof, "--headless", "--norestore", "--convert-to", "pdf",
+               "--outdir", out_dir, os.path.abspath(src)]
+    else:
+        raise RuntimeError("install LibreOffice to turn documents into PDF")
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         creationflags=flags)
+    procs.append(p)
+    try:
+        msg = p.communicate(timeout=300)[0].decode(errors="replace").strip()
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise RuntimeError("timed out converting the document")
+    finally:
+        procs.remove(p)
+    if not os.path.isfile(out):
+        raise RuntimeError((msg.splitlines() or ["couldn't convert the document"])[-1][:200])
+    return out
+
+
+def merge_to_pdf(paths, dest, step, stop, procs):
+    """Make one PDF at `dest` from PDFs, pictures, text and office documents, in the given order.
+    step(i, name) is called before each file; stop() returning True cancels. Returns (pages, skipped)."""
+    import logging
+    from pypdf import PdfReader, PdfWriter
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
+    tmp = tempfile.mkdtemp(prefix="harbour-pdf-")
+    writer, skipped = PdfWriter(), []
+    try:
+        for i, src in enumerate(paths):
+            if stop():
+                raise Cancelled()
+            step(i, os.path.basename(src))
+            kind = pdf_kind(src)
+            try:
+                if kind == "pdf":
+                    part = src
+                elif kind == "image":
+                    part = os.path.join(tmp, f"{i}.pdf")
+                    image_to_pdf(src, part)
+                elif kind == "text":
+                    part = os.path.join(tmp, f"{i}.pdf")
+                    text_to_pdf(src, part)
+                elif kind == "office":
+                    d = os.path.join(tmp, str(i))
+                    os.makedirs(d)
+                    part = office_to_pdf(src, d, procs)
+                else:
+                    skipped.append(os.path.basename(src))
+                    continue
+                if stop():
+                    raise Cancelled()
+                rd = PdfReader(part)
+                if rd.is_encrypted:
+                    try:
+                        rd.decrypt("")
+                    except Exception:
+                        raise RuntimeError("it's password protected")
+                writer.append(rd)
+            except Cancelled:
+                raise
+            except Exception as ex:
+                raise RuntimeError(f"{os.path.basename(src)}: {getattr(ex, 'strerror', None) or ex}")
+        if not writer.pages:
+            raise RuntimeError("nothing could be put in a PDF")
+        part = dest + ".harbour-part"
+        with open(part, "wb") as f:
+            writer.write(f)
+        os.replace(part, dest)
+        return len(writer.pages), skipped
+    except BaseException:
+        for p in (dest + ".harbour-part",):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        raise
+    finally:
+        writer.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def merged_pdf_target(paths):
+    paths = [os.path.abspath(p) for p in paths]
+    parent = os.path.dirname(paths[0])
+    stem = os.path.splitext(os.path.basename(paths[0]))[0]
+    name = stem if len(paths) == 1 else stem + " (merged)"
+    cand, i = os.path.join(parent, name + ".pdf"), 1
+    while os.path.lexists(cand):
+        cand = os.path.join(parent, f"{name} ({i}).pdf")
+        i += 1
+    return cand
+
+
+class PdfThumbProvider(QQuickImageProvider):
+    """First page of a PDF as a picture, for thumbnails (image://pdfthumb/<base64 path>?v=...)."""
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Image,
+                         QQuickImageProvider.Flag.ForceAsynchronousImageLoading)
+
+    def requestImage(self, id_, size, requestedSize):
+        from PySide6.QtGui import QImage
+        img = QImage()
+        try:
+            path = base64.urlsafe_b64decode(id_.split("?")[0].encode()).decode()
+            w = requestedSize.width() if requestedSize.width() > 0 else 256
+            img = pdf_first_page(path, w)
+        except Exception:
+            img = QImage()
+        try:
+            size.setWidth(img.width())
+            size.setHeight(img.height())
+        except Exception:
+            pass
+        return img
+
+
+def pdf_first_page(path, width):
+    """Render page 1 of a PDF on white, `width` pixels wide (QtPdf)."""
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtCore import QSize
+    from PySide6.QtPdf import QPdfDocument
+    doc = QPdfDocument()
+    try:
+        doc.load(path)
+        if doc.status() != QPdfDocument.Status.Ready or doc.pageCount() < 1:
+            return QImage()
+        pt = doc.pagePointSize(0)
+        if pt.width() <= 0:
+            return QImage()
+        w = max(16, int(width))
+        h = max(16, int(w * pt.height() / pt.width()))
+        page = doc.render(0, QSize(w, h))
+        if page.isNull():
+            return QImage()
+        out = QImage(page.size(), QImage.Format.Format_RGB32)
+        out.fill(0xFFFFFF)                         # PDFs render with a see-through background
+        p = QPainter(out)
+        p.drawImage(0, 0, page)
+        p.end()
+        return out
+    finally:
+        doc.close()
+
+
 # ----------------------------------------------------------------- model
 
 ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
-         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut", "foundIn"]
+         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut", "foundIn", "isPdf"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
 
 
@@ -2488,7 +2780,7 @@ class SystemProgress(QObject):
                            "value": proto(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_ulonglong)(vt[9]),
                            "state": proto(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(vt[10])}
             hwnd = ctypes.c_void_p(int(win.winId()))
-            jobs = [j for j in self.b._jobs.values() if j["kind"] in ("copy", "move", "extract", "compress", "delete", "trash")]
+            jobs = [j for j in self.b._jobs.values() if j["kind"] in ("copy", "move", "extract", "compress", "pdf", "delete", "trash")]
             if not jobs:
                 state = 0                                     # TBPF_NOPROGRESS
             elif all(j["paused_at"] for j in jobs):
@@ -3142,9 +3434,13 @@ class Backend(QObject):
             "isVideo": mime.startswith("video/"), "mime": mime, "mimeComment": comment,
             "origPath": "", "hidden": name.startswith(".") or bool(getattr(st, "st_file_attributes", 0) & 2),
             "isArchive": (not isdir) and archive_stem(name) is not None,
+            "isPdf": (not isdir) and suffix == "pdf" and st.st_size < (300 << 20),
         }
         # versioned URL so an edited image gets a fresh thumbnail instead of the cached one
         entry["thumb"] = entry["url"] + "?v=" + str(st.st_mtime_ns) if entry["isImage"] else ""
+        if entry["isPdf"]:
+            entry["thumb"] = ("image://pdfthumb/" + base64.urlsafe_b64encode(path.encode()).decode()
+                              + "?v=" + str(st.st_mtime_ns))
         if IS_WIN and not isdir:
             # Windows has no icon theme: ask the shell for the file's own icon
             entry["iconName"] = "path:" + base64.urlsafe_b64encode(path.encode()).decode()
@@ -4505,7 +4801,7 @@ class Backend(QObject):
         what = os.path.basename(job["srcs"][0].rstrip("/")) if n == 1 else f"{n} items"
         dest = job.get("dest") or ""
         to = ""
-        if job["kind"] in ("copy", "move", "restore_to", "link", "compress") and dest and is_local(dest):
+        if job["kind"] in ("copy", "move", "restore_to", "link", "compress", "pdf") and dest and is_local(dest):
             to = "to “" + (os.path.basename(dest.rstrip("/")) or dest) + "”"
         src_dir = os.path.basename(os.path.dirname(job["srcs"][0].rstrip("/"))) if job["srcs"] else ""
         frm = f"from “{src_dir}” " if src_dir and job["kind"] in ("copy", "move") else ""
@@ -4534,7 +4830,7 @@ class Backend(QObject):
                 "subtitle": (frm + to).strip(), "file": job["name"],
                 "progress": frac, "detail": self._job_detail(job),
                 "paused": bool(job["paused_at"]), "cancelling": bool(job.get("cancelling")),
-                "canPause": job.get("kio_pid") is None, "quick": job["kind"] not in ("copy", "move", "extract", "compress"),
+                "canPause": job.get("kio_pid") is None, "quick": job["kind"] not in ("copy", "move", "extract", "compress", "pdf"),
                 "waiting": bool(job.get("waiting")),
                 "verbText": job["verb"], "what": what,
                 "fromName": src_dir if job["kind"] in ("copy", "move") else "",
@@ -4573,7 +4869,7 @@ class Backend(QObject):
         self._job_seq += 1
         verb = {"copy": "Copying", "move": "Moving", "delete": "Deleting", "trash": f"Moving to {TRASH_NAME}:",
                 "restore": "Restoring", "restore_to": "Restoring", "link": "Linking", "extract": "Extracting",
-                "compress": "Compressing"}.get(kind, "Working on")
+                "compress": "Compressing", "pdf": "Making a PDF of"}.get(kind, "Working on")
         run = threading.Event()
         run.set()
         job = {"id": self._job_seq, "kind": kind, "verb": verb, "srcs": list(srcs), "dest": dest,
@@ -4619,6 +4915,11 @@ class Backend(QObject):
         job["cancel"] = True
         job["cancelling"] = True
         job["run"].set()                     # a paused job wakes up to stop
+        for p in list(job.get("procs") or []):   # a document being converted to PDF
+            try:
+                p.kill()
+            except Exception:
+                pass
         if job.get("kio_pid"):
             try:
                 os.kill(job["kio_pid"], signal.SIGTERM)    # KDE aborts the job when its client goes
@@ -4683,6 +4984,9 @@ class Backend(QObject):
             job["prog"] = prog
         if kind == "compress":
             self._compress_worker(srcs, dest, job, finish, stop)
+            return
+        if kind == "pdf":
+            self._pdf_worker(srcs, dest, job, finish, stop)
             return
         total = len(srcs)
         for i, s in enumerate(srcs):
@@ -4793,6 +5097,33 @@ class Backend(QObject):
             return
         self._opProgress.emit(job["id"], 1.0)
         finish({"errors": [], "paths": [dest], "admin": []})
+
+    def _pdf_worker(self, srcs, dest, job, finish, stop):
+        procs = job.setdefault("procs", [])
+        n = len(srcs)
+
+        def step(i, name):
+            self._wait_if_paused(job)
+            self._opBytes.emit(job["id"], 0.0, 0.0, name)
+            self._opProgress.emit(job["id"], i / n)
+        def drop_placeholder():
+            try:
+                if os.path.getsize(dest) == 0:
+                    os.remove(dest)
+            except OSError:
+                pass
+        try:
+            pages, skipped = merge_to_pdf(srcs, dest, step, stop, procs)
+        except Cancelled:
+            drop_placeholder()
+            finish({"errors": [], "paths": [], "admin": [], "cancelled": True})
+            return
+        except Exception as ex:
+            drop_placeholder()
+            finish({"errors": [str(ex)], "paths": [], "admin": []})
+            return
+        self._opProgress.emit(job["id"], 1.0)
+        finish({"errors": [], "paths": [dest], "admin": [], "pages": pages, "skipped": skipped})
 
     # ---------------- name clashes during copy / move
     def _place(self, s, t, prog, move, copied):
@@ -5298,7 +5629,12 @@ class Backend(QObject):
                                   else f"Extracted {n} archives")
         if kind == "compress" and result["paths"]:
             self.infoMessage.emit("Compressed to “" + os.path.basename(result["paths"][-1]) + "”")
-        if kind in ("copy", "move", "link", "extract", "compress") and result["paths"]:
+        if kind == "pdf" and result["paths"]:
+            pg = result.get("pages", 0)
+            sk = result.get("skipped") or []
+            self.infoMessage.emit(f"Made “{os.path.basename(result['paths'][-1])}” ({pg} page{'s' if pg != 1 else ''})"
+                                  + (f" — skipped {len(sk)} that can't go in a PDF" if sk else ""))
+        if kind in ("copy", "move", "link", "extract", "compress", "pdf") and result["paths"]:
             self._select_new(result["paths"])
         if kind in ("restore", "restore_to") and result["paths"]:
             n = len(result["paths"])
@@ -5367,6 +5703,38 @@ class Backend(QObject):
             self.errorMessage.emit(f"Can't create {os.path.basename(dest)}: {ex.strerror or ex}")
             return
         self._start_op("compress", paths, dest)
+
+    @Slot("QVariantList")
+    def mergeToPdf(self, paths):
+        """Put the PDFs, pictures, text files and documents among `paths` into one new PDF."""
+        paths = [np(str(p)) for p in paths if p]
+        ok = [p for p in paths if is_local(p) and pdf_kind(p)]
+        if not ok:
+            self.errorMessage.emit("Select PDFs, pictures or documents to put in a PDF")
+            return
+        if len(ok) == 1 and pdf_kind(ok[0]) == "pdf":
+            self.errorMessage.emit("Select two or more files to merge into one PDF")
+            return
+        dest = merged_pdf_target(ok)
+        if not os.access(os.path.dirname(dest), os.W_OK):
+            self.errorMessage.emit("No permission to write in " + os.path.dirname(dest))
+            return
+        try:
+            open(dest, "xb").close()               # claim the name
+        except OSError as ex:
+            self.errorMessage.emit(f"Can't create {os.path.basename(dest)}: {ex.strerror or ex}")
+            return
+        self._start_op("pdf", ok, dest)
+
+    @Slot("QVariantList", result=int)
+    def pdfCount(self, paths):
+        """How many of these can go into a PDF (for the right-click menu)."""
+        return sum(1 for p in paths if p and is_local(str(p)) and pdf_kind(np(str(p))))
+
+    @Slot("QVariantList", result=str)
+    def pdfName(self, paths):
+        ok = [np(str(p)) for p in paths if p and is_local(str(p)) and pdf_kind(np(str(p)))]
+        return os.path.basename(merged_pdf_target(ok)) if ok else ""
 
     @Slot("QVariantList", str, result=str)
     def compressName(self, paths, fmt):
@@ -5742,7 +6110,7 @@ class Backend(QObject):
         return {"name": name, "path": path, "url": "", "isDir": True, "size": 0, "sizeText": "",
                 "modified": 0, "modifiedText": "", "relTime": "", "iconName": icon, "isImage": False,
                 "isVideo": False, "mime": "inode/directory", "mimeComment": comment, "origPath": "",
-                "hidden": False, "isArchive": False, "thumb": ""}
+                "hidden": False, "isArchive": False, "thumb": "", "isPdf": False}
 
     def _remote_root_for(self, loc):
         for root in self._remote_roots:
@@ -5929,7 +6297,9 @@ class Backend(QObject):
         default = DEFAULT_CFG[key]
         if hasattr(value, "toVariant"):      # a JS array/object from QML arrives as QJSValue
             value = value.toVariant()
-        if isinstance(default, list):
+        if isinstance(default, dict):
+            value = {str(k): str(v or "") for k, v in dict(value or {}).items()}
+        elif isinstance(default, list):
             value = [str(x) for x in (value or [])]
         elif isinstance(default, bool):
             value = bool(value)
@@ -7476,6 +7846,89 @@ def run_selftest(app, engine, backend):
             check(not os.path.exists(os.path.join(croot, "huge.zip")), "stopped compress left a partial archive")
             print("compressed: " + ", ".join(fmts), file=sys.stderr)
 
+        def check_pdf_tools():
+            from PySide6.QtTest import QTest
+            from PySide6.QtCore import QObject as _QO
+            import logging
+            from pypdf import PdfReader
+            logging.getLogger("pypdf").setLevel(logging.ERROR)
+            pd = np(os.path.join(tmp, "pdfs"))
+            os.makedirs(pd)
+            write_pdf(os.path.join(pd, "a letter.pdf"), "first document")
+            shutil.copy(os.path.join(tmp, "photo.png"), os.path.join(pd, "scan.png"))
+            open(os.path.join(pd, "notes.md"), "w").write("# Notes\n\nSome *text* for the PDF.\n")
+            # a PDF gets a first-page thumbnail
+            pic = pdf_first_page(os.path.join(pd, "a letter.pdf"), 120)
+            check(not pic.isNull() and pic.width() == 120 and pic.height() == 40, f"pdf thumb {pic.width()}x{pic.height()}")
+            check(pic.pixelColor(2, 2).name() == "#ffffff", "pdf thumb not on white")
+            backend.navigate(pd)
+            spin(400)
+            e = [x for x in backend.files._all if x["name"] == "a letter.pdf"][0]
+            check(e["isPdf"] and e["thumb"].startswith("image://pdfthumb/"), f"pdf entry: {e['thumb']}")
+            three = [os.path.join(pd, n) for n in ("a letter.pdf", "scan.png", "notes.md")]
+            check(backend.pdfCount(three) == 3 and backend.pdfName(three) == "a letter (merged).pdf", backend.pdfName(three))
+            backend.mergeToPdf(three)
+            for _ in range(500):
+                spin(20)
+                if not backend._jobs:
+                    break
+            out = os.path.join(pd, "a letter (merged).pdf")
+            check(os.path.isfile(out) and len(PdfReader(out).pages) == 3, "merged PDF should have 3 pages")
+            check("first document" in (PdfReader(out).pages[0].extract_text() or ""), "page 1 text lost")
+            check("Notes" in (PdfReader(out).pages[2].extract_text() or ""), "markdown page text missing")
+            sel = backend.files.selectedPaths()
+            check([os.path.basename(x) for x in sel] == ["a letter (merged).pdf"], f"merged PDF not selected: {sel}")
+            if libreoffice_tool() and not IS_WIN:
+                open(os.path.join(pd, "memo.rtf"), "w").write(r"{\rtf1\ansi Hello from a memo.\par}")
+                backend.mergeToPdf([os.path.join(pd, "memo.rtf")])
+                for _ in range(1500):
+                    spin(20)
+                    if not backend._jobs:
+                        break
+                check("memo" in (PdfReader(os.path.join(pd, "memo.pdf")).pages[0].extract_text() or ""),
+                      "rtf via LibreOffice")
+            # your own shortcut: Ctrl+Shift+Z merges the selection
+            backend.setCfg("shortcuts", {"mergePdf": "Ctrl+Shift+Z"})
+            spin(200)
+            backend.files.selectPath(np(os.path.join(pd, "scan.png")))
+            backend.files.click([i for i, x in enumerate(backend.files._items) if x["name"] == "notes.md"][0], True, False)
+            spin(100)
+            root.requestActivate()
+            QMetaObject.invokeMethod(root, "focusFiles")
+            spin(100)
+            QTest.keyClick(root, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            for _ in range(500):
+                spin(20)
+                if not backend._jobs and any(n.startswith("notes (merged)") or n.startswith("scan (merged)")
+                                             for n in os.listdir(pd)):
+                    break
+            check(any(n.endswith("(merged).pdf") and not n.startswith("a letter") for n in os.listdir(pd)),
+                  f"Ctrl+Shift+Z didn't merge: {sorted(os.listdir(pd))}")
+            # set a shortcut in Settings by pressing it
+            dlg = root.findChild(_QO, "settingsDialog")
+            if dlg:
+                QMetaObject.invokeMethod(dlg, "openPage", Q_ARG("QVariant", 5))
+                spin(400)
+                def find_item(it, name):
+                    if it.objectName() == name:
+                        return it
+                    for ch in it.childItems():
+                        r = find_item(ch, name)
+                        if r is not None:
+                            return r
+                    return None
+                cap = find_item(root.contentItem(), "shortcut-compressZip")
+                check(cap is not None, "no shortcut box")
+                cap.forceActiveFocus()
+                spin(100)
+                QTest.keyClick(root, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+                spin(200)
+                check(backend.state["cfg"]["shortcuts"].get("compressZip") == "Ctrl+Alt+K",
+                      f"captured {backend.state['cfg']['shortcuts']}")
+                QMetaObject.invokeMethod(dlg, "close")
+                spin(300)
+            backend.setCfg("shortcuts", {"mergePdf": "Ctrl+Shift+Z"})
+
         def check_fit_column():
             from PySide6.QtCore import QObject as _QO
             long_name = "A really quite long file name that wont fit in a small window - final version 2.pdf"
@@ -7569,6 +8022,7 @@ def run_selftest(app, engine, backend):
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
             ("compress to zip / tar / 7z", check_compress),
+            ("merge into a PDF, PDF thumbnails, own shortcuts", check_pdf_tools),
             ("empty a Trash on another drive", check_other_drive_trash),
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
@@ -7842,6 +8296,7 @@ def make_window(start, secondary=False, pos=""):
     mark("folder")
     engine = QQmlApplicationEngine()
     engine.addImageProvider("icon", IconProvider())
+    engine.addImageProvider("pdfthumb", PdfThumbProvider())
     ctx = engine.rootContext()
     ctx.setContextProperty("fm", backend)
     ctx.setContextProperty("files", backend.files)

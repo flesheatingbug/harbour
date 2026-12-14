@@ -66,6 +66,8 @@ ApplicationWindow {
     property var menuDevice: ({})
     property int menuArchives: 0
     property string menuZip: ""          // what "Compress" would call the new .zip
+    property int menuPdfs: 0             // selected items that can go into a PDF
+    property string menuPdfName: ""
 
     Component.onCompleted: {
         keyCatcher.forceActiveFocus()
@@ -146,6 +148,9 @@ ApplicationWindow {
         owApps = menuPaths.length === 1 ? fm.appsFor(menuPath) : []
         menuArchives = fm.archiveCount(menuPaths)
         menuZip = Ic.isLocal(menuPath) && !fm.isTrash ? fm.compressName(menuPaths, "zip") : ""
+        menuPdfs = Ic.isLocal(menuPath) && !fm.isTrash ? fm.pdfCount(menuPaths) : 0
+        if (menuPdfs === 1 && /\.pdf$/i.test(menuPath)) menuPdfs = 0
+        menuPdfName = menuPdfs > 0 ? fm.pdfName(menuPaths) : ""
         menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
         ctxPaths = menuPaths
         ctxActions = Ic.isLocal(menuPath) && !fm.isTrash ? fm.contextActions(menuPaths) : []
@@ -318,6 +323,38 @@ ApplicationWindow {
         var info = Actions.find(id)
         return id === "back" ? "Back (Alt+Left)" : id === "forward" ? "Forward (Alt+Right)" : id === "up" ? "Up (Alt+Up)"
              : (info ? info.label.replace(/Trash/g, fm.trashName) : "")
+    }
+    // ---- your own keyboard shortcuts (Settings › Shortcuts), cfg.shortcuts = { command id: "Ctrl+Shift+Z" }
+    function shortcutOf(id) { var m = win.c.shortcuts || {}; return m[id] || "" }
+    function runCommand(id) {
+        var sel = files.selectedPaths()
+        switch (id) {
+        case "mergePdf": if (sel.length) fm.mergeToPdf(sel); break
+        case "compressZip": if (sel.length) fm.compressPaths(sel, "zip"); break
+        case "compress7z": if (sel.length) fm.compressPaths(sel, "7z"); break
+        case "extractHere": if (sel.length) fm.extractSelected("here"); break
+        case "copyPath": if (sel.length) fm.copyText(sel.join("\n")); break
+        case "rename": if (sel.length === 1 && !fm.isTrash) win.startRename(sel[0]); break
+        case "properties": if (sel.length) win.showProperties(sel[0]); break
+        case "star": if (sel.length) fm.toggleStarSelected(); break
+        case "newWindow": fm.openInNewWindow(fm.isRealDir ? fm.location : fm.homePath); break
+        case "newTab": fm.newTab(fm.isRealDir ? fm.location : ""); break
+        case "openWithDefault": if (sel.length) fm.openSelected(); break
+        default: runAction(id, null)
+        }
+    }
+    Item {
+        Repeater {
+            model: { var m = win.c.shortcuts || {}; return Object.keys(m).filter(k => m[k] !== "") }
+            delegate: Item {
+                required property string modelData
+                Shortcut {
+                    sequence: win.shortcutOf(modelData)
+                    enabled: !win.typing && !settingsDialog.visible
+                    onActivated: win.runCommand(modelData)
+                }
+            }
+        }
     }
     function runAction(id, btn) {
         switch (id) {
@@ -1006,6 +1043,7 @@ ApplicationWindow {
                                         url: model.thumb || model.url
                                         isDir: model.isDir
                                         isImage: model.isImage
+                                        isPdf: model.isPdf === true && grid.iconSize >= 40
                                         builtin: win.c.builtinFolders === true
                                         opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                     }
@@ -1647,7 +1685,7 @@ ApplicationWindow {
                                 radius: 12
                                 color: win.t.card
                                 FileIcon {
-                                    visible: !(detailsPane.d.isImage === true)
+                                    visible: !(detailsPane.d.isImage === true) && !(detailsPane.d.isPdf === true && pdfPrev.status === Image.Ready)
                                     anchors.centerIn: parent
                                     size: 128
                                     iconName: detailsPane.d.iconName || "text-x-generic"
@@ -1661,6 +1699,16 @@ ApplicationWindow {
                                     radius: 12
                                     source: detailsPane.d.isImage === true ? (detailsPane.d.thumb || detailsPane.d.url) : ""
                                     sourceSize: Qt.size(700, 480)
+                                }
+                                Image {                      // a PDF's first page
+                                    id: pdfPrev
+                                    visible: detailsPane.d.isPdf === true && status === Image.Ready
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    source: detailsPane.d.isPdf === true ? (detailsPane.d.thumb || "") : ""
+                                    sourceSize.width: 480
                                 }
                             }
 
@@ -2051,7 +2099,15 @@ ApplicationWindow {
             visible: win.menuZip !== ""
             glyph: Ic.compress
             text: "Compress to “" + win.menuZip + "”"
+            keys: win.shortcutOf("compressZip")
             onTriggered: fm.compressPaths(win.menuPaths, "zip")
+        }
+        GMenuItem {
+            visible: win.menuPdfs > 0
+            glyph: Ic.pdf
+            text: (win.menuPdfs > 1 ? "Merge into “" : "Convert to “") + win.menuPdfName + "”"
+            keys: win.shortcutOf("mergePdf")
+            onTriggered: fm.mergeToPdf(win.menuPaths)
         }
         GMenu {
             id: compressSub

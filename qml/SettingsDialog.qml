@@ -729,6 +729,78 @@ GDialog {
                         width: parent.width
                         spacing: 0
                         PageTitle { text: "Keyboard shortcuts" }
+                        GroupLabel { text: "Your shortcuts" }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 14
+                            Layout.bottomMargin: 6
+                            wrapMode: Text.WordWrap
+                            text: "Click a box and press the keys you want. Backspace clears it, Esc cancels."
+                            color: dlg.t.sub
+                            font.pixelSize: 13
+                        }
+                        Repeater {
+                            model: Actions.commands
+                            delegate: Rectangle {
+                                id: scRow
+                                required property var modelData
+                                readonly property string keys: (dlg.c.shortcuts || {})[modelData.id] || ""
+                                readonly property bool clash: keys !== "" && (Actions.builtin.indexOf(keys) >= 0
+                                    || Object.keys(dlg.c.shortcuts || {}).some(k => k !== modelData.id && dlg.c.shortcuts[k] === keys))
+                                Layout.fillWidth: true
+                                implicitHeight: 38
+                                radius: 6
+                                color: "transparent"
+                                Text {
+                                    x: 14; anchors.verticalCenter: parent.verticalCenter
+                                    text: scRow.modelData.label.replace(/Trash/g, fm.trashName)
+                                    color: fm.theme.text; font.pixelSize: 14
+                                }
+                                Text {
+                                    visible: scRow.clash
+                                    anchors.right: cap.left; anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Already used"
+                                    color: fm.theme.danger; font.pixelSize: 12
+                                }
+                                Rectangle {
+                                    id: cap
+                                    objectName: "shortcut-" + scRow.modelData.id
+                                    anchors.right: parent.right; anchors.rightMargin: 10
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    height: 28; width: Math.max(150, capText.implicitWidth + 24); radius: 6
+                                    color: fm.theme.field
+                                    border.width: cap.activeFocus ? 2 : 1
+                                    border.color: cap.activeFocus ? fm.theme.accent : (scRow.clash ? fm.theme.danger : fm.theme.border)
+                                    activeFocusOnTab: true
+                                    function store(seq) {
+                                        var m = Object.assign({}, dlg.c.shortcuts || {})
+                                        m[scRow.modelData.id] = seq
+                                        fm.setCfg("shortcuts", m)
+                                    }
+                                    Text {
+                                        id: capText
+                                        anchors.centerIn: parent
+                                        text: cap.activeFocus ? "Press keys…" : (scRow.keys || "Not set")
+                                        color: cap.activeFocus || scRow.keys === "" ? fm.theme.dim : fm.theme.text
+                                        font.pixelSize: 12; font.family: "monospace"
+                                    }
+                                    MouseArea { anchors.fill: parent; onClicked: cap.forceActiveFocus() }
+                                    Keys.onShortcutOverride: (ev) => { ev.accepted = true }
+                                    Keys.onPressed: (ev) => {
+                                        ev.accepted = true
+                                        if (ev.key === Qt.Key_Escape && ev.modifiers === Qt.NoModifier) { cap.focus = false; return }
+                                        if ((ev.key === Qt.Key_Backspace || ev.key === Qt.Key_Delete) && ev.modifiers === Qt.NoModifier) {
+                                            cap.store(""); cap.focus = false; return
+                                        }
+                                        var seq = Actions.sequenceFor(ev)
+                                        if (seq === "") return            // still holding modifiers
+                                        cap.store(seq)
+                                        cap.focus = false
+                                    }
+                                }
+                            }
+                        }
                         GroupLabel { text: "Navigation" }
                         KeyRow { label: "Back / Forward"; keys: "Alt+←  /  Alt+→" }
                         KeyRow { label: "Up one folder"; keys: "Alt+↑  or  Backspace" }
