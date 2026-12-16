@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.11.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -2245,6 +2245,82 @@ def strip_password(url):
 
 # ----------------------------------------------------------------- icons
 
+def _b64_path(s):
+    try:
+        return base64.urlsafe_b64decode(s.encode()).decode()
+    except Exception:
+        return ""
+
+
+def icon_fallbacks(name):
+    """Theme icon names to try, best first, for one of our icon names."""
+    if name.startswith(("folder", "user-")):
+        return [name, "folder"]
+    out = [name]
+    if name == "application-pdf":
+        out += ["application-x-pdf", "x-office-document"]
+    return out + ["text-x-generic", "unknown"]
+
+
+_VISIBLE = {}
+
+
+def visible_pixmap(pm):
+    """True if a pixmap has something to see (not null, not fully see-through)."""
+    if pm is None or pm.isNull():
+        return False
+    key = pm.cacheKey()
+    if key not in _VISIBLE:
+        img = pm.toImage().scaled(16, 16)
+        _VISIBLE[key] = not img.hasAlphaChannel() or any(
+            img.pixelColor(x, y).alpha() > 24 for y in range(16) for x in range(16))
+    return _VISIBLE[key]
+
+
+def drawn_file_icon(w, h, ext=""):
+    """A plain page with a folded corner (and a red band for PDFs), for when no icon is found."""
+    from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QFont
+    from PySide6.QtCore import QRectF
+    pm = QPixmap(w, h)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pw, ph = h * 0.74, h * 0.92
+    x0, y0 = (w - pw) / 2, (h - ph) / 2
+    fold = pw * 0.3
+    page = QPainterPath()
+    page.moveTo(x0, y0)
+    page.lineTo(x0 + pw - fold, y0)
+    page.lineTo(x0 + pw, y0 + fold)
+    page.lineTo(x0 + pw, y0 + ph)
+    page.lineTo(x0, y0 + ph)
+    page.closeSubpath()
+    p.setPen(QColor(0, 0, 0, 70))
+    p.setBrush(QColor("#f4f5f7"))
+    p.drawPath(page)
+    corner = QPainterPath()
+    corner.moveTo(x0 + pw - fold, y0)
+    corner.lineTo(x0 + pw - fold, y0 + fold)
+    corner.lineTo(x0 + pw, y0 + fold)
+    corner.closeSubpath()
+    p.setBrush(QColor("#c9ccd3"))
+    p.drawPath(corner)
+    if ext.lower() == "pdf":
+        band = QRectF(x0 - pw * 0.08, y0 + ph * 0.55, pw * 0.86, ph * 0.28)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#d93a2f"))
+        p.drawRoundedRect(band, ph * 0.04, ph * 0.04)
+        if h >= 20:
+            f = QFont()
+            f.setBold(True)
+            f.setPixelSize(max(6, int(ph * 0.2)))
+            p.setFont(f)
+            p.setPen(QColor("white"))
+            p.drawText(band, Qt.AlignmentFlag.AlignCenter, "PDF")
+    p.end()
+    return pm
+
+
 class IconProvider(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Pixmap)
@@ -2279,17 +2355,27 @@ class IconProvider(QQuickImageProvider):
             pm = self._win_icon(name).pixmap(w, h)
             ICON_STATS[0] += time.perf_counter() - t
             ICON_STATS[1] += 1
+            if not name.startswith(("drive", "network", "folder", "user-", "inode", "computer")) and not visible_pixmap(pm):
+                # the shell gave nothing (e.g. no app is set up for this type): draw a page instead
+                ext = os.path.splitext(_b64_path(name[5:]) if name.startswith("path:") else "")[1]
+                pm = drawn_file_icon(w, h, ext[1:])
             try:
                 size.setWidth(pm.width())
                 size.setHeight(pm.height())
             except Exception:
                 pass
             return pm
-        icon = QIcon.fromTheme(name)
-        if icon.isNull():
-            fallback = "folder" if name.startswith(("folder", "user-")) else "text-x-generic"
-            icon = QIcon.fromTheme(fallback)
-        pm = icon.pixmap(w, h)
+        pm = None
+        for cand in icon_fallbacks(name):
+            icon = QIcon.fromTheme(cand)
+            if icon.isNull():
+                continue
+            pm = icon.pixmap(w, h)
+            if visible_pixmap(pm):     # an icon theme can list an icon whose file draws nothing
+                break
+            pm = None
+        if pm is None:
+            pm = drawn_file_icon(w, h, "pdf" if name == "application-pdf" else "")
         try:
             size.setWidth(pm.width())
             size.setHeight(pm.height())
@@ -7890,6 +7976,20 @@ def run_selftest(app, engine, backend):
             spin(400)
             e = [x for x in backend.files._all if x["name"] == "a letter.pdf"][0]
             check(e["isPdf"] and e["thumb"].startswith("image://pdfthumb/"), f"pdf entry: {e['thumb']}")
+            # list and details views: never a blank icon for a PDF (thumbnail, theme icon or a drawn page)
+            from PySide6.QtCore import QSize as _QS
+            prov = IconProvider()
+            for nm in ("application-pdf", "no-such-icon-at-all"):
+                pm_ = prov.requestPixmap(nm, _QS(), _QS(26, 26))
+                check(visible_pixmap(pm_), f"blank icon for {nm}")
+            vm0 = backend.state["cfg"]["viewMode"]
+            for vm in ("list", "compact"):
+                backend.setCfg("viewMode", vm)
+                spin(600)
+                if os.environ.get("HARBOUR_SELFTEST_SHOT"):
+                    root.grabWindow().save(os.environ["HARBOUR_SELFTEST_SHOT"] + f"-pdf-{vm}.png")
+            backend.setCfg("viewMode", vm0)
+            spin(200)
             three = [os.path.join(pd, n) for n in ("a letter.pdf", "scan.png", "notes.md")]
             check(backend.pdfCount(three) == 3 and backend.pdfName(three) == "a letter (merged).pdf", backend.pdfName(three))
             backend.mergeToPdf(three)

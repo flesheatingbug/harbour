@@ -1303,7 +1303,7 @@ ApplicationWindow {
                                             width: list.colName
                                             height: parent.height
                                             FileIcon {
-                                                x: 8
+                                                x: 8 + Math.round((26 - width) / 2)   // a PDF page is narrower
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 size: 26
                                                 wide: false
@@ -1311,6 +1311,7 @@ ApplicationWindow {
                                                 url: model.thumb || model.url
                                                 isDir: model.isDir
                                                 isImage: model.isImage
+                                                isPdf: model.isPdf === true
                                                 builtin: win.c.builtinFolders === true
                                                 opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                             }
@@ -1448,7 +1449,7 @@ ApplicationWindow {
                                     border.color: crowDrop.containsDrag ? win.t.accent : "transparent"
                                     FileIcon {
                                         id: crowIcon
-                                        x: 6
+                                        x: 6 + Math.round((20 - width) / 2)
                                         anchors.verticalCenter: parent.verticalCenter
                                         size: 20
                                         wide: false
@@ -1456,6 +1457,7 @@ ApplicationWindow {
                                         url: model.thumb || model.url
                                         isDir: model.isDir
                                         isImage: model.isImage
+                                        isPdf: model.isPdf === true
                                         builtin: win.c.builtinFolders === true
                                         opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                     }
