@@ -13,6 +13,7 @@ Rectangle {
     property color dot: "transparent"
     property bool active: false
     property bool muted: false
+    property color glyphColor: "transparent"   // a colour the user picked for this place (none: the usual icon colour)
     property bool acceptDrops: false
     property string actionGlyph: ""
     property string actionTip: ""
@@ -43,7 +44,8 @@ Rectangle {
         size: 21
         x: 18
         anchors.verticalCenter: parent.verticalCenter
-        color: si.active ? "white" : si.t.icon
+        color: si.active ? "white" : (si.glyphColor.a > 0 ? si.glyphColor : si.t.icon)
+        stroke: si.glyphColor.a > 0 ? 2 : 1.7
     }
     FolderGlyph {
         visible: si.folderIcon

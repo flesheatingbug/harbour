@@ -211,7 +211,7 @@ ApplicationWindow {
         searchField.selectAll()
     }
     // click the bar / Ctrl+L: the current path, selected, ready to be typed over (or the search being edited)
-    function editLocation() { startAddr(fm.searchQuery !== "" ? fm.searchQuery : (fm.isRealDir ? fm.location : "")) }
+    function editLocation() { startAddr(fm.searchQuery !== "" ? fm.searchQuery : (fm.isRealDir ? fm.nativePath(fm.location) : "")) }
     // Ctrl+F: straight to searching
     function editSearch() { startAddr(fm.searchQuery); addrStart = "" }
     function clearSearch() { searchTimer.stop(); addrEditing = false; fm.search(""); keyCatcher.forceActiveFocus() }
@@ -619,6 +619,7 @@ ApplicationWindow {
                         }
                         TextField {
                             id: searchField
+                            objectName: "addressField"
                             visible: win.addrEditing
                             anchors.fill: parent
                             anchors.leftMargin: 40
@@ -819,6 +820,7 @@ ApplicationWindow {
                                     label: modelData.name
                                     glyph: Ic.placeGlyph(modelData.kind)
                                     muted: modelData.missing === true
+                                    glyphColor: modelData.color || "transparent"
                                     implicitHeight: 40
                                     acceptDrops: modelData.missing !== true
                                     active: fm.location === modelData.path && (modelData.kind !== "home" || fm.searchQuery === "")
@@ -2390,6 +2392,31 @@ ApplicationWindow {
             onTriggered: win.confirm(("Empty Trash?").replace(/Trash/g, fm.trashName), ("All items in the Trash will be permanently deleted.").replace(/Trash/g, fm.trashName), ("Empty Trash").replace(/Trash/g, fm.trashName), () => fm.emptyTrash())
         }
         GSep {}
+        GMenu {
+            id: placeColourSub
+            title: "Colour"
+            glyph: Ic.palette
+            GMenuItem {
+                text: "Default"
+                dot: win.t.icon
+                checkable: true
+                checked: !placeMenu.place.color
+                onTriggered: fm.setPlaceColor(placeMenu.place.path, "")
+            }
+            Instantiator {
+                model: fm.folderColours
+                delegate: GMenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    dot: modelData.color
+                    checkable: true
+                    checked: placeMenu.place.color === modelData.color
+                    onTriggered: fm.setPlaceColor(placeMenu.place.path, modelData.color)
+                }
+                onObjectAdded: (index, object) => placeColourSub.insertItem(index + 1, object)
+                onObjectRemoved: (index, object) => placeColourSub.removeItem(object)
+            }
+        }
         GMenuItem { glyph: Ic.rename; text: "Rename…"; onTriggered: { placeRenameDialog.path = placeMenu.place.path; placeRenameField.text = placeMenu.place.name; placeRenameDialog.open(); placeRenameField.forceActiveFocus(); placeRenameField.selectAll() } }
         GMenuItem { glyph: Ic.arrowUp2; text: "Move Up"; onTriggered: fm.movePin(placeMenu.place.path, -1) }
         GMenuItem { glyph: Ic.arrowDown2; text: "Move Down"; onTriggered: fm.movePin(placeMenu.place.path, 1) }
@@ -2805,7 +2832,7 @@ ApplicationWindow {
                 rowSpacing: 10
                 Layout.fillWidth: true
                 Text { text: "Location"; color: win.t.sub; font.pixelSize: 14 }
-                Text { text: propsDialog.info.fullPath || ""; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                Text { text: fm.nativePath(propsDialog.info.fullPath || ""); color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                 Text { text: "Size"; color: win.t.sub; font.pixelSize: 14 }
                 Text { text: propsDialog.sizeText; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                 Text { visible: propsDialog.info.isLink === true; text: "Points to"; color: win.t.sub; font.pixelSize: 14 }
