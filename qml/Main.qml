@@ -211,7 +211,12 @@ ApplicationWindow {
         searchField.selectAll()
     }
     // click the bar / Ctrl+L: the current path, selected, ready to be typed over (or the search being edited)
-    function editLocation() { startAddr(fm.searchQuery !== "" ? fm.searchQuery : (fm.isRealDir ? fm.nativePath(fm.location) : "")) }
+    // Already editing: leave what's typed alone. Places like Trash or Recent show their own address (trash:, recent:)
+    // instead of an empty box, and Enter takes you back there.
+    function editLocation() {
+        if (addrEditing) { searchField.forceActiveFocus(); return }
+        startAddr(fm.searchQuery !== "" ? fm.searchQuery : fm.nativePath(fm.location))
+    }
     // Ctrl+F: straight to searching
     function editSearch() { startAddr(fm.searchQuery); addrStart = "" }
     function clearSearch() { searchTimer.stop(); addrEditing = false; fm.search(""); keyCatcher.forceActiveFocus() }
@@ -648,7 +653,8 @@ ApplicationWindow {
                             }
                             Keys.onEscapePressed: { searchTimer.stop(); win.addrEditing = false; keyCatcher.forceActiveFocus() }
                             Keys.onDownPressed: { win.addrEditing = false; keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
-                            onActiveFocusChanged: if (!activeFocus) win.addrEditing = false
+                            // switching to another app keeps the bar as it is; clicking elsewhere in Harbour closes it
+                            onActiveFocusChanged: if (!activeFocus && win.active) win.addrEditing = false
                         }
                         Timer {
                             id: searchTimer
