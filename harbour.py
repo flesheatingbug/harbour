@@ -687,6 +687,291 @@ def win_shell_verbs(path, isdir):
     return out
 
 
+# What Harbour's own menu already does: left out of the Windows menu under More Options
+_WIN_MENU_SKIP_VERBS = {"open", "opennewwindow", "opennewtab", "opennewprocess", "explore", "openinharbour",
+                        "cut", "copy", "paste", "delete", "rename"}
+
+
+class WinShellMenu:
+    """The real Windows right-click menu for some items (IContextMenu, the one Explorer shows under
+    "Show more options"): shell extensions like 7-Zip, Send to, Open with, Copy as path, Give access to,
+    OneDrive ... Read into a flat list for More Options and run by name. Main (OLE) thread only."""
+
+    def __init__(self, paths, hwnd=0):
+        self._setup(hwnd)
+        try:
+            self._after_setup(self._ui_object(paths, "{000214E4-0000-0000-C000-000000000046}"))   # IContextMenu
+        except Exception:
+            self.close()
+            raise
+
+    def _setup(self, hwnd):
+        import ctypes
+        from ctypes import wintypes as wt
+        self.ct, self.wt = ctypes, wt
+        self.hwnd = hwnd or 0
+        self.cm = None
+        self.hmenu = None
+        self._pidls = []
+        self._keep = []
+        ole, shell = ctypes.OleDLL("ole32"), ctypes.windll.shell32
+        self.user = ctypes.windll.user32
+        self.user.CreatePopupMenu.restype = wt.HMENU
+        self.user.GetSubMenu.restype = wt.HMENU
+        self.user.GetSubMenu.argtypes = [wt.HMENU, ctypes.c_int]
+        self.user.GetMenuItemCount.argtypes = [wt.HMENU]
+        self.user.GetMenuItemInfoW.argtypes = [wt.HMENU, wt.UINT, wt.BOOL, ctypes.c_void_p]
+        self.user.DestroyMenu.argtypes = [wt.HMENU]
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+        def guid(text):
+            g = GUID()
+            ole.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(g))
+            return g
+        self._guid = guid
+        shell.SHParseDisplayName.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                                             ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
+        shell.SHBindToParent.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                                         ctypes.POINTER(ctypes.c_void_p)]
+
+    def _ui_object(self, paths, iid):
+        """IShellFolder::GetUIObjectOf for items in one folder: their menu, data object, ..."""
+        import ctypes
+        from ctypes import wintypes as wt
+        shell, guid = ctypes.windll.shell32, self._guid
+        folder, children = None, []
+        for p in paths:
+            full = ctypes.c_void_p()
+            if shell.SHParseDisplayName(p.replace("/", "\\"), None, ctypes.byref(full), 0, None) != 0 or not full.value:
+                raise OSError("can't find " + p)
+            self._pidls.append(full)
+            sf, last = ctypes.c_void_p(), ctypes.c_void_p()
+            if shell.SHBindToParent(full, ctypes.byref(guid("{000214E6-0000-0000-C000-000000000046}")),
+                                    ctypes.byref(sf), ctypes.byref(last)) != 0:
+                raise OSError("can't open the folder of " + p)
+            if folder is None:
+                folder = sf
+            else:
+                self._call(sf, 2, ctypes.c_ulong)          # Release: the first item's folder is used for all
+            children.append(last)
+        arr = (ctypes.c_void_p * len(children))(*[c.value for c in children])
+        cm = ctypes.c_void_p()
+        hr = self._call(folder, 10, ctypes.c_long, (wt.HWND, self.hwnd), (wt.UINT, len(children)), (ctypes.c_void_p, ctypes.cast(arr, ctypes.c_void_p)),
+                        (ctypes.c_void_p, ctypes.byref(guid(iid))),
+                        (ctypes.c_void_p, None), (ctypes.c_void_p, ctypes.byref(cm)))
+        self._call(folder, 2, ctypes.c_ulong)
+        if hr != 0 or not cm.value:
+            raise OSError(f"Windows has nothing for these items ({hr & 0xFFFFFFFF:#x})")
+        return cm
+
+    def _after_setup(self, cm):
+        import ctypes
+        from ctypes import wintypes as wt
+        guid = self._guid
+        self.cm = cm
+        self.cm2 = ctypes.c_void_p()            # IContextMenu3, or 2: fills in Send to / Open with
+        self.cm2_ver = 0
+        for ver, iid in ((3, "{BCFCE0A0-EC17-11d0-8D10-00A0C90F2719}"), (2, "{000214F4-0000-0000-C000-000000000046}")):
+            if self._call(cm, 0, ctypes.c_long, (ctypes.c_void_p, ctypes.byref(guid(iid))),
+                          (ctypes.c_void_p, ctypes.byref(self.cm2))) == 0 and self.cm2.value:
+                self.cm2_ver = ver
+                break
+        self.hmenu = self.user.CreatePopupMenu()
+        # CMF_EXTENDEDVERBS: everything, also what Shift+right-click adds
+        hr = self._call(cm, 3, ctypes.c_long, (wt.HMENU, self.hmenu), (wt.UINT, 0), (wt.UINT, 1), (wt.UINT, 0x7FFF),
+                        (wt.UINT, 0x100))
+        if hr < 0:
+            raise OSError(f"the Windows menu didn't build ({hr & 0xFFFFFFFF:#x})")
+
+    def _call(self, obj, index, restype, *args):
+        ct = self.ct
+        vt = ct.cast(ct.cast(obj, ct.POINTER(ct.c_void_p))[0], ct.POINTER(ct.c_void_p))
+        fn = ct.WINFUNCTYPE(restype, ct.c_void_p, *[a[0] for a in args])(vt[index])
+        return fn(obj, *[a[1] for a in args])
+
+    def _verb(self, cmd_id):
+        ct = self.ct
+        buf = ct.create_unicode_buffer(256)
+        # GCS_VERBW = 4
+        if self._call(self.cm, 5, ct.c_long, (ct.c_size_t, cmd_id - 1), (ct.c_uint, 4), (ct.c_void_p, None),
+                      (ct.c_void_p, ct.cast(buf, ct.c_void_p)), (ct.c_uint, 256)) == 0:
+            return buf.value.lower()
+        return ""
+
+    @staticmethod
+    def _clean(text):
+        text = text.split("\t", 1)[0]
+        return re.sub(r"&(.)", r"\1", text).strip()
+
+    def items(self):
+        """[(label path, command id)] for everything in the menu, submenus opened and flattened."""
+        out = []
+        self._walk(self.hmenu, [], out, 0)
+        return out
+
+    def _walk(self, hmenu, trail, out, depth):
+        ct, wt = self.ct, self.wt
+
+        class MII(ct.Structure):
+            _fields_ = [("cbSize", wt.UINT), ("fMask", wt.UINT), ("fType", wt.UINT), ("fState", wt.UINT),
+                        ("wID", wt.UINT), ("hSubMenu", wt.HMENU), ("hbmpChecked", wt.HBITMAP),
+                        ("hbmpUnchecked", wt.HBITMAP), ("dwItemData", ct.c_size_t), ("dwTypeData", wt.LPWSTR),
+                        ("cch", wt.UINT), ("hbmpItem", wt.HBITMAP)]
+        n = self.user.GetMenuItemCount(hmenu)
+        for i in range(max(0, n)):
+            buf = ct.create_unicode_buffer(512)
+            mi = MII()
+            mi.cbSize = ct.sizeof(MII)
+            mi.fMask = 0x1 | 0x2 | 0x4 | 0x40 | 0x100      # STATE | ID | SUBMENU | STRING | FTYPE
+            mi.dwTypeData = ct.cast(buf, wt.LPWSTR)
+            mi.cch = 511
+            if not self.user.GetMenuItemInfoW(hmenu, i, True, ct.byref(mi)):
+                continue
+            if mi.fType & 0x800 or mi.fState & 0x3:            # separator, or greyed out
+                continue
+            name = self._clean(buf.value)
+            if not name:
+                continue
+            if mi.hSubMenu:
+                if depth > 3:
+                    continue
+                if self.cm2_ver:                               # let the extension fill it in (WM_INITMENUPOPUP)
+                    try:
+                        if self.cm2_ver == 3:
+                            res = ct.c_ssize_t()
+                            self._call(self.cm2, 7, ct.c_long, (wt.UINT, 0x117), (ct.c_size_t, mi.hSubMenu),
+                                       (ct.c_ssize_t, i), (ct.c_void_p, ct.byref(res)))
+                        else:
+                            self._call(self.cm2, 6, ct.c_long, (wt.UINT, 0x117), (ct.c_size_t, mi.hSubMenu),
+                                       (ct.c_ssize_t, i))
+                    except Exception:
+                        pass
+                self._walk(mi.hSubMenu, trail + [name], out, depth + 1)
+                continue
+            if not (1 <= mi.wID <= 0x7FFF):
+                continue
+            verb = self._verb(mi.wID)
+            if verb in _WIN_MENU_SKIP_VERBS:
+                continue
+            if verb == "properties" and not trail:
+                name = "Windows Properties"
+            out.append((trail + [name], mi.wID))
+
+    def invoke(self, cmd_id, folder):
+        ct, wt = self.ct, self.wt
+
+        class CMICEX(ct.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("fMask", wt.DWORD), ("hwnd", wt.HWND), ("lpVerb", ct.c_void_p),
+                        ("lpParameters", ct.c_char_p), ("lpDirectory", ct.c_char_p), ("nShow", ct.c_int),
+                        ("dwHotKey", wt.DWORD), ("hIcon", wt.HANDLE), ("lpTitle", ct.c_char_p),
+                        ("lpVerbW", ct.c_void_p), ("lpParametersW", wt.LPCWSTR), ("lpDirectoryW", wt.LPCWSTR),
+                        ("lpTitleW", wt.LPCWSTR), ("ptInvoke", wt.POINT)]
+        ci = CMICEX()
+        ci.cbSize = ct.sizeof(CMICEX)
+        ci.fMask = 0x4000                                      # CMIC_MASK_UNICODE
+        ci.hwnd = self.hwnd
+        ci.lpVerb = cmd_id - 1                                 # MAKEINTRESOURCE(offset)
+        ci.lpVerbW = cmd_id - 1
+        d = folder.replace("/", "\\")
+        ci.lpDirectory = d.encode("mbcs", "replace")
+        ci.lpDirectoryW = d
+        ci.nShow = 1
+        hr = self._call(self.cm, 4, ct.c_long, (ct.c_void_p, ct.byref(ci)))
+        if hr < 0 and (hr & 0xFFFFFFFF) != 0x800704C7:       # ERROR_CANCELLED: the user said no
+            raise OSError(f"Windows couldn't run it ({hr & 0xFFFFFFFF:#x})")
+
+    def close(self):
+        ct = self.ct
+        try:
+            if self.hmenu:
+                self.user.DestroyMenu(self.hmenu)
+            for o in (getattr(self, "cm2", None), self.cm):
+                if o is not None and o.value:
+                    self._call(o, 2, ct.c_ulong)
+            for p in self._pidls:
+                ct.windll.ole32.CoTaskMemFree(p)
+        except Exception:
+            pass
+        self.hmenu, self.cm, self._pidls = None, None, []
+
+
+class WinShellDrag(WinShellMenu):
+    """Drags files out with Explorer's own data object (SHDoDragDrop), so other apps get exactly
+    what a drag from Explorer gives them: Office picture placeholders, Explorer's own Move here /
+    Copy here (it moves the files itself), right-button drags, ..."""
+
+    def __init__(self, paths, hwnd=0):
+        self._setup(hwnd)
+        try:
+            self.cm = self._ui_object(paths, "{0000010E-0000-0000-C000-000000000046}")     # IDataObject
+        except Exception:
+            self.close()
+            raise
+
+    def drag(self):
+        """Runs the drag (returns when the mouse button is let go). Returns the DROPEFFECT: 0 nothing,
+        1 copied, 2 moved, 4 linked."""
+        ct, wt = self.ct, self.wt
+        helper = ct.c_void_p()
+        try:      # a picture of the items under the pointer, made by Windows from the data object
+            ct.OleDLL("ole32").CoCreateInstance(ct.byref(self._guid("{4657278A-411B-11D2-839A-00C04FD918D0}")), None, 1,
+                                                ct.byref(self._guid("{DE5BF786-477A-11D2-839D-00C04FD918D0}")), ct.byref(helper))
+            pt = wt.POINT()
+            self.user.GetCursorPos(ct.byref(pt))
+            self._call(helper, 4, ct.c_long, (wt.HWND, None), (ct.c_void_p, ct.byref(pt)), (ct.c_void_p, self.cm))
+        except Exception:
+            pass
+        effect = wt.DWORD(0)
+        shell = ct.windll.shell32
+        shell.SHDoDragDrop.argtypes = [wt.HWND, ct.c_void_p, ct.c_void_p, wt.DWORD, ct.POINTER(wt.DWORD)]
+        hr = shell.SHDoDragDrop(self.hwnd or None, self.cm, None, 1 | 2 | 4, ct.byref(effect))
+        if helper.value:
+            self._call(helper, 2, ct.c_ulong)
+        if hr == 0x00040100:                       # DRAGDROP_S_DROP
+            return int(effect.value) & 7
+        return 0
+
+
+PHOTOS_APPID = "Microsoft.Windows.Photos_8wekyb3d8bbwe!App"
+
+
+def win_default_appid(ext):
+    """AppUserModelID of the Store app that opens this extension by default ("" for desktop apps)."""
+    if not ext:
+        return ""
+    try:
+        import ctypes
+        n = ctypes.c_uint(512)
+        buf = ctypes.create_unicode_buffer(512)
+        # AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_APPID = 21, ...)
+        if ctypes.windll.shlwapi.AssocQueryStringW(0, 21, ext, None, buf, ctypes.byref(n)) == 0:
+            return buf.value
+    except Exception:
+        pass
+    return ""
+
+
+def photos_viewer_uri(path):
+    from urllib.parse import quote
+    return "ms-photos:viewer?fileName=" + quote(path.replace("/", "\\"), safe="")
+
+
+def win_open_in_photos(path):
+    """Open an image in Microsoft Photos with its folder, so next/previous work like from Explorer.
+    Photos ignores the folder when started with just a file (ShellExecute), but its viewer URI
+    browses the neighbouring images. Only used when Photos is the default app for the type."""
+    if win_default_appid(os.path.splitext(path)[1].lower()) != PHOTOS_APPID:
+        return False
+    try:
+        import ctypes
+        r = ctypes.windll.shell32.ShellExecuteW(None, "open", photos_viewer_uri(path), None, None, 1)
+        return r > 32
+    except Exception:
+        return False
+
+
 def win_run_verb(cmd, path):
     """Run a registry command line, filling in the file the way Explorer does."""
     cmd = os.path.expandvars(cmd)
@@ -2027,13 +2312,31 @@ TRASH_NAME = "Recycle Bin" if IS_WIN else "Trash"
 OUTLOOK_SAVE_PS = r"""
 param([string]$dest, [string]$namesFile)
 $ErrorActionPreference = 'Stop'
-# one name per line (Windows PowerShell 5.1 wraps a JSON array in a second array)
-$names = @(Get-Content -Encoding UTF8 $namesFile | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+$ol = $null
+if (-not $namesFile) {
+    # started early, while the drag is still over Harbour: get hold of Outlook now, then wait
+    # for the drop to send the folder and the names (one per line, blank line to finish)
+    if (-not $env:HARBOUR_OUTLOOK_TEST) {
+        try { $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') } catch {}
+    }
+    [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+    $dest = [Console]::In.ReadLine()
+    if (-not $dest) { exit 3 }
+    $names = @()
+    while ($true) {
+        $ln = [Console]::In.ReadLine()
+        if (-not $ln) { break }
+        $names += [string]$ln
+    }
+} else {
+    # one name per line (Windows PowerShell 5.1 wraps a JSON array in a second array)
+    $names = @(Get-Content -Encoding UTF8 $namesFile | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+}
 if ($env:HARBOUR_OUTLOOK_TEST) {     # self-test: no Outlook, just prove the names arrive intact
     foreach ($nm in $names) { [IO.File]::WriteAllText([IO.Path]::Combine($dest, $nm), 'x') }
     exit 0
 }
-$ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+if (-not $ol) { $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') }
 $exp = $ol.ActiveExplorer()
 $insp = $ol.ActiveInspector()
 $items = @()
@@ -4018,6 +4321,44 @@ class Backend(QObject):
     def otherWindows(self):
         return len(WINDOWS["extra"])
 
+    def _shell_drags(self):
+        return IS_WIN and os.environ.get("HARBOUR_QT_DRAG") != "1"
+    shellDrags = Property(bool, _shell_drags, constant=True)
+
+    @Slot(str, result=int)
+    def startShellDrag(self, uris):
+        """Windows: drag the files with Explorer's own data object (see WinShellDrag). Returns the
+        Qt drop action (the same numbers as DROPEFFECT), -1 if it couldn't start."""
+        paths = [np(QUrl(u.strip()).toLocalFile()) for u in str(uris).splitlines() if u.strip()]
+        paths = [p for p in paths if p and os.path.lexists(p)]
+        if not paths or len({os.path.normcase(os.path.dirname(os.path.abspath(p))) for p in paths}) != 1:
+            return -1
+        try:
+            d = WinShellDrag(paths, self._win_hwnd())
+        except Exception as ex:
+            self.dragLog(f"Windows drag couldn't start: {ex}")
+            return -1
+        self._drag_outside = False
+        try:
+            action = d.drag()
+        finally:
+            d.close()
+        self.dragLog(f"Windows drag of {len(paths)} item(s) finished, effect {action}")
+        # the system's drag loop swallowed the mouse release: give it to the window, or the item
+        # under the pointer would still think it is being dragged
+        try:
+            from PySide6.QtGui import QCursor, QMouseEvent
+            from PySide6.QtCore import QEvent, QPointF
+            w = self.window or QGuiApplication.focusWindow()
+            if w is not None:
+                local = QPointF(w.mapFromGlobal(QCursor.pos()))
+                QGuiApplication.sendEvent(w, QMouseEvent(QEvent.Type.MouseButtonRelease, local, QPointF(QCursor.pos()),
+                                                         Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+                                                         Qt.KeyboardModifier.NoModifier))
+        except Exception:
+            pass
+        return action
+
     @Slot(str, int)
     def dragFinished(self, uris, action):
         """A drag of files from this window ended. One folder dropped outside every window (where
@@ -4142,6 +4483,8 @@ class Backend(QObject):
     def openPath(self, path):
         if not is_local(path) or os.path.isdir(path):
             self.navigate(path)
+            return
+        if IS_WIN and win_open_in_photos(path):
             return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
             self.errorMessage.emit("No application can open this file")
@@ -6533,7 +6876,6 @@ class Backend(QObject):
                 out.append(p)
         return out
 
-    @Slot("QVariantList", str, str)
     # ---- drops of files that aren't files yet (Outlook emails and attachments, items from
     # other apps): Windows passes a list of names (FileGroupDescriptorW) instead of paths
     @staticmethod
@@ -6579,20 +6921,60 @@ class Backend(QObject):
             return
         self.errorMessage.emit("The app these came from doesn't hand them over as files. Save them to a folder there first")
 
-    def _save_from_outlook(self, names, tmp, dest):
-        """Ask the running (classic) Outlook to save what's being dragged — the selected emails
-        as .msg files, or the attachments by name — then move them in like any other drop."""
-        script = os.path.join(tmp, "..", os.path.basename(tmp) + ".ps1")
-        with open(os.path.join(tmp, "..", os.path.basename(tmp) + ".txt"), "w", encoding="utf-8-sig") as f:
-            f.write("\n".join(names) + "\n")
+    def _outlook_proc(self, args):
+        """powershell.exe running the Outlook hand-over script (its .ps1 written next to a temp dir)."""
+        base = tempfile.mkdtemp(prefix="harbour-ol-")
+        script = os.path.join(base, "save.ps1")
         with open(script, "w", encoding="utf-8-sig") as f:
             f.write(OUTLOOK_SAVE_PS)
         proc = QProcess(self)
+        proc.setProgram("powershell.exe")
+        proc.setArguments(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script] + args)
+        return proc, base
+
+    @Slot()
+    def prepareOutlook(self):
+        """Something from Outlook is being dragged over a window: start PowerShell and reach Outlook
+        now, so the drop only has to say where and what (starting it at the drop took ~5 s)."""
+        if not IS_WIN:
+            return
+        warm = getattr(self, "_outlook_warm", None)
+        if warm and warm[0].state() != QProcess.NotRunning:
+            warm[2].start()                      # still waiting: keep it a while longer
+            return
+        proc, base = self._outlook_proc([])
+        timer = QTimer(self, singleShot=True, interval=120000)
+
+        def expire():                            # dragged away without dropping
+            if getattr(self, "_outlook_warm", None) and self._outlook_warm[0] is proc:
+                self._outlook_warm = None
+            proc.kill()
+        timer.timeout.connect(expire)
+        proc.finished.connect(lambda *_: (timer.stop(), shutil.rmtree(base, ignore_errors=True)))
+        self._outlook_warm = (proc, base, timer)
+        proc.start()
+        timer.start()
+
+    def _save_from_outlook(self, names, tmp, dest):
+        """Ask the running (classic) Outlook to save what's being dragged — the selected emails
+        as .msg files, or the attachments by name — then move them in like any other drop."""
+        warm = getattr(self, "_outlook_warm", None)
+        self._outlook_warm = None
+        if warm and warm[0].state() != QProcess.NotRunning:
+            proc, base, timer = warm
+            timer.stop()
+        else:
+            if warm:
+                warm[2].stop()
+            proc, base = self._outlook_proc([])
+            proc.finished.connect(lambda *_: shutil.rmtree(base, ignore_errors=True))
+            proc.start()
         self._procs.append(proc)
         self.infoMessage.emit("Getting " + (names[0] if len(names) == 1 else f"{len(names)} items") + " from Outlook…")
 
         def done(code, _status):
-            self._procs.remove(proc)
+            if proc in self._procs:
+                self._procs.remove(proc)
             out = bytes(proc.readAllStandardError().data()).decode("utf-8", "ignore").strip()
             got = [np(os.path.join(tmp, n)) for n in sorted(os.listdir(tmp))] if os.path.isdir(tmp) else []
             if got:
@@ -6601,9 +6983,8 @@ class Backend(QObject):
                 self.errorMessage.emit("Outlook didn't hand over the files" + (f": {out.splitlines()[-1]}" if out else "")
                                        + ". (The new Outlook app can't do this; drag from classic Outlook or save them first.)")
         proc.finished.connect(done)
-        proc.start("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                                      "-File", os.path.abspath(script), os.path.abspath(tmp),
-                                      os.path.abspath(script[:-4] + ".txt")])
+        proc.write(("\n".join([os.path.abspath(tmp)] + list(names)) + "\n\n").encode("utf-8"))
+        proc.closeWriteChannel()
 
     @Slot(str, str, str)
     def extractFromArk(self, service, obj_path, dest):
@@ -6641,9 +7022,12 @@ class Backend(QObject):
         proc.finished.connect(done)
         proc.start(tool, args)
 
+    @Slot("QVariantList", str, str)
     def dropUrlsTo(self, urls, dest, mode):
         srcs = self._paths_from(urls)
+        self.dragLog(f"drop to {dest} as {mode}: {len(srcs)} of {len(urls or [])} item(s) found")
         if not srcs:
+            self.errorMessage.emit("The dropped items couldn't be found")
             return
         if not dest or not os.path.isdir(dest):
             self.errorMessage.emit("Can't drop files here")
@@ -6660,7 +7044,8 @@ class Backend(QObject):
             mode = "move" if same else "copy"
         if mode not in ("copy", "move", "link"):
             return
-        srcs = [p for p in srcs if not (mode == "move" and os.path.dirname(os.path.abspath(p)) == os.path.abspath(dest))]
+        same_dir = lambda p: os.path.normcase(os.path.dirname(os.path.abspath(p))) == os.path.normcase(os.path.abspath(dest))
+        srcs = [p for p in srcs if not (mode == "move" and same_dir(p))]
         if srcs:
             self._start_op(mode, srcs, dest)
 
@@ -6813,6 +7198,9 @@ class Backend(QObject):
         if not paths:
             return []
         if IS_WIN:
+            shell = self._win_menu_actions(paths)
+            if shell is not None:
+                return shell
             common = None
             for p in paths:
                 vs = {v["id"]: v for v in win_shell_verbs(p, os.path.isdir(p))}
@@ -6835,6 +7223,68 @@ class Backend(QObject):
             if all(mime_matches(it["mimes"], names, isdir) for names, isdir in info):
                 out.append(it)
         return sorted(out, key=lambda v: ((v["group"] or "").lower(), v["name"].lower()))
+
+    def _win_hwnd(self):
+        try:
+            return int(self.window.winId()) if self.window is not None else 0
+        except Exception:
+            return 0
+
+    def _open_win_menu(self, paths):
+        """The Windows right-click menu for items that share a folder (None if they don't, or it fails)."""
+        if not paths or len({os.path.normcase(os.path.dirname(os.path.abspath(p))) for p in paths}) != 1:
+            return None
+        try:
+            return WinShellMenu(paths, self._win_hwnd())
+        except Exception as ex:
+            print(f"Windows menu: {ex}", file=sys.stderr)
+            return None
+
+    def _win_menu_actions(self, paths):
+        """Everything in the Windows right-click menu ("Show more options"), as More Options entries."""
+        key = tuple(paths)
+        hit = getattr(self, "_win_menu_cache", None)
+        if hit and hit[0] == key and time.monotonic() - hit[1] < 5:
+            return hit[2]
+        m = self._open_win_menu(paths)
+        if m is None:
+            return None
+        try:
+            out, seen = [], set()
+            for trail, _cid in m.items():
+                label = " › ".join(trail)
+                if label in seen:
+                    continue
+                seen.add(label)
+                out.append({"id": "shell:" + label, "name": trail[-1], "group": " › ".join(trail[:-1]), "icon": ""})
+        except Exception as ex:
+            print(f"Windows menu: {ex}", file=sys.stderr)
+            out = None
+        finally:
+            m.close()
+        self._win_menu_cache = (key, time.monotonic(), out)
+        return out
+
+    def _run_win_menu(self, label, paths):
+        m = self._open_win_menu(paths)
+        if m is None:
+            self.errorMessage.emit("Windows couldn't make a menu for these items")
+            return
+        cid = next((c for t, c in m.items() if " › ".join(t) == label), None)
+        if cid is None:
+            m.close()
+            self.errorMessage.emit("That option isn't in the Windows menu for these items any more")
+            return
+        try:
+            folder = paths[0] if os.path.isdir(paths[0]) and len(paths) == 1 else os.path.dirname(paths[0])
+            m.invoke(cid, folder)
+        finally:
+            # some extensions finish in the background with the menu they came from: keep the last one
+            old = getattr(self, "_win_menu_last", None)
+            self._win_menu_last = m
+            if old is not None:
+                old.close()
+        self._win_menu_cache = None
 
     @Slot("QVariantList", result="QVariantList")
     def contextActions(self, paths):
@@ -6861,6 +7311,9 @@ class Backend(QObject):
                 a = next((x for x in self.state.get("customActions", []) if x["id"] == action_id), None)
                 if a:
                     self._run_custom(a, paths)
+                return
+            if IS_WIN and action_id.startswith("shell:"):
+                self._run_win_menu(action_id[6:], paths)
                 return
             if IS_WIN:
                 for p in paths:
@@ -7723,7 +8176,13 @@ def run_selftest(app, engine, backend):
             if IS_WIN:      # the Outlook hand-over script, without Outlook
                 os.environ["HARBOUR_OUTLOOK_TEST"] = "1"
                 try:
-                    for names in (["Re: one email.msg".replace(":", "_")], ["Quarterly report é.msg", "invoice.pdf"]):
+                    for warm, names in ((False, ["Re: one email.msg".replace(":", "_")]),
+                                        (True, ["Quarterly report é.msg", "invoice.pdf"])):
+                        if warm:                        # started while the drag is over the window
+                            backend.prepareOutlook()
+                            spin(3000)
+                            check(backend._outlook_warm and backend._outlook_warm[0].state() != QProcess.NotRunning,
+                                  "the early Outlook script isn't waiting for the drop")
                         backend._save_from_outlook(names, tempfile.mkdtemp(prefix="harbour-drop-"), tmp)
                         for _ in range(900):            # PowerShell can be slow to start on the CI
                             spin(50)
@@ -7733,6 +8192,32 @@ def run_selftest(app, engine, backend):
                               f"Outlook script didn't deliver {names}: {os.listdir(tmp)}")
                 finally:
                     os.environ.pop("HARBOUR_OUTLOOK_TEST", None)
+
+        def check_windows_menu():
+            """More Options lists the real Windows right-click menu, and its entries run."""
+            if not IS_WIN:
+                check(photos_viewer_uri("C:/Pics/a b#1.jpg") == "ms-photos:viewer?fileName=C%3A%5CPics%5Ca%20b%231.jpg",
+                      f"Photos link: {photos_viewer_uri('C:/Pics/a b#1.jpg')}")
+                return
+            f = np(os.path.join(tmp, "notes.txt"))
+            acts = backend.contextActions([f])
+            shell = [a for a in acts if a["id"].startswith("shell:")]
+            print("Windows menu: " + ", ".join(a["name"] for a in shell), file=sys.stderr)
+            check(len(shell) >= 3, f"the Windows menu isn't under More Options: {[a['name'] for a in acts]}")
+            check(not any(a["name"] in ("Cut", "Copy", "Delete", "Rename") for a in shell),
+                  "Harbour's own Cut/Copy/Delete/Rename came in from the Windows menu")
+            d = WinShellDrag([f, np(os.path.join(tmp, "Folder A"))], backend._win_hwnd())
+            check(bool(d.cm and d.cm.value), "no Explorer data object to drag files with")
+            d.close()
+            check(backend.shellDrags, "file drags don't use Explorer's data object")
+            print("Photos is the default for .jpg: " + str(win_default_appid(".jpg") == PHOTOS_APPID), file=sys.stderr)
+            cap = next((a for a in shell if a["name"].replace(" ", "").lower() == "copyaspath"), None)
+            if cap:
+                QGuiApplication.clipboard().setText("")
+                backend.runContextAction(cap["id"], [f])
+                spin(500)
+                got = QGuiApplication.clipboard().text()
+                check(os.path.basename(f) in got, f"Windows' Copy as path didn't run: clipboard {got!r}")
 
         def check_inline_rename():
             from PySide6.QtCore import QObject as _QO
@@ -8054,6 +8539,7 @@ def run_selftest(app, engine, backend):
             ("stay ready and Win+E", check_resident),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
+            ("Windows right-click menu in More Options", check_windows_menu),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("system accent", lambda: (backend.setCfg("accentSystem", True),
                                        check(not system_accent() or backend.theme["accent"] == system_accent(),
@@ -8073,13 +8559,19 @@ def run_selftest(app, engine, backend):
         # the copy/move/trash engine on this system
         src = np(os.path.join(tmp, "notes.txt"))
         dst = np(os.path.join(tmp, "Folder A"))
-        backend.dropUrlsTo([src], dst, "copy")
+        # dropped the way the interface does it, so a method QML can't call shows up here
+        old_drop = backend.state["cfg"].get("dropAction")
+        backend.setCfg("dropAction", "copy")
+        spin()
+        QMetaObject.invokeMethod(root, "handleDrop", Q_ARG("QVariant", [QUrl.fromLocalFile(src).toString()]),
+                                 Q_ARG("QVariant", dst))
+        backend.setCfg("dropAction", old_drop if old_drop is not None else DEFAULT_CFG["dropAction"])
         for _ in range(200):
             spin(20)
             if not backend.busy:
                 break
         if not os.path.exists(os.path.join(dst, "notes.txt")):
-            problems.append("copy: the file did not arrive")
+            problems.append("copy: the file dropped on a folder did not arrive")
 
         def wait_idle():
             for _ in range(300):

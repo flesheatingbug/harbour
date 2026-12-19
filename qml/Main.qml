@@ -222,6 +222,10 @@ ApplicationWindow {
             if (String(formats[i]).indexOf("FileGroupDescriptorW") >= 0) return formats[i]
         return ""
     }
+    function isOutlookDrag(formats) {
+        var f = formats.join(" ")
+        return f.indexOf("RenPrivate") >= 0 || f.indexOf("Outlook") >= 0
+    }
     // files dragged out of an archive open in Ark: Ark extracts them when told where they went
     function isArkDrag(formats) { return formats.indexOf("application/x-kde-ark-dndextract-service") >= 0 }
     function dropFromArk(drop, dest) {
@@ -234,13 +238,22 @@ ApplicationWindow {
         fm.dropVirtual(drop.formats, drop.getDataAsArrayBuffer(desc),
                        body.length ? drop.getDataAsArrayBuffer(body[0]) : new ArrayBuffer(0), dest)
     }
+    function shellDrag(proxy) {
+        var a = fm.startShellDrag(proxy.uris)
+        proxy.x = 0; proxy.y = 0
+        if (a >= 0) fm.dragFinished(proxy.uris, a)
+        else proxy.Drag.startDrag()      // not all in one folder (search results): Qt's own drag
+    }
     function handleDrop(urls, dest) {
         if (!dest || urls.length === 0 || fm.isNoopDrop(urls, dest)) return
         if (fm.fromTrash(urls)) { fm.dropUrlsTo(urls, dest, "move"); return }
         if (c.dropAction === "ask") {
             dropMenu.urls = urls
             dropMenu.dest = dest
-            dropMenu.popup()
+            fm.dragLog("drop of " + urls.length + " item(s) on " + dest + ": asking")
+            // open the menu once the drop has finished: on Windows the drop arrives inside the
+            // system's drag loop, and a menu opened there loses its first click
+            dropMenuTimer.restart()
         } else {
             fm.dropUrlsTo(urls, dest, c.dropAction)
         }
@@ -973,7 +986,11 @@ ApplicationWindow {
                                 id: viewDrop
                                 anchors.fill: parent
                                 enabled: fm.isRealDir && fm.searchQuery === ""
-                                onEntered: (drag) => { drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" || win.isArkDrag(drag.formats) }
+                                onEntered: (drag) => {
+                                    drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" || win.isArkDrag(drag.formats)
+                                    if (!drag.hasUrls && win.virtualFormat(drag.formats) !== "" && win.isOutlookDrag(drag.formats))
+                                        fm.prepareOutlook()     // get PowerShell and Outlook ready before the drop
+                                }
                                 onDropped: (drop) => {
                                     if (win.isArkDrag(drop.formats)) win.dropFromArk(drop, fm.location)
                                     else if (drop.hasUrls) win.handleDrop(Ic.urlList(drop.urls), fm.location)
@@ -1096,7 +1113,10 @@ ApplicationWindow {
                                         Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
-                                        Drag.active: cellMa.drag.active
+                                        Drag.active: cellMa.drag.active && !fm.shellDrags
+                                        // Windows: Explorer's own drag instead (Office placeholders, Explorer's Move here)
+                                        readonly property bool shellDrag: cellMa.drag.active && fm.shellDrags
+                                        onShellDragChanged: if (shellDrag) Qt.callLater(win.shellDrag, dragProxy)
                                         Drag.onDragFinished: (action) => { dragProxy.x = 0; dragProxy.y = 0; fm.dragFinished(dragProxy.uris, action) }
                                     }
                                     MouseArea {
@@ -1352,7 +1372,10 @@ ApplicationWindow {
                                         Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
-                                        Drag.active: rowMa.drag.active
+                                        Drag.active: rowMa.drag.active && !fm.shellDrags
+                                        // Windows: Explorer's own drag instead (Office placeholders, Explorer's Move here)
+                                        readonly property bool shellDrag: rowMa.drag.active && fm.shellDrags
+                                        onShellDragChanged: if (shellDrag) Qt.callLater(win.shellDrag, rowDragProxy)
                                         Drag.onDragFinished: (action) => { rowDragProxy.x = 0; rowDragProxy.y = 0; fm.dragFinished(rowDragProxy.uris, action) }
                                     }
                                     MouseArea {
@@ -1480,7 +1503,10 @@ ApplicationWindow {
                                         Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
-                                        Drag.active: crowMa.drag.active
+                                        Drag.active: crowMa.drag.active && !fm.shellDrags
+                                        // Windows: Explorer's own drag instead (Office placeholders, Explorer's Move here)
+                                        readonly property bool shellDrag: crowMa.drag.active && fm.shellDrags
+                                        onShellDragChanged: if (shellDrag) Qt.callLater(win.shellDrag, crowDragProxy)
                                         Drag.onDragFinished: (action) => { crowDragProxy.x = 0; crowDragProxy.y = 0; fm.dragFinished(crowDragProxy.uris, action) }
                                     }
                                     MouseArea {
@@ -2293,6 +2319,7 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.share; text: "Send with KDE Connect…"; visible: fm.hasKdeConnect; onTriggered: fm.shareKdeConnect(win.menuPath) }
     }
 
+    Timer { id: dropMenuTimer; interval: 60; onTriggered: dropMenu.popup() }
     GMenu {
         id: dropMenu
         property var urls: []
