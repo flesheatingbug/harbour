@@ -8,6 +8,7 @@ MenuItem {
     property string glyph: subMenu && subMenu.glyph !== undefined ? subMenu.glyph : ""
     property string themeIcon: ""
     property bool danger: false
+    property color dot: "transparent"      // a colour swatch in place of the icon
     property string keys: ""               // a keyboard shortcut shown on the right
     implicitWidth: 250
     implicitHeight: visible ? 34 : 0
@@ -29,6 +30,13 @@ MenuItem {
         font.pixelSize: 12
         anchors.right: parent.right
         anchors.rightMargin: 16
+        anchors.verticalCenter: parent.verticalCenter
+    }
+    Rectangle {
+        visible: mi.dot.a > 0
+        width: 14; height: 14; radius: 7
+        color: mi.dot
+        x: 13
         anchors.verticalCenter: parent.verticalCenter
     }
     Glyph {

@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.12.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -59,6 +59,13 @@ def np(p):
             p += "/"
         if re.match(r"^[a-z]:/", p):
             p = p[0].upper() + p[1:]
+    return p
+
+
+def shown_path(p):
+    """A path the way the user expects to see and type it: backslashes on Windows (C:\\Users\\…, \\\\server\\share)."""
+    if IS_WIN and is_local(p):
+        return p.replace("/", "\\")
     return p
 
 
@@ -87,6 +94,12 @@ DEFAULT_TAGS = [
     {"name": "Media", "color": "#a855f7"},
     {"name": "Important", "color": "#f59e0b"},
 ]
+# colours a place in the sidebar can be given (right-click › Colour)
+FOLDER_COLOURS = [{"name": "Blue", "color": "#3b82f6"}, {"name": "Green", "color": "#22c55e"},
+                  {"name": "Teal", "color": "#14b8a6"}, {"name": "Purple", "color": "#a855f7"},
+                  {"name": "Pink", "color": "#ec4899"}, {"name": "Red", "color": "#ef4444"},
+                  {"name": "Orange", "color": "#f97316"}, {"name": "Yellow", "color": "#eab308"},
+                  {"name": "Grey", "color": "#8b93a1"}]
 TAG_PALETTE = ["#3b82f6", "#22c55e", "#a855f7", "#f59e0b", "#ef4444", "#14b8a6", "#ec4899", "#eab308"]
 
 NETWORK_FS = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "sshfs", "davfs", "fuse.davfs2", "9p"}
@@ -4750,8 +4763,14 @@ class Backend(QObject):
             self._cut_paths = set()
             self.files.refresh_decorations()
 
+    @Slot(str, result=str)
+    def nativePath(self, path):
+        return shown_path(path)
+
     @Slot(str)
     def copyText(self, text):
+        if IS_WIN:
+            text = "\n".join(shown_path(line) for line in text.split("\n"))
         QGuiApplication.clipboard().setText(text)
         self.infoMessage.emit("Copied to clipboard")
 
@@ -6445,7 +6464,7 @@ class Backend(QObject):
             ok = path == "trash:" or os.path.isdir(path)
             out.append({"name": p.get("name") or os.path.basename(path.rstrip("/")) or path, "path": path,
                         "kind": place_kind(path), "icon": self._folder_icon(path) if is_local(path) else "user-trash",
-                        "missing": not ok})
+                        "missing": not ok, "color": p.get("color", "")})
         return out
     pinned = Property("QVariantList", _get_pinned, notify=pinnedChanged)   # the editable "Places" list
 
@@ -6500,6 +6519,26 @@ class Backend(QObject):
                 p["name"] = name
                 self._places_changed()
                 return
+
+    @Slot(str, str)
+    def setPlaceColor(self, path, color):
+        """Give a place's sidebar icon a colour ("" puts the usual colour back)."""
+        self._sync_state()
+        color = color.strip().lower()
+        if color and not re.fullmatch(r"#[0-9a-f]{6}", color):
+            return
+        for p in self.state["places"]:
+            if p["path"] == path and p.get("color", "") != color:
+                if color:
+                    p["color"] = color
+                else:
+                    p.pop("color", None)
+                self._places_changed()
+                return
+
+    def _folder_colours(self):
+        return FOLDER_COLOURS
+    folderColours = Property("QVariantList", _folder_colours, constant=True)
 
     @Slot()
     def resetPlaces(self):
@@ -7990,6 +8029,50 @@ def run_selftest(app, engine, backend):
             backend.refresh()
             spin(300)
 
+        def check_address_and_colours():
+            """The address bar shows (and takes) backslash paths on Windows, and a place keeps the colour picked for it."""
+            from PySide6.QtCore import QObject as _QO
+            folder = np(os.path.join(tmp, "Folder A"))
+            backend.navigate(folder)
+            spin(200)
+            QMetaObject.invokeMethod(root, "editLocation")
+            spin(200)
+            field = root.findChild(_QO, "addressField")
+            check(field is not None, "no address field")
+            shown = field.property("text")
+            want = folder.replace("/", "\\") if IS_WIN else folder
+            check(shown == want, f"address bar shows {shown!r}, expected {want!r}")
+            QMetaObject.invokeMethod(root, "clearSearch")
+            backend.navigate(tmp)
+            backend.navigate(shown_path(folder))
+            check(backend.location == folder, f"typed {shown_path(folder)!r}, went to {backend.location!r}")
+            if IS_WIN:
+                QGuiApplication.clipboard().clear()
+                backend.copyText(folder)
+                check(QGuiApplication.clipboard().text() == want, f"copied {QGuiApplication.clipboard().text()!r}")
+            was_pinned = backend.isPinned(folder)
+            backend.pinPaths([folder])
+            try:
+                backend.setPlaceColor(folder, "#EF4444")
+                place = next((p for p in backend.pinned if p["path"] == folder), {})
+                check(place.get("color") == "#ef4444", f"place colour not set: {place}")
+                with open(CONFIG_DIR / "state.json", encoding="utf-8") as f:
+                    saved = json.load(f)
+                check(any(p.get("path") == folder and p.get("color") == "#ef4444" for p in saved.get("places", [])),
+                      "place colour wasn't saved")
+                backend.setPlaceColor(folder, "not a colour")
+                check(next(p for p in backend.pinned if p["path"] == folder)["color"] == "#ef4444", "bad colour accepted")
+                backend.navigate(tmp)
+                spin(300)
+                shot_ = os.environ.get("HARBOUR_SELFTEST_SHOT")
+                if shot_:
+                    root.grabWindow().save(shot_ + "-place-colour.png")
+                backend.setPlaceColor(folder, "")
+                check(next(p for p in backend.pinned if p["path"] == folder)["color"] == "", "colour not cleared")
+            finally:
+                if not was_pinned:
+                    backend.unpin(folder)
+
         def check_other_drive_trash():
             """A Trash on another drive ($topdir/.Trash-$uid) is listed, and emptying it leaves nothing behind."""
             if IS_WIN:
@@ -8048,6 +8131,7 @@ def run_selftest(app, engine, backend):
             ("copies side by side, pause and stop", check_parallel_jobs),
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
+            ("Windows-style address, place colours", check_address_and_colours),
             ("compress to zip / tar / 7z", check_compress),
             ("merge into a PDF, PDF thumbnails, own shortcuts", check_pdf_tools),
             ("empty a Trash on another drive", check_other_drive_trash),
