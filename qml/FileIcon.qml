@@ -8,6 +8,8 @@ Item {
     property bool isImage: false
     property bool isPdf: false             // a PDF: url is its first-page thumbnail
     readonly property bool hasThumb: isImage || isPdf
+    // a PDF that can't be read comes back as a 1x1 clear picture: show the icon then
+    readonly property bool thumbOk: hasThumb && thumb.status === Image.Ready && thumb.imageWidth > 1
     property real size: 64
     property bool builtin: true
     property bool wide: true
@@ -20,7 +22,7 @@ Item {
         anchors.centerIn: parent
     }
     Image {
-        visible: !(fi.isDir && fi.builtin) && (!fi.hasThumb || thumb.status !== Image.Ready)
+        visible: !(fi.isDir && fi.builtin) && !fi.thumbOk
         anchors.centerIn: parent
         width: fi.size; height: fi.size
         sourceSize: Qt.size(fi.size * 2, fi.size * 2)
@@ -30,14 +32,14 @@ Item {
     }
     RoundImage {
         id: thumb
-        visible: fi.hasThumb
+        visible: fi.thumbOk
         anchors.fill: parent
         radius: fi.isPdf ? Math.max(2, fi.size / 24) : Math.max(4, fi.size / 10)
         source: fi.hasThumb ? fi.url : ""
         sourceSize: Qt.size(fi.width * 2, fi.height * 2)
     }
     Rectangle {                            // a hairline so a white page shows on a light theme
-        visible: fi.isPdf && thumb.status === Image.Ready
+        visible: fi.isPdf && fi.thumbOk
         anchors.fill: parent
         radius: thumb.radius
         color: "transparent"

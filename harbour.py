@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import zipfile
@@ -41,7 +42,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.13.1"
+APP_VERSION = "2.13.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -2563,14 +2564,107 @@ def strip_password(url):
 
 # ----------------------------------------------------------------- icons
 
+def _b64_path(s):
+    try:
+        return base64.urlsafe_b64decode(s.encode()).decode()
+    except Exception:
+        return ""
+
+
+def icon_fallbacks(name):
+    """Theme icon names to try, best first, for one of our icon names."""
+    if name.startswith(("folder", "user-")):
+        return [name, "folder"]
+    out = [name]
+    if name == "application-pdf":
+        out += ["application-x-pdf", "x-office-document"]
+    return out + ["text-x-generic", "unknown"]
+
+
+_VISIBLE = {}
+_DRAWN = {}
+
+
+def visible_pixmap(pm):
+    """True if a pixmap has something to see (not null, not fully see-through)."""
+    if pm is None or pm.isNull():
+        return False
+    key = pm.cacheKey()
+    if key not in _VISIBLE:
+        img = pm.toImage().scaled(16, 16)
+        _VISIBLE[key] = not img.hasAlphaChannel() or any(
+            img.pixelColor(x, y).alpha() > 24 for y in range(16) for x in range(16))
+    return _VISIBLE[key]
+
+
+def drawn_file_icon(w, h, ext=""):
+    """A plain page with a folded corner (and a red band for PDFs), for when no icon is found.
+    Qt asks image providers from its loader thread, where painting on a QPixmap can crash,
+    so this paints a QImage (safe on any thread) without text and converts it at the end."""
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
+    from PySide6.QtCore import QRectF
+    w, h = max(1, int(w)), max(1, int(h))
+    key = (w, h, ext.lower() == "pdf")
+    if key in _DRAWN:
+        return QPixmap.fromImage(_DRAWN[key])
+    pm = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pw, ph = h * 0.74, h * 0.92
+    x0, y0 = (w - pw) / 2, (h - ph) / 2
+    fold = pw * 0.3
+    page = QPainterPath()
+    page.moveTo(x0, y0)
+    page.lineTo(x0 + pw - fold, y0)
+    page.lineTo(x0 + pw, y0 + fold)
+    page.lineTo(x0 + pw, y0 + ph)
+    page.lineTo(x0, y0 + ph)
+    page.closeSubpath()
+    p.setPen(QColor(0, 0, 0, 70))
+    p.setBrush(QColor("#f4f5f7"))
+    p.drawPath(page)
+    corner = QPainterPath()
+    corner.moveTo(x0 + pw - fold, y0)
+    corner.lineTo(x0 + pw - fold, y0 + fold)
+    corner.lineTo(x0 + pw, y0 + fold)
+    corner.closeSubpath()
+    p.setBrush(QColor("#c9ccd3"))
+    p.drawPath(corner)
+    if ext.lower() == "pdf":
+        band = QRectF(x0 - pw * 0.08, y0 + ph * 0.55, pw * 0.86, ph * 0.28)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#d93a2f"))
+        p.drawRoundedRect(band, ph * 0.04, ph * 0.04)
+        p.setBrush(QColor(255, 255, 255, 220))       # three white "text" lines on the band, no fonts needed
+        lh = max(1.0, band.height() * 0.14)
+        for i, frac in enumerate((0.7, 0.5, 0.6)):
+            p.drawRect(QRectF(band.x() + band.width() * 0.14, band.y() + band.height() * (0.22 + i * 0.25),
+                              band.width() * frac, lh))
+    p.end()
+    _DRAWN[key] = pm
+    return QPixmap.fromImage(pm)
+
+
 class IconProvider(QQuickImageProvider):
     def __init__(self):
         super().__init__(QQuickImageProvider.ImageType.Pixmap)
 
     _win_cache = {}
 
+    _com = threading.local()
+
     def _win_icon(self, name):
         from PySide6.QtWidgets import QFileIconProvider
+        if not getattr(self._com, "ready", False):
+            # Qt asks for icons on its loader thread; without COM there, types whose icon comes from
+            # an app's icon handler (Acrobat's PDFs, for one) come back empty
+            self._com.ready = True
+            try:
+                import ctypes
+                ctypes.windll.ole32.CoInitializeEx(None, 0x2)     # COINIT_APARTMENTTHREADED
+            except Exception:
+                pass
         prov = QFileIconProvider()
         if name.startswith("path:"):
             try:
@@ -2589,6 +2683,14 @@ class IconProvider(QQuickImageProvider):
         return prov.icon(kind)
 
     def requestPixmap(self, id_, size, requestedSize):
+        try:
+            return self._request(id_, size, requestedSize)
+        except Exception:
+            traceback.print_exc()
+            from PySide6.QtGui import QPixmap
+            return QPixmap()
+
+    def _request(self, id_, size, requestedSize):
         name = id_.split("?")[0]
         w = requestedSize.width() if requestedSize.width() > 0 else 64
         h = requestedSize.height() if requestedSize.height() > 0 else w
@@ -2597,17 +2699,27 @@ class IconProvider(QQuickImageProvider):
             pm = self._win_icon(name).pixmap(w, h)
             ICON_STATS[0] += time.perf_counter() - t
             ICON_STATS[1] += 1
+            if not name.startswith(("drive", "network", "folder", "user-", "inode", "computer")) and not visible_pixmap(pm):
+                # the shell gave nothing (e.g. no app is set up for this type): draw a page instead
+                ext = os.path.splitext(_b64_path(name[5:]) if name.startswith("path:") else "")[1]
+                pm = drawn_file_icon(w, h, ext[1:])
             try:
                 size.setWidth(pm.width())
                 size.setHeight(pm.height())
             except Exception:
                 pass
             return pm
-        icon = QIcon.fromTheme(name)
-        if icon.isNull():
-            fallback = "folder" if name.startswith(("folder", "user-")) else "text-x-generic"
-            icon = QIcon.fromTheme(fallback)
-        pm = icon.pixmap(w, h)
+        pm = None
+        for cand in icon_fallbacks(name):
+            icon = QIcon.fromTheme(cand)
+            if icon.isNull():
+                continue
+            pm = icon.pixmap(w, h)
+            if visible_pixmap(pm):     # an icon theme can list an icon whose file draws nothing
+                break
+            pm = None
+        if pm is None:
+            pm = drawn_file_icon(w, h, "pdf" if name == "application-pdf" else "")
         try:
             size.setWidth(pm.width())
             size.setHeight(pm.height())
@@ -2870,9 +2982,14 @@ class PdfThumbProvider(QQuickImageProvider):
         try:
             path = base64.urlsafe_b64decode(id_.split("?")[0].encode()).decode()
             w = requestedSize.width() if requestedSize.width() > 0 else 256
-            img = pdf_first_page(path, w)
+            img = cached_pdf_thumb(path, id_.partition("?v=")[2], w)
         except Exception:
             img = QImage()
+        if img.isNull():
+            # not a readable PDF (damaged, password, not really a PDF): a 1x1 clear picture tells the
+            # views to show the file icon, without Qt logging "Failed to get image" for every row
+            img = QImage(1, 1, QImage.Format.Format_ARGB32)
+            img.fill(Qt.GlobalColor.transparent)
         try:
             size.setWidth(img.width())
             size.setHeight(img.height())
@@ -2897,8 +3014,45 @@ def _pdftoppm_first_page(path, width):
         shutil.rmtree(d, ignore_errors=True)
 
 
+_PDF_LOCK = threading.Lock()
+THUMB_DIR = (Path(os.environ.get("LOCALAPPDATA", HOME)) / "Harbour" / "thumbs" if IS_WIN
+             else Path(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache"))) / APP_ID / "thumbs")
+
+
+def cached_pdf_thumb(path, version, width):
+    """pdf_first_page, kept on disk: a folder of PDFs (above all on a network share, where every
+    PDF has to be read over the wire) only has to be rendered once, until a file changes."""
+    from PySide6.QtGui import QImage
+    import hashlib
+    key = hashlib.sha1(f"{path}|{version}|{int(width)}".encode("utf-8", "surrogatepass")).hexdigest()
+    f = THUMB_DIR / key[:2] / (key + ".png")
+    if f.exists():
+        img = QImage(str(f))
+        if not img.isNull():
+            return img
+    img = pdf_first_page(path, width)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if img.isNull():
+            blank = QImage(1, 1, QImage.Format.Format_ARGB32)
+            blank.fill(0)
+            blank.save(str(f) + ".tmp.png")    # remember that it can't be read
+        else:
+            img.save(str(f) + ".tmp.png")
+        os.replace(str(f) + ".tmp.png", f)
+    except OSError:
+        pass
+    return img
+
+
 def pdf_first_page(path, width):
-    """Render page 1 of a PDF on white, `width` pixels wide (QtPdf)."""
+    """Render page 1 of a PDF on white, `width` pixels wide (QtPdf). One at a time: PDFium,
+    which QtPdf uses, isn't made to be used from two threads at once."""
+    with _PDF_LOCK:
+        return _pdf_first_page(path, width)
+
+
+def _pdf_first_page(path, width):
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtCore import QSize
     try:
@@ -2932,7 +3086,7 @@ def pdf_first_page(path, width):
 
 ROLES = ["name", "path", "url", "isDir", "size", "sizeText", "modified", "modifiedText", "relTime",
          "iconName", "isImage", "isVideo", "mime", "mimeComment", "selected", "starred",
-         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut", "foundIn", "isPdf"]
+         "tagColors", "origPath", "hidden", "isArchive", "thumb", "isCut", "foundIn", "isPdf", "onNetwork"]
 ROLE_BASE = int(Qt.ItemDataRole.UserRole) + 1
 
 
@@ -2943,6 +3097,51 @@ def kio_fuse_url(path):
     if not m:
         return ""
     return f"{m.group(1)}://{m.group(2)}{quote(m.group(3) or '/')}"
+
+
+_NET_CACHE = {"at": 0.0, "mounts": [], "dirs": {}}
+
+
+def is_network_path(path):
+    """True for a file on a network share (mapped drive, \\\\server\\share, SMB/NFS/kio-fuse mount).
+    Cached per folder for a while, since it's asked for every file listed."""
+    folder = os.path.dirname(path) or path
+    now = time.time()
+    if now - _NET_CACHE["at"] > 30:
+        _NET_CACHE.update(at=now, dirs={}, mounts=[])
+        if not IS_WIN:
+            try:
+                with open("/proc/self/mounts", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        m = ln.split()
+                        if len(m) >= 3:
+                            mp = m[1].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+                            _NET_CACHE["mounts"].append((mp.rstrip("/") or "/", m[2]))
+            except OSError:
+                pass
+            _NET_CACHE["mounts"].sort(key=lambda t: len(t[0]), reverse=True)
+    if folder in _NET_CACHE["dirs"]:
+        return _NET_CACHE["dirs"][folder]
+    net = False
+    if IS_WIN:
+        if path.startswith(("//", "\\\\")):
+            net = True
+        elif re.match(r"^[A-Za-z]:", path):
+            try:
+                import ctypes
+                net = ctypes.windll.kernel32.GetDriveTypeW(path[0] + ":\\") == 4      # DRIVE_REMOTE
+            except Exception:
+                net = False
+    else:
+        if "/kio-fuse-" in path or "/gvfs/" in path:
+            net = True
+        else:
+            for mp, fs in _NET_CACHE["mounts"]:
+                if folder == mp or folder.startswith(mp.rstrip("/") + "/"):
+                    net = fs in NETWORK_FS or fs in CLOUD_FS or fs in ("fuse.kio-fuse", "fuse.gvfsd-fuse")
+                    break
+    _NET_CACHE["dirs"][folder] = net
+    return net
 
 
 JOB_ROLES = ["jobId", "kind", "heading", "subtitle", "file", "progress", "detail", "paused", "cancelling",
@@ -3774,7 +3973,10 @@ class Backend(QObject):
             "origPath": "", "hidden": name.startswith(".") or bool(getattr(st, "st_file_attributes", 0) & 2),
             "isArchive": (not isdir) and archive_stem(name) is not None,
             "isPdf": (not isdir) and suffix == "pdf" and st.st_size < (300 << 20),
+            "onNetwork": False,     # only worked out for PDFs, to decide on thumbnails
         }
+        if entry["isPdf"]:
+            entry["onNetwork"] = is_network_path(path)
         # versioned URL so an edited image gets a fresh thumbnail instead of the cached one
         entry["thumb"] = entry["url"] + "?v=" + str(st.st_mtime_ns) if entry["isImage"] else ""
         if entry["isPdf"]:
@@ -8425,10 +8627,44 @@ def run_selftest(app, engine, backend):
             pic = pdf_first_page(os.path.join(pd, "a letter.pdf"), 120)
             check(not pic.isNull() and pic.width() == 120 and pic.height() == 40, f"pdf thumb {pic.width()}x{pic.height()}")
             check(pic.pixelColor(2, 2).name() == "#ffffff", "pdf thumb not on white")
+            # thumbnails are kept on disk, so a folder (say on a network share) is rendered once
+            lp = os.path.join(pd, "a letter.pdf")
+            t1 = cached_pdf_thumb(lp, "selftest", 60)
+            n_cached = sum(len(fs) for _, _, fs in os.walk(THUMB_DIR))
+            t2 = cached_pdf_thumb(lp, "selftest", 60)
+            check(not t1.isNull() and t2.width() == t1.width() and n_cached > 0, f"thumb cache {t1.width()} {t2.width()} {n_cached}")
+            check(not is_network_path(lp), "a temp folder counted as a network share")
             backend.navigate(pd)
             spin(400)
             e = [x for x in backend.files._all if x["name"] == "a letter.pdf"][0]
+            check(e.get("onNetwork") is False, f"onNetwork {e.get('onNetwork')}")
             check(e["isPdf"] and e["thumb"].startswith("image://pdfthumb/"), f"pdf entry: {e['thumb']}")
+            # list and details views: never a blank icon for a PDF (thumbnail, theme icon or a drawn page)
+            from PySide6.QtCore import QSize as _QS
+            prov = IconProvider()
+            for nm in ("application-pdf", "no-such-icon-at-all"):
+                pm_ = prov.requestPixmap(nm, _QS(), _QS(26, 26))
+                check(visible_pixmap(pm_), f"blank icon for {nm}")
+            vm0 = backend.state["cfg"]["viewMode"]
+            for vm in ("list", "compact"):
+                backend.setCfg("viewMode", vm)
+                spin(600)
+                if os.environ.get("HARBOUR_SELFTEST_SHOT"):
+                    root.grabWindow().save(os.environ["HARBOUR_SELFTEST_SHOT"] + f"-pdf-{vm}.png")
+            # switching views while many PDF thumbnails load must not crash
+            for i in range(40):
+                write_pdf(os.path.join(pd, f"bill {i:02d}.pdf"), f"bill {i}")
+            backend.refresh()
+            spin(300)
+            for r in range(4):
+                for vm in ("grid", "list", "compact"):
+                    backend.setCfg("viewMode", vm)
+                    spin(60 if r % 2 else 400)
+            for i in range(40):
+                os.remove(os.path.join(pd, f"bill {i:02d}.pdf"))
+            backend.setCfg("viewMode", vm0)
+            backend.refresh()
+            spin(200)
             three = [os.path.join(pd, n) for n in ("a letter.pdf", "scan.png", "notes.md")]
             check(backend.pdfCount(three) == 3 and backend.pdfName(three) == "a letter (merged).pdf", backend.pdfName(three))
             backend.mergeToPdf(three)
@@ -9021,6 +9257,17 @@ def main():
         sys.stdout = open(os.devnull, "w")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
+    try:     # if Harbour ever crashes, the stack ends up in crash.log in the settings folder
+        import faulthandler
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cl = CONFIG_DIR / "crash.log"
+        _crash_log = open(cl, "a" if cl.exists() and cl.stat().st_size < 200_000 else "w", encoding="utf-8")
+        _crash_log.write(f"--- Harbour {APP_VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        _crash_log.flush()
+        faulthandler.enable(_crash_log, all_threads=True)
+        globals()["_CRASH_LOG"] = _crash_log
+    except Exception:
+        pass
     if "--set-default" in sys.argv or "--reset-default" in sys.argv:
         on = "--set-default" in sys.argv
         err = win_set_default(on) or win_set_run_at_login(on)

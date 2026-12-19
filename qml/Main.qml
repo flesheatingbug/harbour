@@ -1331,7 +1331,7 @@ ApplicationWindow {
                                             width: list.colName
                                             height: parent.height
                                             FileIcon {
-                                                x: 8
+                                                x: 8 + Math.round((26 - width) / 2)   // a PDF page is narrower
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 size: 26
                                                 wide: false
@@ -1339,6 +1339,7 @@ ApplicationWindow {
                                                 url: model.thumb || model.url
                                                 isDir: model.isDir
                                                 isImage: model.isImage
+                                                isPdf: model.isPdf === true && model.onNetwork !== true   // on a network share small rows keep the quick icon
                                                 builtin: win.c.builtinFolders === true
                                                 opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                             }
@@ -1479,7 +1480,7 @@ ApplicationWindow {
                                     border.color: crowDrop.containsDrag ? win.t.accent : "transparent"
                                     FileIcon {
                                         id: crowIcon
-                                        x: 6
+                                        x: 6 + Math.round((20 - width) / 2)
                                         anchors.verticalCenter: parent.verticalCenter
                                         size: 20
                                         wide: false
@@ -1487,6 +1488,7 @@ ApplicationWindow {
                                         url: model.thumb || model.url
                                         isDir: model.isDir
                                         isImage: model.isImage
+                                        isPdf: model.isPdf === true && model.onNetwork !== true   // on a network share small rows keep the quick icon
                                         builtin: win.c.builtinFolders === true
                                         opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                     }
@@ -1719,7 +1721,7 @@ ApplicationWindow {
                                 radius: 12
                                 color: win.t.card
                                 FileIcon {
-                                    visible: !(detailsPane.d.isImage === true) && !(detailsPane.d.isPdf === true && pdfPrev.status === Image.Ready)
+                                    visible: !(detailsPane.d.isImage === true) && !(detailsPane.d.isPdf === true && pdfPrev.status === Image.Ready && pdfPrev.implicitWidth > 1)
                                     anchors.centerIn: parent
                                     size: 128
                                     iconName: detailsPane.d.iconName || "text-x-generic"
@@ -1736,7 +1738,7 @@ ApplicationWindow {
                                 }
                                 Image {                      // a PDF's first page
                                     id: pdfPrev
-                                    visible: detailsPane.d.isPdf === true && status === Image.Ready
+                                    visible: detailsPane.d.isPdf === true && status === Image.Ready && implicitWidth > 1
                                     anchors.fill: parent
                                     anchors.margins: 12
                                     fillMode: Image.PreserveAspectFit
