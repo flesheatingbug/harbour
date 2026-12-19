@@ -1339,7 +1339,7 @@ ApplicationWindow {
                                                 url: model.thumb || model.url
                                                 isDir: model.isDir
                                                 isImage: model.isImage
-                                                isPdf: model.isPdf === true
+                                                isPdf: model.isPdf === true && model.onNetwork !== true   // on a network share small rows keep the quick icon
                                                 builtin: win.c.builtinFolders === true
                                                 opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                             }
@@ -1488,7 +1488,7 @@ ApplicationWindow {
                                         url: model.thumb || model.url
                                         isDir: model.isDir
                                         isImage: model.isImage
-                                        isPdf: model.isPdf === true
+                                        isPdf: model.isPdf === true && model.onNetwork !== true   // on a network share small rows keep the quick icon
                                         builtin: win.c.builtinFolders === true
                                         opacity: model.isCut ? 0.4 : (model.hidden ? 0.55 : 1)
                                     }
