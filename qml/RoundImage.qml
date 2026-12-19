@@ -6,6 +6,7 @@ Item {
     property alias source: img.source
     property alias status: img.status
     property alias sourceSize: img.sourceSize
+    readonly property real imageWidth: img.implicitWidth
     property real radius: 8
     property int fillMode: Image.PreserveAspectCrop
     Image {

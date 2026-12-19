@@ -2667,6 +2667,11 @@ class PdfThumbProvider(QQuickImageProvider):
             img = pdf_first_page(path, w)
         except Exception:
             img = QImage()
+        if img.isNull():
+            # not a readable PDF (damaged, password, not really a PDF): a 1x1 clear picture tells the
+            # views to show the file icon, without Qt logging "Failed to get image" for every row
+            img = QImage(1, 1, QImage.Format.Format_ARGB32)
+            img.fill(Qt.GlobalColor.transparent)
         try:
             size.setWidth(img.width())
             size.setHeight(img.height())
@@ -2691,8 +2696,17 @@ def _pdftoppm_first_page(path, width):
         shutil.rmtree(d, ignore_errors=True)
 
 
+_PDF_LOCK = threading.Lock()
+
+
 def pdf_first_page(path, width):
-    """Render page 1 of a PDF on white, `width` pixels wide (QtPdf)."""
+    """Render page 1 of a PDF on white, `width` pixels wide (QtPdf). One at a time: PDFium,
+    which QtPdf uses, isn't made to be used from two threads at once."""
+    with _PDF_LOCK:
+        return _pdf_first_page(path, width)
+
+
+def _pdf_first_page(path, width):
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtCore import QSize
     try:

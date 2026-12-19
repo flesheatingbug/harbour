@@ -1687,7 +1687,7 @@ ApplicationWindow {
                                 radius: 12
                                 color: win.t.card
                                 FileIcon {
-                                    visible: !(detailsPane.d.isImage === true) && !(detailsPane.d.isPdf === true && pdfPrev.status === Image.Ready)
+                                    visible: !(detailsPane.d.isImage === true) && !(detailsPane.d.isPdf === true && pdfPrev.status === Image.Ready && pdfPrev.implicitWidth > 1)
                                     anchors.centerIn: parent
                                     size: 128
                                     iconName: detailsPane.d.iconName || "text-x-generic"
@@ -1704,7 +1704,7 @@ ApplicationWindow {
                                 }
                                 Image {                      // a PDF's first page
                                     id: pdfPrev
-                                    visible: detailsPane.d.isPdf === true && status === Image.Ready
+                                    visible: detailsPane.d.isPdf === true && status === Image.Ready && implicitWidth > 1
                                     anchors.fill: parent
                                     anchors.margins: 12
                                     fillMode: Image.PreserveAspectFit
