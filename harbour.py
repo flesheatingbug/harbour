@@ -2334,8 +2334,19 @@ class IconProvider(QQuickImageProvider):
 
     _win_cache = {}
 
+    _com = threading.local()
+
     def _win_icon(self, name):
         from PySide6.QtWidgets import QFileIconProvider
+        if not getattr(self._com, "ready", False):
+            # Qt asks for icons on its loader thread; without COM there, types whose icon comes from
+            # an app's icon handler (Acrobat's PDFs, for one) come back empty
+            self._com.ready = True
+            try:
+                import ctypes
+                ctypes.windll.ole32.CoInitializeEx(None, 0x2)     # COINIT_APARTMENTTHREADED
+            except Exception:
+                pass
         prov = QFileIconProvider()
         if name.startswith("path:"):
             try:
