@@ -872,13 +872,20 @@ class WinShellMenu:
         ci.cbSize = ct.sizeof(CMICEX)
         ci.fMask = 0x4000                                      # CMIC_MASK_UNICODE
         ci.hwnd = self.hwnd
-        ci.lpVerb = cmd_id - 1                                 # MAKEINTRESOURCE(offset)
+        ci.lpVerb = cmd_id - 1                                 # MAKEINTRESOURCE(offset), as Explorer does
         ci.lpVerbW = cmd_id - 1
         d = folder.replace("/", "\\")
         ci.lpDirectory = d.encode("mbcs", "replace")
         ci.lpDirectoryW = d
         ci.nShow = 1
         hr = self._call(self.cm, 4, ct.c_long, (ct.c_void_p, ct.byref(ci)))
+        verb = self._verb(cmd_id)
+        if hr < 0 and (hr & 0xFFFFFFFF) != 0x800704C7 and verb and verb.isascii():
+            vb, vw = ct.c_char_p(verb.encode("ascii")), ct.c_wchar_p(verb)     # then by its name
+            self._keep += [vb, vw]
+            ci.lpVerb = ct.cast(vb, ct.c_void_p)
+            ci.lpVerbW = ct.cast(vw, ct.c_void_p)
+            hr = self._call(self.cm, 4, ct.c_long, (ct.c_void_p, ct.byref(ci)))
         if hr < 0 and (hr & 0xFFFFFFFF) != 0x800704C7:       # ERROR_CANCELLED: the user said no
             raise OSError(f"Windows couldn't run it ({hr & 0xFFFFFFFF:#x})")
 
@@ -8213,13 +8220,19 @@ def run_selftest(app, engine, backend):
             d.close()
             check(backend.shellDrags, "file drags don't use Explorer's data object")
             print("Photos is the default for .jpg: " + str(win_default_appid(".jpg") == PHOTOS_APPID), file=sys.stderr)
-            cap = next((a for a in shell if a["name"].replace(" ", "").lower() == "copyaspath"), None)
-            if cap:
-                QGuiApplication.clipboard().setText("")
-                backend.runContextAction(cap["id"], [f])
-                spin(500)
-                got = QGuiApplication.clipboard().text()
-                check(os.path.basename(f) in got, f"Windows' Copy as path didn't run: clipboard {got!r}")
+            link = next((a for a in shell if a["name"] == "Create shortcut"), None)
+            check(link is not None, "no Create shortcut in the Windows menu")
+            if link:          # runs without any window: makes "notes.txt - Shortcut.lnk" beside it
+                before = set(os.listdir(tmp))
+                backend.runContextAction(link["id"], [f])
+                for _ in range(100):
+                    spin(50)
+                    new = [n for n in set(os.listdir(tmp)) - before if n.lower().endswith(".lnk")]
+                    if new:
+                        break
+                check(bool(new), f"Windows' Create shortcut didn't run: {sorted(set(os.listdir(tmp)) - before)}")
+                for n in new:
+                    os.remove(os.path.join(tmp, n))
 
         def check_inline_rename():
             from PySide6.QtCore import QObject as _QO
