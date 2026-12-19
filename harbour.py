@@ -41,7 +41,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.13.0"
+APP_VERSION = "2.13.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -8542,6 +8542,18 @@ def run_selftest(app, engine, backend):
             shown = field.property("text")
             want = folder.replace("/", "\\") if IS_WIN else folder
             check(shown == want, f"address bar shows {shown!r}, expected {want!r}")
+            # clicking the bar again while typing keeps what was typed
+            field.setProperty("text", shown + "/sub")
+            QMetaObject.invokeMethod(root, "editLocation")
+            spin(100)
+            check(field.property("text") == shown + "/sub", f"typed text lost on second click: {field.property('text')!r}")
+            QMetaObject.invokeMethod(root, "clearSearch")
+            # places without a folder path show their own address rather than an empty bar
+            backend.navigate("trash:")
+            spin(200)
+            QMetaObject.invokeMethod(root, "editLocation")
+            spin(100)
+            check(field.property("text") == "trash:", f"trash address shows {field.property('text')!r}")
             QMetaObject.invokeMethod(root, "clearSearch")
             backend.navigate(tmp)
             backend.navigate(shown_path(folder))
