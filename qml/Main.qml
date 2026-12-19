@@ -211,7 +211,12 @@ ApplicationWindow {
         searchField.selectAll()
     }
     // click the bar / Ctrl+L: the current path, selected, ready to be typed over (or the search being edited)
-    function editLocation() { startAddr(fm.searchQuery !== "" ? fm.searchQuery : (fm.isRealDir ? fm.location : "")) }
+    // Already editing: leave what's typed alone. Places like Trash or Recent show their own address (trash:, recent:)
+    // instead of an empty box, and Enter takes you back there.
+    function editLocation() {
+        if (addrEditing) { searchField.forceActiveFocus(); return }
+        startAddr(fm.searchQuery !== "" ? fm.searchQuery : fm.nativePath(fm.location))
+    }
     // Ctrl+F: straight to searching
     function editSearch() { startAddr(fm.searchQuery); addrStart = "" }
     function clearSearch() { searchTimer.stop(); addrEditing = false; fm.search(""); keyCatcher.forceActiveFocus() }
@@ -221,6 +226,10 @@ ApplicationWindow {
         for (var i = 0; i < formats.length; i++)
             if (String(formats[i]).indexOf("FileGroupDescriptorW") >= 0) return formats[i]
         return ""
+    }
+    function isOutlookDrag(formats) {
+        var f = formats.join(" ")
+        return f.indexOf("RenPrivate") >= 0 || f.indexOf("Outlook") >= 0
     }
     // files dragged out of an archive open in Ark: Ark extracts them when told where they went
     function isArkDrag(formats) { return formats.indexOf("application/x-kde-ark-dndextract-service") >= 0 }
@@ -234,13 +243,22 @@ ApplicationWindow {
         fm.dropVirtual(drop.formats, drop.getDataAsArrayBuffer(desc),
                        body.length ? drop.getDataAsArrayBuffer(body[0]) : new ArrayBuffer(0), dest)
     }
+    function shellDrag(proxy) {
+        var a = fm.startShellDrag(proxy.uris)
+        proxy.x = 0; proxy.y = 0
+        if (a >= 0) fm.dragFinished(proxy.uris, a)
+        else proxy.Drag.startDrag()      // not all in one folder (search results): Qt's own drag
+    }
     function handleDrop(urls, dest) {
         if (!dest || urls.length === 0 || fm.isNoopDrop(urls, dest)) return
         if (fm.fromTrash(urls)) { fm.dropUrlsTo(urls, dest, "move"); return }
         if (c.dropAction === "ask") {
             dropMenu.urls = urls
             dropMenu.dest = dest
-            dropMenu.popup()
+            fm.dragLog("drop of " + urls.length + " item(s) on " + dest + ": asking")
+            // open the menu once the drop has finished: on Windows the drop arrives inside the
+            // system's drag loop, and a menu opened there loses its first click
+            dropMenuTimer.restart()
         } else {
             fm.dropUrlsTo(urls, dest, c.dropAction)
         }
@@ -606,6 +624,7 @@ ApplicationWindow {
                         }
                         TextField {
                             id: searchField
+                            objectName: "addressField"
                             visible: win.addrEditing
                             anchors.fill: parent
                             anchors.leftMargin: 40
@@ -634,7 +653,8 @@ ApplicationWindow {
                             }
                             Keys.onEscapePressed: { searchTimer.stop(); win.addrEditing = false; keyCatcher.forceActiveFocus() }
                             Keys.onDownPressed: { win.addrEditing = false; keyCatcher.forceActiveFocus(); if (files.count > 0) files.moveCurrent(1, false) }
-                            onActiveFocusChanged: if (!activeFocus) win.addrEditing = false
+                            // switching to another app keeps the bar as it is; clicking elsewhere in Harbour closes it
+                            onActiveFocusChanged: if (!activeFocus && win.active) win.addrEditing = false
                         }
                         Timer {
                             id: searchTimer
@@ -806,6 +826,7 @@ ApplicationWindow {
                                     label: modelData.name
                                     glyph: Ic.placeGlyph(modelData.kind)
                                     muted: modelData.missing === true
+                                    glyphColor: modelData.color || "transparent"
                                     implicitHeight: 40
                                     acceptDrops: modelData.missing !== true
                                     active: fm.location === modelData.path && (modelData.kind !== "home" || fm.searchQuery === "")
@@ -973,7 +994,11 @@ ApplicationWindow {
                                 id: viewDrop
                                 anchors.fill: parent
                                 enabled: fm.isRealDir && fm.searchQuery === ""
-                                onEntered: (drag) => { drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" || win.isArkDrag(drag.formats) }
+                                onEntered: (drag) => {
+                                    drag.accepted = drag.hasUrls || win.virtualFormat(drag.formats) !== "" || win.isArkDrag(drag.formats)
+                                    if (!drag.hasUrls && win.virtualFormat(drag.formats) !== "" && win.isOutlookDrag(drag.formats))
+                                        fm.prepareOutlook()     // get PowerShell and Outlook ready before the drop
+                                }
                                 onDropped: (drop) => {
                                     if (win.isArkDrag(drop.formats)) win.dropFromArk(drop, fm.location)
                                     else if (drop.hasUrls) win.handleDrop(Ic.urlList(drop.urls), fm.location)
@@ -1096,7 +1121,10 @@ ApplicationWindow {
                                         Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
-                                        Drag.active: cellMa.drag.active
+                                        Drag.active: cellMa.drag.active && !fm.shellDrags
+                                        // Windows: Explorer's own drag instead (Office placeholders, Explorer's Move here)
+                                        readonly property bool shellDrag: cellMa.drag.active && fm.shellDrags
+                                        onShellDragChanged: if (shellDrag) Qt.callLater(win.shellDrag, dragProxy)
                                         Drag.onDragFinished: (action) => { dragProxy.x = 0; dragProxy.y = 0; fm.dragFinished(dragProxy.uris, action) }
                                     }
                                     MouseArea {
@@ -1353,7 +1381,10 @@ ApplicationWindow {
                                         Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
-                                        Drag.active: rowMa.drag.active
+                                        Drag.active: rowMa.drag.active && !fm.shellDrags
+                                        // Windows: Explorer's own drag instead (Office placeholders, Explorer's Move here)
+                                        readonly property bool shellDrag: rowMa.drag.active && fm.shellDrags
+                                        onShellDragChanged: if (shellDrag) Qt.callLater(win.shellDrag, rowDragProxy)
                                         Drag.onDragFinished: (action) => { rowDragProxy.x = 0; rowDragProxy.y = 0; fm.dragFinished(rowDragProxy.uris, action) }
                                     }
                                     MouseArea {
@@ -1482,7 +1513,10 @@ ApplicationWindow {
                                         Drag.imageSource: "image://icon/" + (model.isDir ? "folder" : model.iconName)
                                         Drag.hotSpot.x: 24
                                         Drag.hotSpot.y: 24
-                                        Drag.active: crowMa.drag.active
+                                        Drag.active: crowMa.drag.active && !fm.shellDrags
+                                        // Windows: Explorer's own drag instead (Office placeholders, Explorer's Move here)
+                                        readonly property bool shellDrag: crowMa.drag.active && fm.shellDrags
+                                        onShellDragChanged: if (shellDrag) Qt.callLater(win.shellDrag, crowDragProxy)
                                         Drag.onDragFinished: (action) => { crowDragProxy.x = 0; crowDragProxy.y = 0; fm.dragFinished(crowDragProxy.uris, action) }
                                     }
                                     MouseArea {
@@ -2295,6 +2329,7 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.share; text: "Send with KDE Connect…"; visible: fm.hasKdeConnect; onTriggered: fm.shareKdeConnect(win.menuPath) }
     }
 
+    Timer { id: dropMenuTimer; interval: 60; onTriggered: dropMenu.popup() }
     GMenu {
         id: dropMenu
         property var urls: []
@@ -2365,6 +2400,31 @@ ApplicationWindow {
             onTriggered: win.confirm(("Empty Trash?").replace(/Trash/g, fm.trashName), ("All items in the Trash will be permanently deleted.").replace(/Trash/g, fm.trashName), ("Empty Trash").replace(/Trash/g, fm.trashName), () => fm.emptyTrash())
         }
         GSep {}
+        GMenu {
+            id: placeColourSub
+            title: "Colour"
+            glyph: Ic.palette
+            GMenuItem {
+                text: "Default"
+                dot: win.t.icon
+                checkable: true
+                checked: !placeMenu.place.color
+                onTriggered: fm.setPlaceColor(placeMenu.place.path, "")
+            }
+            Instantiator {
+                model: fm.folderColours
+                delegate: GMenuItem {
+                    required property var modelData
+                    text: modelData.name
+                    dot: modelData.color
+                    checkable: true
+                    checked: placeMenu.place.color === modelData.color
+                    onTriggered: fm.setPlaceColor(placeMenu.place.path, modelData.color)
+                }
+                onObjectAdded: (index, object) => placeColourSub.insertItem(index + 1, object)
+                onObjectRemoved: (index, object) => placeColourSub.removeItem(object)
+            }
+        }
         GMenuItem { glyph: Ic.rename; text: "Rename…"; onTriggered: { placeRenameDialog.path = placeMenu.place.path; placeRenameField.text = placeMenu.place.name; placeRenameDialog.open(); placeRenameField.forceActiveFocus(); placeRenameField.selectAll() } }
         GMenuItem { glyph: Ic.arrowUp2; text: "Move Up"; onTriggered: fm.movePin(placeMenu.place.path, -1) }
         GMenuItem { glyph: Ic.arrowDown2; text: "Move Down"; onTriggered: fm.movePin(placeMenu.place.path, 1) }
@@ -2780,7 +2840,7 @@ ApplicationWindow {
                 rowSpacing: 10
                 Layout.fillWidth: true
                 Text { text: "Location"; color: win.t.sub; font.pixelSize: 14 }
-                Text { text: propsDialog.info.fullPath || ""; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+                Text { text: fm.nativePath(propsDialog.info.fullPath || ""); color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
                 Text { text: "Size"; color: win.t.sub; font.pixelSize: 14 }
                 Text { text: propsDialog.sizeText; color: win.t.text; font.pixelSize: 14; Layout.fillWidth: true; wrapMode: Text.WordWrap }
                 Text { visible: propsDialog.info.isLink === true; text: "Points to"; color: win.t.sub; font.pixelSize: 14 }
