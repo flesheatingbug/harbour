@@ -2310,28 +2310,23 @@ TRASH_NAME = "Recycle Bin" if IS_WIN else "Trash"
 
 # Saves what is being dragged out of classic Outlook into a folder (see Backend._save_from_outlook)
 OUTLOOK_SAVE_PS = r"""
-param([string]$dest, [string]$namesFile)
+param([string]$requestFile)
 $ErrorActionPreference = 'Stop'
+# Started as soon as a drag from Outlook comes over Harbour: get hold of Outlook now, then wait for
+# the drop to write the request file (first line the folder to save into, then one name per line).
 $ol = $null
-if (-not $namesFile) {
-    # started early, while the drag is still over Harbour: get hold of Outlook now, then wait
-    # for the drop to send the folder and the names (one per line, blank line to finish)
-    if (-not $env:HARBOUR_OUTLOOK_TEST) {
-        try { $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') } catch {}
-    }
-    [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
-    $dest = [Console]::In.ReadLine()
-    if (-not $dest) { exit 3 }
-    $names = @()
-    while ($true) {
-        $ln = [Console]::In.ReadLine()
-        if (-not $ln) { break }
-        $names += [string]$ln
-    }
-} else {
-    # one name per line (Windows PowerShell 5.1 wraps a JSON array in a second array)
-    $names = @(Get-Content -Encoding UTF8 $namesFile | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+if (-not $env:HARBOUR_OUTLOOK_TEST) {
+    try { $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') } catch {}
 }
+$until = (Get-Date).AddMinutes(2)
+while (-not (Test-Path -LiteralPath $requestFile)) {
+    if ((Get-Date) -gt $until) { exit 3 }
+    Start-Sleep -Milliseconds 40
+}
+# (Windows PowerShell 5.1 wraps a JSON array in a second array, hence lines)
+$lines = @(Get-Content -Encoding UTF8 -LiteralPath $requestFile | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
+$dest = $lines[0]
+$names = @($lines | Select-Object -Skip 1)
 if ($env:HARBOUR_OUTLOOK_TEST) {     # self-test: no Outlook, just prove the names arrive intact
     foreach ($nm in $names) { [IO.File]::WriteAllText([IO.Path]::Combine($dest, $nm), 'x') }
     exit 0
@@ -6921,15 +6916,16 @@ class Backend(QObject):
             return
         self.errorMessage.emit("The app these came from doesn't hand them over as files. Save them to a folder there first")
 
-    def _outlook_proc(self, args):
-        """powershell.exe running the Outlook hand-over script (its .ps1 written next to a temp dir)."""
+    def _outlook_proc(self):
+        """powershell.exe running the Outlook hand-over script; it waits for <base>/request.txt."""
         base = tempfile.mkdtemp(prefix="harbour-ol-")
         script = os.path.join(base, "save.ps1")
         with open(script, "w", encoding="utf-8-sig") as f:
             f.write(OUTLOOK_SAVE_PS)
         proc = QProcess(self)
         proc.setProgram("powershell.exe")
-        proc.setArguments(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script] + args)
+        proc.setArguments(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+                           os.path.join(base, "request.txt")])
         return proc, base
 
     @Slot()
@@ -6942,8 +6938,8 @@ class Backend(QObject):
         if warm and warm[0].state() != QProcess.NotRunning:
             warm[2].start()                      # still waiting: keep it a while longer
             return
-        proc, base = self._outlook_proc([])
-        timer = QTimer(self, singleShot=True, interval=120000)
+        proc, base = self._outlook_proc()
+        timer = QTimer(self, singleShot=True, interval=115000)
 
         def expire():                            # dragged away without dropping
             if getattr(self, "_outlook_warm", None) and self._outlook_warm[0] is proc:
@@ -6966,9 +6962,14 @@ class Backend(QObject):
         else:
             if warm:
                 warm[2].stop()
-            proc, base = self._outlook_proc([])
+            proc, base = self._outlook_proc()
             proc.finished.connect(lambda *_: shutil.rmtree(base, ignore_errors=True))
             proc.start()
+        # the request: written under another name first, so the script never reads half of it
+        req = os.path.join(base, "request.txt")
+        with open(req + ".part", "w", encoding="utf-8-sig") as f:
+            f.write("\n".join([os.path.abspath(tmp)] + list(names)) + "\n")
+        os.replace(req + ".part", req)
         self._procs.append(proc)
         self.infoMessage.emit("Getting " + (names[0] if len(names) == 1 else f"{len(names)} items") + " from Outlook…")
 
@@ -6983,8 +6984,6 @@ class Backend(QObject):
                 self.errorMessage.emit("Outlook didn't hand over the files" + (f": {out.splitlines()[-1]}" if out else "")
                                        + ". (The new Outlook app can't do this; drag from classic Outlook or save them first.)")
         proc.finished.connect(done)
-        proc.write(("\n".join([os.path.abspath(tmp)] + list(names)) + "\n\n").encode("utf-8"))
-        proc.closeWriteChannel()
 
     @Slot(str, str, str)
     def extractFromArk(self, service, obj_path, dest):
@@ -7225,8 +7224,11 @@ class Backend(QObject):
         return sorted(out, key=lambda v: ((v["group"] or "").lower(), v["name"].lower()))
 
     def _win_hwnd(self):
+        """The window's handle for Windows dialogs, 0 if it has no real one (off-screen self-test)."""
         try:
-            return int(self.window.winId()) if self.window is not None else 0
+            import ctypes
+            h = int(self.window.winId()) if self.window is not None else 0
+            return h if h and ctypes.windll.user32.IsWindow(ctypes.c_void_p(h)) else 0
         except Exception:
             return 0
 
