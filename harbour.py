@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import zipfile
@@ -2263,6 +2264,7 @@ def icon_fallbacks(name):
 
 
 _VISIBLE = {}
+_DRAWN = {}
 
 
 def visible_pixmap(pm):
@@ -2278,10 +2280,16 @@ def visible_pixmap(pm):
 
 
 def drawn_file_icon(w, h, ext=""):
-    """A plain page with a folded corner (and a red band for PDFs), for when no icon is found."""
-    from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap, QFont
+    """A plain page with a folded corner (and a red band for PDFs), for when no icon is found.
+    Qt asks image providers from its loader thread, where painting on a QPixmap can crash,
+    so this paints a QImage (safe on any thread) without text and converts it at the end."""
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
     from PySide6.QtCore import QRectF
-    pm = QPixmap(w, h)
+    w, h = max(1, int(w)), max(1, int(h))
+    key = (w, h, ext.lower() == "pdf")
+    if key in _DRAWN:
+        return QPixmap.fromImage(_DRAWN[key])
+    pm = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -2310,15 +2318,14 @@ def drawn_file_icon(w, h, ext=""):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor("#d93a2f"))
         p.drawRoundedRect(band, ph * 0.04, ph * 0.04)
-        if h >= 20:
-            f = QFont()
-            f.setBold(True)
-            f.setPixelSize(max(6, int(ph * 0.2)))
-            p.setFont(f)
-            p.setPen(QColor("white"))
-            p.drawText(band, Qt.AlignmentFlag.AlignCenter, "PDF")
+        p.setBrush(QColor(255, 255, 255, 220))       # three white "text" lines on the band, no fonts needed
+        lh = max(1.0, band.height() * 0.14)
+        for i, frac in enumerate((0.7, 0.5, 0.6)):
+            p.drawRect(QRectF(band.x() + band.width() * 0.14, band.y() + band.height() * (0.22 + i * 0.25),
+                              band.width() * frac, lh))
     p.end()
-    return pm
+    _DRAWN[key] = pm
+    return QPixmap.fromImage(pm)
 
 
 class IconProvider(QQuickImageProvider):
@@ -2347,6 +2354,14 @@ class IconProvider(QQuickImageProvider):
         return prov.icon(kind)
 
     def requestPixmap(self, id_, size, requestedSize):
+        try:
+            return self._request(id_, size, requestedSize)
+        except Exception:
+            traceback.print_exc()
+            from PySide6.QtGui import QPixmap
+            return QPixmap()
+
+    def _request(self, id_, size, requestedSize):
         name = id_.split("?")[0]
         w = requestedSize.width() if requestedSize.width() > 0 else 64
         h = requestedSize.height() if requestedSize.height() > 0 else w
@@ -7988,7 +8003,19 @@ def run_selftest(app, engine, backend):
                 spin(600)
                 if os.environ.get("HARBOUR_SELFTEST_SHOT"):
                     root.grabWindow().save(os.environ["HARBOUR_SELFTEST_SHOT"] + f"-pdf-{vm}.png")
+            # switching views while many PDF thumbnails load must not crash
+            for i in range(40):
+                write_pdf(os.path.join(pd, f"bill {i:02d}.pdf"), f"bill {i}")
+            backend.refresh()
+            spin(300)
+            for r in range(4):
+                for vm in ("grid", "list", "compact"):
+                    backend.setCfg("viewMode", vm)
+                    spin(60 if r % 2 else 400)
+            for i in range(40):
+                os.remove(os.path.join(pd, f"bill {i:02d}.pdf"))
             backend.setCfg("viewMode", vm0)
+            backend.refresh()
             spin(200)
             three = [os.path.join(pd, n) for n in ("a letter.pdf", "scan.png", "notes.md")]
             check(backend.pdfCount(three) == 3 and backend.pdfName(three) == "a letter (merged).pdf", backend.pdfName(three))
@@ -8518,6 +8545,17 @@ def main():
         sys.stdout = open(os.devnull, "w")
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w")
+    try:     # if Harbour ever crashes, the stack ends up in crash.log in the settings folder
+        import faulthandler
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cl = CONFIG_DIR / "crash.log"
+        _crash_log = open(cl, "a" if cl.exists() and cl.stat().st_size < 200_000 else "w", encoding="utf-8")
+        _crash_log.write(f"--- Harbour {APP_VERSION} started {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        _crash_log.flush()
+        faulthandler.enable(_crash_log, all_threads=True)
+        globals()["_CRASH_LOG"] = _crash_log
+    except Exception:
+        pass
     if "--set-default" in sys.argv or "--reset-default" in sys.argv:
         on = "--set-default" in sys.argv
         err = win_set_default(on) or win_set_run_at_login(on)
