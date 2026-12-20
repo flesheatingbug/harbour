@@ -4135,6 +4135,7 @@ class Backend(QObject):
         self._search_query = ""
         self._search_gen = 0
         self._list_gen = 0                 # network folders are listed on a thread (_load_async)
+        threading.Thread(target=Backend._prepare_type_keys, daemon=True).start()
         self._search_pending = None        # (gen, entries) not shown yet
         self._search_flush = QTimer()
         self._search_flush.setSingleShot(True)
@@ -4339,14 +4340,21 @@ class Backend(QObject):
         names that a full-name pattern can match (Makefile.am, CMakeLists.txt, libfoo.so.1.2)
         are always asked of Qt."""
         if Backend._MIME_SPECIAL is None:
-            import fnmatch
-            pats = [fnmatch.translate(g.lower()) for mt in self.mdb.allMimeTypes() for g in mt.globPatterns()
-                    if not re.fullmatch(r"\*\.[^*?\[\]]+", g)]
-            Backend._MIME_SPECIAL = re.compile("|".join(pats)) if pats else re.compile(r"(?!)")
+            return None                    # not worked out yet (see _prepare_type_keys): ask Qt
         low = name.lower()
         if "." not in low.lstrip(".") or Backend._MIME_SPECIAL.match(low):
             return None
         return ".".join(name.lstrip(".").split(".")[1:][-3:])     # case kept: *.C is C++, *.c is C
+
+    @staticmethod
+    def _prepare_type_keys():
+        """The file-name patterns that need more than an extension (~0.1 s, so on a thread at start-up)."""
+        if Backend._MIME_SPECIAL is not None:
+            return
+        import fnmatch
+        pats = [fnmatch.translate(g.lower()) for mt in QMimeDatabase().allMimeTypes() for g in mt.globPatterns()
+                if not re.fullmatch(r"\*\.[^*?\[\]]+", g)]
+        Backend._MIME_SPECIAL = re.compile("|".join(pats)) if pats else re.compile(r"(?!)")
 
     def make_entry(self, path, name=None, st=None, cache=None):
         """One row of the file list. `cache` (a dict kept for one listing) shares the file-type and
@@ -8771,6 +8779,8 @@ def run_selftest(app, engine, backend):
                 SELFTEST_LOG.append("note: no PDF reader here, PDF search not tested")
                 return
             write_pdf(os.path.join(tmp, "manual.pdf"), "zebra crossing marker")
+            open(os.path.join(tmp, "animals.txt"), "w").write("Stripes: a ZEBRA has them\n")
+            open(os.path.join(tmp, "tiere.txt"), "w", encoding="utf-8").write("Straße: noch ein Zebra\n")
             backend.navigate(tmp)
             backend.setCfg("searchContents", True)
             backend.search("zebra")
@@ -8780,7 +8790,14 @@ def run_selftest(app, engine, backend):
                     break
             hits = [e for e in backend.files._all if e["path"].endswith("manual.pdf")]
             check(hits and hits[0].get("contentMatch"), "PDF text not found by search")
+            for nm in ("animals.txt", "tiere.txt"):        # plain ASCII text and UTF-8 text, any case
+                check(any(e["path"].endswith(nm) and e.get("contentMatch") for e in backend.files._all),
+                      f"text in {nm} not found by search")
+            # ...looked for by helper processes, not on the window's thread
+            check(CONTENT_POOL["used"] > 0, "content search didn't use its helper processes")
             backend.search("")
+            for nm in ("animals.txt", "tiere.txt"):
+                os.remove(os.path.join(tmp, nm))
 
         def spin(ms=300):
             end = time.monotonic() + ms / 1000
