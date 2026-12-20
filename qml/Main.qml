@@ -1597,7 +1597,7 @@ ApplicationWindow {
                                 }
                                 Text {
                                     anchors.horizontalCenter: parent.horizontalCenter
-                                    text: fm.searching ? (fm.location.indexOf("network:") === 0 ? "Looking for computers on your network…" : "Searching…") : fm.emptyText
+                                    text: fm.searching ? (fm.location.indexOf("network:") === 0 ? "Looking for computers on your network…" : "Searching…") : fm.listing ? "Loading…" : fm.emptyText
                                     color: win.t.sub
                                     font.pixelSize: 15
                                 }
