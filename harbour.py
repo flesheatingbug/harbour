@@ -42,7 +42,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.13.2"
+APP_VERSION = "2.13.3"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -1809,16 +1809,34 @@ class Progress:
             self.emit(self.done, self.total, self.name)
 
 
-def copy_with_progress(src, dst, prog):
-    """Copy a file, symlink or whole folder to dst (which must not exist), counting bytes."""
+def copy_with_progress(src, dst, prog, skipped=None):
+    """Copy a file, symlink or whole folder to dst (which must not exist), counting bytes.
+    With a `skipped` list, anything inside a folder that disappears while it's being copied
+    (deleted or moved away mid-copy), or that can't be read, is noted there as (path, reason)
+    and the copy carries on with the rest, as Explorer does, instead of failing as a whole."""
     st = os.lstat(src)
     if stat.S_ISLNK(st.st_mode):
         os.symlink(os.readlink(src), dst)
         return
     if stat.S_ISDIR(st.st_mode):
         os.makedirs(dst)
-        for de in os.scandir(src):
-            copy_with_progress(de.path, os.path.join(dst, de.name), prog)
+        try:
+            with os.scandir(src) as it:
+                entries = list(it)              # read the listing now: the folder can change under us
+        except OSError as ex:
+            why = source_problem(ex, src) if skipped is not None else ""
+            if not why:
+                raise
+            skipped.append((src, why))
+            entries = []
+        for de in entries:
+            try:
+                copy_with_progress(de.path, os.path.join(dst, de.name), prog, skipped)
+            except OSError as ex:
+                why = source_problem(ex, de.path) if skipped is not None else ""
+                if not why:
+                    raise
+                skipped.append((de.path, why))
         try:
             shutil.copystat(src, dst, follow_symlinks=False)
         except OSError:
@@ -1827,11 +1845,45 @@ def copy_with_progress(src, dst, prog):
     if not stat.S_ISREG(st.st_mode):
         return                                  # sockets, fifos, devices: skip
     prog.file(os.path.basename(src))
-    copy_file_fast(src, dst, prog)
+    try:
+        copy_file_fast(src, dst, prog)
+    except OSError:
+        if skipped is not None and os.path.lexists(dst):
+            try:                                # don't leave half a file behind if it gets skipped
+                os.remove(dst)
+            except OSError:
+                pass
+        raise
     try:
         shutil.copystat(src, dst, follow_symlinks=False)
     except OSError:
         pass
+
+
+def source_problem(ex, path):
+    """Why copying `path` failed if the fault is the source's (so the item can be skipped and the
+    copy go on): "" when it's something else, like a full or read-only destination."""
+    if isinstance(ex, Cancelled):
+        return ""
+    if not os.path.lexists(path):
+        return "no longer there (removed during the copy)"
+    if isinstance(ex, (PermissionError, FileNotFoundError)) or getattr(ex, "winerror", 0) in (5, 32, 33):
+        try:                                    # can we read it? (the error might be about the destination)
+            if os.path.isdir(path) and not os.path.islink(path):
+                with os.scandir(path) as it:
+                    next(it, None)
+            elif os.path.isfile(path):
+                with open(path, "rb") as f:
+                    f.read(1)
+            else:
+                return ""
+        except PermissionError:
+            return "couldn't be read (no permission, or in use)"
+        except FileNotFoundError:
+            return "no longer there (removed during the copy)"
+        except OSError:
+            return ""
+    return ""
 
 
 FAST_COPY = {"how": ""}       # the last way a file was copied (for the self-test)
@@ -5545,6 +5597,7 @@ class Backend(QObject):
 
     def _op_worker(self, kind, srcs, dest, job):
         errors, done_paths, admin = [], [], []
+        job["skipped"] = []                 # (path, reason) for items inside folders that couldn't be copied
         stop = lambda: job["cancel"]
         self._tls.job = job                 # so _ask_conflict and remote copies know which job asks
 
@@ -5598,7 +5651,7 @@ class Backend(QObject):
                     if final:
                         done_paths.append(final)
                     if kind == "move":
-                        self._finish_move(s_abs, copied)
+                        self._finish_move(s_abs, copied, job["skipped"])
                 elif kind == "extract":
                     mode, _, then = dest.partition("+")
                     done_paths.append(extract_archive(s, mode))
@@ -5655,7 +5708,7 @@ class Backend(QObject):
             self._opProgress.emit(job["id"], (i + 1) / total)
         if kind == "delete" and dest == "empty-trash":
             finish_empty_trash()
-        finish({"errors": errors, "paths": done_paths, "admin": admin})
+        finish({"errors": errors, "paths": done_paths, "admin": admin, "skippedItems": job["skipped"]})
 
     def _compress_worker(self, srcs, dest, job, finish, stop):
         try:
@@ -5728,8 +5781,15 @@ class Backend(QObject):
                 if choice == "rename":
                     t = unique_path(t)
                 elif choice == "merge" and s_dir and t_dir:
+                    skipped = self._skip_list()
                     for de in sorted(os.scandir(s), key=lambda d: d.name):
-                        self._place(de.path, os.path.join(t, de.name), prog, move, copied)
+                        try:
+                            self._place(de.path, os.path.join(t, de.name), prog, move, copied)
+                        except OSError as ex:
+                            why = source_problem(ex, de.path) if skipped is not None else ""
+                            if not why:
+                                raise
+                            skipped.append((de.path, why))
                     return t
                 else:                                              # replace, safely
                     if move and not s_dir and not t_dir and self._dev(s) == self._dev(os.path.dirname(t)):
@@ -5783,7 +5843,7 @@ class Backend(QObject):
             self._kio_copy(s, t, prog)
             return
         try:
-            copy_with_progress(s, t, prog)
+            copy_with_progress(s, t, prog, self._skip_list())
         except OSError as ex:
             if ex.errno == errno.EIO and not IS_WIN and kio_client():
                 if os.path.lexists(t):
@@ -5794,6 +5854,11 @@ class Backend(QObject):
                 self._kio_copy(s, t, prog)
                 return
             raise
+
+    def _skip_list(self):
+        """The running copy/move job's list of items skipped because they vanished or couldn't be read."""
+        job = getattr(self._tls, "job", None)
+        return job.get("skipped") if isinstance(job, dict) else None
 
     def _kio_copy(self, s, t, prog):
         src = self._remote_url(s) or QUrl.fromLocalFile(os.path.abspath(s)).toString()
@@ -5840,11 +5905,34 @@ class Backend(QObject):
             prog.done += size - seen
             prog.report(force=True)
 
-    def _finish_move(self, src, copied):
-        """After a move, remove what was copied; anything skipped stays where it was."""
+    def _finish_move(self, src, copied, skipped=()):
+        """After a move, remove what was copied; anything skipped stays where it was (including
+        files inside a folder that couldn't be read, so a move never loses what it didn't copy)."""
+        keep = [os.path.normcase(os.path.abspath(k)) for k, _ in skipped if os.path.lexists(k)]
+
+        def kept(path):
+            path = os.path.normcase(os.path.abspath(path))
+            return any(path == k or path.startswith(k + os.sep) for k in keep)
         for p in copied:
-            if os.path.lexists(p):
+            if not os.path.lexists(p):
+                continue
+            pa = os.path.normcase(os.path.abspath(p))
+            if not any(k == pa or k.startswith(pa + os.sep) for k in keep):
                 force_remove(p)
+            elif os.path.isdir(p) and not os.path.islink(p) and not kept(p):
+                for root, dirs, files in os.walk(p, topdown=False):
+                    for name in files + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+                        fp = os.path.join(root, name)
+                        if not kept(fp):
+                            try:
+                                force_remove(fp)
+                            except OSError:
+                                pass
+                    if not kept(root):
+                        try:
+                            os.rmdir(root)                         # only succeeds when empty
+                        except OSError:
+                            pass
         if os.path.isdir(src) and not os.path.islink(src):
             for root, dirs, files in os.walk(src, topdown=False):
                 try:
@@ -6197,10 +6285,25 @@ class Backend(QObject):
 
     def _on_op_done(self, kind, result):
         job = self._jobs.get(result.get("id"))
+        skipped = [] if result.get("cancelled") else (result.get("skippedItems") or [])
+        skip_msg = ""
+        if skipped:
+            names = ", ".join("“" + os.path.basename(p.rstrip("/\\")) + "”" for p, _ in skipped[:3])
+            more = f" and {len(skipped) - 3} more" if len(skipped) > 3 else ""
+            gone = all(w.startswith("no longer") for _, w in skipped)
+            unread = all(w.startswith("couldn't") for _, w in skipped)
+            one = len(skipped) == 1
+            it = "it was" if one else "they were"
+            why = (f"{it} removed during the copy" if gone else
+                   f"{'it' if one else 'they'} couldn't be read" if unread else
+                   "removed during the copy or couldn't be read")
+            skip_msg = f"{'Copied' if kind == 'copy' else 'Moved'} the rest, but skipped {names}{more}: {why}"
+            if kind == "move" and not gone:
+                skip_msg += " (left where it was)" if one else " (left where they were)"
         if job:
             errs = result.get("errors") or []
-            self._end_job(job, not errs and not result.get("cancelled"),
-                          "Stopped" if result.get("cancelled") else (errs[0] if errs else ""))
+            self._end_job(job, not errs and not skipped and not result.get("cancelled"),
+                          "Stopped" if result.get("cancelled") else (errs[0] if errs else skip_msg))
         if result.get("cancelled"):
             self.infoMessage.emit("Stopped — the item being moved was left where it was"
                                   if kind == "move" else "Stopped")
@@ -6208,7 +6311,9 @@ class Backend(QObject):
             self.adminNeeded.emit(result["admin"])
         elif result["errors"]:
             extra = f" (+{len(result['errors']) - 1} more)" if len(result["errors"]) > 1 else ""
-            self.errorMessage.emit(result["errors"][0] + extra)
+            self.errorMessage.emit(result["errors"][0] + extra + (" — " + skip_msg if skip_msg else ""))
+        elif skip_msg:
+            self.errorMessage.emit(skip_msg)
         self._load(keep=True)
         if kind == "extract" and result["paths"]:
             n = len(result["paths"])
@@ -8557,6 +8662,74 @@ def run_selftest(app, engine, backend):
             check(kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt") == "smb://nas/media/a%20b.txt",
                   kio_fuse_url("/run/user/1000/kio-fuse-AbCd/smb/nas/media/a b.txt"))
 
+        def check_vanishing_source():
+            """A folder deleted from the source while it's being copied is skipped, and the copy
+            carries on with everything else (it used to stop and throw away what it had copied)."""
+            src = np(os.path.join(tmp, "vanish-src"))
+            dst = np(os.path.join(tmp, "vanish-dst"))
+            for sub in ("one", "two", "three", "four"):
+                os.makedirs(os.path.join(src, sub, "deeper"))
+                for n in ("a.txt", "b.txt"):
+                    with open(os.path.join(src, sub, n), "w") as f:
+                        f.write(sub * 1000)
+                with open(os.path.join(src, sub, "deeper", "c.txt"), "w") as f:
+                    f.write(sub)
+            os.makedirs(dst)
+            real = copy_file_fast
+            hit = {"first": None, "gone": []}
+
+            def deleting_copy(a, b, prog):
+                if hit["first"] is None:          # first file copied: delete two folders not started yet
+                    hit["first"] = os.path.relpath(a, src).split(os.sep)[0]
+                    for sub in ("one", "two", "three", "four"):
+                        if sub != hit["first"] and not os.path.exists(os.path.join(dst, "vanish-src", sub)) \
+                                and len(hit["gone"]) < 2:
+                            shutil.rmtree(os.path.join(src, sub))
+                            hit["gone"].append(sub)
+                return real(a, b, prog)
+            msgs = []
+            catch = lambda m: msgs.append(m)
+            backend.errorMessage.connect(catch)
+            globals()["copy_file_fast"] = deleting_copy
+            try:
+                backend._start_op("copy", [src], dst)
+                for _ in range(300):
+                    spin(30)
+                    if not backend._jobs:
+                        break
+                spin(200)
+            finally:
+                globals()["copy_file_fast"] = real
+                backend.errorMessage.disconnect(catch)
+                SELFTEST_LOG[:] = [m for m in SELFTEST_LOG if "Copied the rest, but skipped" not in m]
+            out = os.path.join(dst, "vanish-src")
+            check(len(hit["gone"]) == 2, f"test setup: deleted {hit['gone']}")
+            left = sorted(set(("one", "two", "three", "four")) - set(hit["gone"]))
+            for sub in left:
+                for rel in ("a.txt", "b.txt", os.path.join("deeper", "c.txt")):
+                    check(os.path.isfile(os.path.join(out, sub, rel)), f"{sub}/{rel} wasn't copied after a folder vanished")
+            check(not backend._jobs, "the copy didn't finish")
+            check(any("Copied the rest, but skipped" in m and all(g in m for g in hit["gone"]) for m in msgs),
+                  f"skipped folders not reported: {msgs}")
+            check(source_problem(FileNotFoundError(2, "gone"), os.path.join(src, "nope")).startswith("no longer"),
+                  "a missing source isn't treated as skippable")
+            check(source_problem(OSError(errno.ENOSPC, "full"), os.path.join(src, left[0], "a.txt")) == "",
+                  "a full destination would be skipped instead of stopping the copy")
+            # a move that couldn't read one file removes what it copied but leaves that file
+            mv = np(os.path.join(tmp, "vanish-move"))
+            os.makedirs(os.path.join(mv, "sub"))
+            for rel in ("x.txt", "keep.txt", os.path.join("sub", "y.txt")):
+                with open(os.path.join(mv, rel), "w") as f:
+                    f.write("x")
+            backend._finish_move(mv, [mv], [(os.path.join(mv, "keep.txt"), "couldn't be read"),
+                                            (os.path.join(mv, "gone.txt"), "no longer there")])
+            check(os.path.isfile(os.path.join(mv, "keep.txt")) and not os.path.exists(os.path.join(mv, "x.txt"))
+                  and not os.path.exists(os.path.join(mv, "sub")), f"move clean-up: {list(os.walk(mv))}")
+            backend._finish_move(mv, [mv], [])
+            check(not os.path.exists(mv), "move clean-up left the source folder")
+            shutil.rmtree(src, ignore_errors=True)
+            shutil.rmtree(dst, ignore_errors=True)
+
         def check_compress():
             croot = np(os.path.join(tmp, "zipme"))
             os.makedirs(os.path.join(croot, "Photos", "deep"))
@@ -8877,6 +9050,7 @@ def run_selftest(app, engine, backend):
             ("tabs", check_tabs),
             ("drag a tab out to a new window", check_tear_off),
             ("copies side by side, pause and stop", check_parallel_jobs),
+            ("keep copying when a source folder vanishes", check_vanishing_source),
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
             ("Windows-style address, place colours", check_address_and_colours),
