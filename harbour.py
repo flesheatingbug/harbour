@@ -37,7 +37,8 @@ from PySide6.QtCore import QFile, QProcessEnvironment
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageReader
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
-from PySide6.QtQuick import QQuickImageProvider, QQuickWindow
+from PySide6.QtQuick import (QQuickAsyncImageProvider, QQuickImageProvider, QQuickImageResponse,
+                              QQuickTextureFactory, QQuickWindow)
 from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
@@ -1097,6 +1098,144 @@ def unescape_xml(t):
             .replace("&amp;", "&"))
 
 
+def content_match(path, ext, q):
+    """The snippet around `q` (casefolded) inside a file, or None. Plain-ASCII text files are
+    checked as bytes first, which skips decoding and two lower-casing copies of every file that
+    doesn't match (most of the time a content search took)."""
+    if ext in TEXT_EXTS and q.isascii():
+        try:
+            if os.path.getsize(path) > 8_000_000:
+                return None
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError:
+            return None
+        if raw.isascii():
+            if raw.lower().find(q.encode()) < 0:
+                return None
+            return content_snippet(raw.decode("ascii"), q)
+    try:
+        text = document_text(path, ext)
+    except OSError:
+        return None
+    return content_snippet(text, q) if text else None
+
+
+def content_match_many(items, q):
+    """content_match for a batch of (path, ext): what a search helper process runs."""
+    out = []
+    for p, ext in items:
+        snip = content_match(p, ext, q)
+        if snip:
+            out.append((p, snip))
+    return out
+
+
+def _watch_parent(ppid):
+    """In a helper process: end together with Harbour, even if Harbour crashed or was killed."""
+    def run():
+        if IS_WIN:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, ppid)      # SYNCHRONIZE
+            if not h:
+                return
+            ctypes.windll.kernel32.WaitForSingleObject(h, 0xFFFFFFFF)
+        else:
+            while os.getppid() == ppid:
+                time.sleep(2)
+        os._exit(0)
+    threading.Thread(target=run, daemon=True).start()
+
+
+CONTENT_POOL = {"pool": None, "timer": None, "used": 0, "lock": threading.Lock()}
+
+
+def _content_pool():
+    """Helper processes that look inside files, so a content search uses every core and doesn't
+    compete with the window for Python's lock. They go away after two idle minutes."""
+    with CONTENT_POOL["lock"]:
+        if CONTENT_POOL["timer"] is not None:
+            CONTENT_POOL["timer"].cancel()
+            CONTENT_POOL["timer"] = None
+        if CONTENT_POOL["pool"] is None:
+            try:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                n = max(1, min(4, (os.cpu_count() or 2) - 1))
+                CONTENT_POOL["pool"] = ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"),
+                                                           initializer=_watch_parent, initargs=(os.getpid(),))
+                CONTENT_POOL["workers"] = n
+            except Exception:
+                return None
+        return CONTENT_POOL["pool"]
+
+
+def _content_pool_idle():
+    def stop():
+        with CONTENT_POOL["lock"]:
+            pool, CONTENT_POOL["pool"] = CONTENT_POOL["pool"], None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+    with CONTENT_POOL["lock"]:
+        if CONTENT_POOL["timer"] is not None:
+            CONTENT_POOL["timer"].cancel()
+        t = threading.Timer(120, stop)
+        t.daemon = True
+        CONTENT_POOL["timer"] = t
+        t.start()
+
+
+def content_matches(candidates, q):
+    """(path, snippet) for each file in `candidates` ((path, ext) pairs) that contains `q`, with a
+    None now and then so the caller can check whether to stop. Runs in the helper processes,
+    or here when they can't be started."""
+    pool = _content_pool()
+    if pool is None:
+        for p, ext in candidates:
+            snip = content_match(p, ext, q)
+            yield (p, snip) if snip else None
+        return
+    from collections import deque
+    inflight, chunk = deque(), []
+    limit = 3 * CONTENT_POOL.get("workers", 2)
+    broken = False
+    try:
+        for item in candidates:
+            chunk.append(item)
+            if len(chunk) >= 64:
+                inflight.append((pool.submit(content_match_many, chunk, q), chunk))
+                chunk = []
+            while inflight and (len(inflight) >= limit or inflight[0][0].done()):
+                fut, items = inflight.popleft()
+                try:
+                    yield from fut.result()
+                except Exception:              # a helper died: do that batch here
+                    broken = True
+                    yield from content_match_many(items, q)
+                yield None
+        if chunk:
+            inflight.append((pool.submit(content_match_many, chunk, q), chunk))
+        while inflight:
+            fut, items = inflight.popleft()
+            try:
+                yield from fut.result()
+            except Exception:
+                broken = True
+                yield from content_match_many(items, q)
+            yield None
+        CONTENT_POOL["used"] += 1
+    finally:
+        for fut, _items in inflight:
+            fut.cancel()
+        if broken:
+            with CONTENT_POOL["lock"]:
+                pool_, CONTENT_POOL["pool"] = CONTENT_POOL["pool"], None
+            if pool_ is not None:
+                pool_.shutdown(wait=False, cancel_futures=True)
+        else:
+            _content_pool_idle()
+
+
 def content_snippet(text, q):
     """A short piece of text around the first match, or None when the words aren't in it."""
     low = text.lower()
@@ -1790,9 +1929,11 @@ class Progress:
         self.files = 0          # files started so far
 
     def file(self, name):
+        # throttled like add(): forcing a report per file made the UI thread redraw the transfers
+        # window for every file, so a folder of 50,000 small files took 77 s instead of 2-3 s
         self.name = name
         self.files += 1
-        self.report(force=True)
+        self.report()
 
     def add(self, n):
         self.done += n
@@ -3022,32 +3163,120 @@ def merged_pdf_target(paths):
     return cand
 
 
-class PdfThumbProvider(QQuickImageProvider):
-    """First page of a PDF as a picture, for thumbnails (image://pdfthumb/<base64 path>?v=...)."""
-    def __init__(self):
-        super().__init__(QQuickImageProvider.ImageType.Image,
-                         QQuickImageProvider.Flag.ForceAsynchronousImageLoading)
+_THUMB_POOL = None
 
-    def requestImage(self, id_, size, requestedSize):
+
+def thumb_pool():
+    global _THUMB_POOL
+    if _THUMB_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _THUMB_POOL = ThreadPoolExecutor(max_workers=max(2, min(4, os.cpu_count() or 2)),
+                                         thread_name_prefix="harbour-thumb")
+    return _THUMB_POOL
+
+
+def _clear_image():
+    """A 1x1 clear picture: tells the views to show the file icon instead (unreadable file),
+    without Qt logging "Failed to get image" for every row."""
+    from PySide6.QtGui import QImage
+    img = QImage(1, 1, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    return img
+
+
+class _ThumbResponse(QQuickImageResponse):
+    """One thumbnail being made on the thumbnail threads. Qt deletes it after `finished`."""
+    def __init__(self, make):
+        super().__init__()
         from PySide6.QtGui import QImage
-        img = QImage()
+        self._img = QImage()
+        self._make = make
+
+    def run(self):
         try:
-            path = base64.urlsafe_b64decode(id_.split("?")[0].encode()).decode()
-            w = requestedSize.width() if requestedSize.width() > 0 else 256
-            img = cached_pdf_thumb(path, id_.partition("?v=")[2], w)
+            img = self._make()
         except Exception:
-            img = QImage()
-        if img.isNull():
-            # not a readable PDF (damaged, password, not really a PDF): a 1x1 clear picture tells the
-            # views to show the file icon, without Qt logging "Failed to get image" for every row
-            img = QImage(1, 1, QImage.Format.Format_ARGB32)
-            img.fill(Qt.GlobalColor.transparent)
+            traceback.print_exc()
+            img = None
+        self._img = img if img is not None and not img.isNull() else _clear_image()
         try:
-            size.setWidth(img.width())
-            size.setHeight(img.height())
-        except Exception:
+            self.finished.emit()
+        except RuntimeError:              # already gone (the view was closed)
             pass
-        return img
+
+    def textureFactory(self):
+        return QQuickTextureFactory.textureFactoryForImage(self._img)
+
+
+class ThumbProvider(QQuickAsyncImageProvider):
+    """Thumbnails made on a few threads at once, kept on disk (image://pdfthumb/<base64 path>?v=...
+    and image://imgthumb/...). `make(path, version, w, h)` returns a QImage."""
+    def __init__(self, make):
+        super().__init__()
+        self._make = make
+
+    def requestImageResponse(self, id_, requestedSize):
+        w, h = requestedSize.width(), requestedSize.height()
+        name, _, version = id_.partition("?v=")
+
+        def job():
+            path = base64.urlsafe_b64decode(name.encode()).decode()
+            return self._make(path, version, w if w > 0 else 256, h if h > 0 else 0)
+        r = _ThumbResponse(job)
+        thumb_pool().submit(r.run)
+        return r
+
+
+def pdf_thumb(path, version, w, h):
+    return cached_pdf_thumb(path, version, w)
+
+
+RASTER_THUMBS = {"jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "heic", "heif", "avif", "jxl"}
+
+
+def thumb_url(path, size, mtime_ns):
+    """What a view loads for an image: big photos go through the disk-cached thumbnails,
+    small pictures, SVGs and animations are loaded as they are."""
+    if os.path.splitext(path)[1][1:].lower() in RASTER_THUMBS and size > (96 << 10):
+        return "image://imgthumb/" + base64.urlsafe_b64encode(path.encode()).decode() + "?v=" + str(mtime_ns)
+    return QUrl.fromLocalFile(path).toString() + "?v=" + str(mtime_ns)
+
+
+def image_thumb(path, version, w, h):
+    """A photo scaled to cover w x h. Grid-sized ones are kept on disk (in buckets of 128/256/512
+    pixels), so a folder of photos opens at once the next time too, as in Explorer and Dolphin."""
+    from PySide6.QtGui import QImage
+    import hashlib
+    edge = max(w, h, 1)
+    bucket = next((b_ for b_ in (128, 256, 512) if b_ >= edge), 0)
+    f = None
+    if bucket:
+        key = hashlib.sha1(f"img|{path}|{version}|{bucket}".encode("utf-8", "surrogatepass")).hexdigest()
+        f = THUMB_DIR / key[:2] / (key + ".png")
+        if f.exists():
+            img = QImage(str(f))
+            if not img.isNull():
+                return img
+        scale = bucket / edge
+        w, h = int(w * scale), int(h * scale)
+    rd = QImageReader(path)
+    sz = rd.size()
+    if sz.isValid() and (sz.width() > max(w, 1) or sz.height() > max(h, 1)):
+        want = sz.scaled(max(w, 1), max(h, 1), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+        if want.width() < sz.width():
+            rd.setScaledSize(want)            # JPEGs decode straight at the smaller size
+    img = rd.read()
+    if img.isNull():
+        return None
+    if f is not None:
+        tmp = f"{f}.{os.getpid()}-{threading.get_ident()}.tmp.png"
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            img.save(tmp, "PNG", 1)            # light compression: saved fast, read back fast
+            os.replace(tmp, f)
+        except OSError:
+            pass
+    return img
 
 
 def _pdftoppm_first_page(path, width):
@@ -3071,6 +3300,95 @@ THUMB_DIR = (Path(os.environ.get("LOCALAPPDATA", HOME)) / "Harbour" / "thumbs" i
              else Path(os.environ.get("XDG_CACHE_HOME", os.path.join(HOME, ".cache"))) / APP_ID / "thumbs")
 
 
+class _PdfWorkers:
+    """PDF thumbnails are drawn in helper processes (harbour --pdf-thumbs). QtPdf keeps Python's
+    lock while it renders, so drawing them in this process froze the window ~0.25 s per PDF;
+    in helpers the window stays smooth and a few PDFs render at once."""
+    def __init__(self):
+        self.idle = []
+        self.lock = threading.Lock()
+        self.slots = threading.Semaphore(max(1, min(3, (os.cpu_count() or 2) - 1)))
+        self.failures = 0
+        self.used = 0                     # thumbnails a helper made (for the self-test)
+        self.reaper = None
+
+    def _spawn(self):
+        prog, args = self_command(["--pdf-thumbs"])
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+        return subprocess.Popen([prog] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=env, cwd=APP_DIR,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def render(self, path, width, out):
+        """Render page 1 to the PNG `out`: True when done (a 1x1 clear picture if the PDF can't be
+        read), None when no helper could do it (the caller then renders here)."""
+        if self.failures >= 3:
+            return None
+        with self.slots:
+            with self.lock:
+                proc = self.idle.pop() if self.idle else None
+            try:
+                if proc is None or proc.poll() is not None:
+                    proc = self._spawn()
+                kill = threading.Timer(30, proc.kill)    # a PDF that hangs the renderer
+                kill.start()
+                try:
+                    proc.stdin.write((json.dumps({"path": path, "w": int(width), "out": out}) + "\n").encode())
+                    proc.stdin.flush()
+                    reply = proc.stdout.readline()
+                finally:
+                    kill.cancel()
+            except Exception:
+                reply = b""
+            if reply.strip() != b"1" or not os.path.exists(out):
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                self.failures += 1
+                return None
+            self.failures = 0
+            self.used += 1
+            with self.lock:
+                self.idle.append(proc)
+                if self.reaper is not None:
+                    self.reaper.cancel()
+                self.reaper = threading.Timer(60, self._close_idle)     # don't keep them when not needed
+                self.reaper.daemon = True
+                self.reaper.start()
+            return True
+
+    def _close_idle(self):
+        with self.lock:
+            procs, self.idle = self.idle, []
+        for proc in procs:
+            try:
+                proc.stdin.close()                 # the helper ends when its input does
+            except Exception:
+                pass
+
+
+PDF_WORKERS = _PdfWorkers()
+
+
+def pdf_thumb_worker():
+    """harbour --pdf-thumbs: one JSON request per line on stdin, "1" or "0" per line on stdout."""
+    from PySide6.QtGui import QImage
+    inp, out = os.fdopen(0, "rb"), os.fdopen(1, "wb")
+    for line in inp:
+        try:
+            req = json.loads(line)
+            img = _pdf_first_page(req["path"], req["w"])
+            if img.isNull():                       # remember that it can't be read
+                img = QImage(1, 1, QImage.Format.Format_ARGB32)
+                img.fill(0)
+            ok = img.save(req["out"], "PNG")
+        except Exception:
+            ok = False
+        out.write(b"1\n" if ok else b"0\n")
+        out.flush()
+
+
 def cached_pdf_thumb(path, version, width):
     """pdf_first_page, kept on disk: a folder of PDFs (above all on a network share, where every
     PDF has to be read over the wire) only has to be rendered once, until a file changes."""
@@ -3082,16 +3400,25 @@ def cached_pdf_thumb(path, version, width):
         img = QImage(str(f))
         if not img.isNull():
             return img
-    img = pdf_first_page(path, width)
+    tmp = f"{f}.{os.getpid()}-{threading.get_ident()}.tmp.png"
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
+        if PDF_WORKERS.render(path, width, tmp):
+            os.replace(tmp, f)
+            img = QImage(str(f))
+            if not img.isNull():
+                return img
+    except OSError:
+        pass
+    img = pdf_first_page(path, width)
+    try:
         if img.isNull():
             blank = QImage(1, 1, QImage.Format.Format_ARGB32)
             blank.fill(0)
-            blank.save(str(f) + ".tmp.png")    # remember that it can't be read
+            blank.save(tmp, "PNG")
         else:
-            img.save(str(f) + ".tmp.png")
-        os.replace(str(f) + ".tmp.png", f)
+            img.save(tmp, "PNG")
+        os.replace(tmp, f)
     except OSError:
         pass
     return img
@@ -3761,6 +4088,7 @@ class Backend(QObject):
 
     _searchBatch = Signal(int, object)
     _searchDone = Signal(int)
+    _listed = Signal(int, str, object, str)
     _opDone = Signal(str, object)
     _opProgress = Signal(int, float)            # job id, fraction (ops counted by items)
     _opBytes = Signal(int, float, float, str)   # job id, bytes done, bytes total, current file
@@ -3806,6 +4134,14 @@ class Backend(QObject):
         self._search_snips = {}
         self._search_query = ""
         self._search_gen = 0
+        self._list_gen = 0                 # network folders are listed on a thread (_load_async)
+        self._search_pending = None        # (gen, entries) not shown yet
+        self._search_flush = QTimer()
+        self._search_flush.setSingleShot(True)
+        self._search_flush.setInterval(300)
+        self._search_flush.timeout.connect(self._flush_search)
+        self._listing = False
+        self._listing_select = None
         self._searching = False
         self._connecting = ""          # "Connecting to …" while a network folder opens
         self._jobs = {}                # id -> running operation (see _start_op)
@@ -3825,6 +4161,7 @@ class Backend(QObject):
         self._reload_timer.timeout.connect(lambda: self._load(keep=True))
 
         self._searchBatch.connect(self._on_search_batch)
+        self._listed.connect(self._on_listed)
         self._searchDone.connect(self._on_search_done)
         self._drivesScanned.connect(self._on_drives_scanned)
         self._opDone.connect(self._on_op_done)
@@ -3995,7 +4332,25 @@ class Backend(QObject):
         self._icon_cache[name] = icon
         return icon
 
-    def make_entry(self, path, name=None, st=None):
+    _MIME_SPECIAL = None
+
+    def _type_key(self, name):
+        """Files whose type can be told from their last extensions alone share one MIME lookup;
+        names that a full-name pattern can match (Makefile.am, CMakeLists.txt, libfoo.so.1.2)
+        are always asked of Qt."""
+        if Backend._MIME_SPECIAL is None:
+            import fnmatch
+            pats = [fnmatch.translate(g.lower()) for mt in self.mdb.allMimeTypes() for g in mt.globPatterns()
+                    if not re.fullmatch(r"\*\.[^*?\[\]]+", g)]
+            Backend._MIME_SPECIAL = re.compile("|".join(pats)) if pats else re.compile(r"(?!)")
+        low = name.lower()
+        if "." not in low.lstrip(".") or Backend._MIME_SPECIAL.match(low):
+            return None
+        return ".".join(name.lstrip(".").split(".")[1:][-3:])     # case kept: *.C is C++, *.c is C
+
+    def make_entry(self, path, name=None, st=None, cache=None):
+        """One row of the file list. `cache` (a dict kept for one listing) shares the file-type and
+        date texts between rows: a 50,000-file folder lists in ~0.4 s instead of ~1.7 s."""
         path = np(path)
         if name is None:
             name = os.path.basename(path.rstrip("/")) or path
@@ -4007,30 +4362,42 @@ class Backend(QObject):
                     st = os.lstat(path)
                 except OSError:
                     return None
+        if cache is None:
+            cache = {}
         isdir = stat.S_ISDIR(st.st_mode)
         if isdir:
-            mime, icon, comment = "inode/directory", self._folder_icon(path), "Folder"
+            mime, icon, comment, is_arch = "inode/directory", self._folder_icon(path), "Folder", False
         else:
-            mt = self.mdb.mimeTypeForFile(path, QMimeDatabase.MatchMode.MatchExtension)
-            mime, icon, comment = mt.name(), self._mime_icon(mt), mt.comment()
+            key = self._type_key(name)
+            known = cache.get(key) if key else None
+            if known is None:
+                mt = self.mdb.mimeTypeForFile(path, QMimeDatabase.MatchMode.MatchExtension)
+                known = (mt.name(), self._mime_icon(mt), mt.comment(), archive_stem(name) is not None)
+                if key:
+                    cache[key] = known
+            mime, icon, comment, is_arch = known
+        minute = int(st.st_mtime // 60)
+        dates = cache.get(minute)
+        if dates is None:
+            dates = cache[minute] = (nice_date(st.st_mtime), rel_time(st.st_mtime))
         suffix = os.path.splitext(name)[1][1:].lower()
         entry = {
             "name": name, "path": path, "url": QUrl.fromLocalFile(path).toString(), "isDir": isdir,
             "size": 0 if isdir else st.st_size,
             "sizeText": "" if isdir else human_size(st.st_size),
-            "modified": st.st_mtime, "modifiedText": nice_date(st.st_mtime),
-            "relTime": rel_time(st.st_mtime), "iconName": icon,
+            "modified": st.st_mtime, "modifiedText": dates[0],
+            "relTime": dates[1], "iconName": icon,
             "isImage": (not isdir) and mime.startswith("image/") and suffix in self._img_formats,
             "isVideo": mime.startswith("video/"), "mime": mime, "mimeComment": comment,
             "origPath": "", "hidden": name.startswith(".") or bool(getattr(st, "st_file_attributes", 0) & 2),
-            "isArchive": (not isdir) and archive_stem(name) is not None,
+            "isArchive": is_arch,
             "isPdf": (not isdir) and suffix == "pdf" and st.st_size < (300 << 20),
             "onNetwork": False,     # only worked out for PDFs, to decide on thumbnails
         }
         if entry["isPdf"]:
             entry["onNetwork"] = is_network_path(path)
         # versioned URL so an edited image gets a fresh thumbnail instead of the cached one
-        entry["thumb"] = entry["url"] + "?v=" + str(st.st_mtime_ns) if entry["isImage"] else ""
+        entry["thumb"] = thumb_url(path, st.st_size, st.st_mtime_ns) if entry["isImage"] else ""
         if entry["isPdf"]:
             entry["thumb"] = ("image://pdfthumb/" + base64.urlsafe_b64encode(path.encode()).decode()
                               + "?v=" + str(st.st_mtime_ns))
@@ -4040,7 +4407,7 @@ class Backend(QObject):
         return entry
 
     def _list_dir(self, path):
-        out = []
+        out, cache = [], {}
         with os.scandir(path) as it:
             for de in it:
                 try:
@@ -4050,13 +4417,14 @@ class Backend(QObject):
                         st = de.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                e = self.make_entry(de.path, de.name, st)
+                e = self.make_entry(de.path, de.name, st, cache)
                 if e:
                     out.append(e)
         return out
 
     def _list_paths(self, paths):
-        return [e for e in (self.make_entry(p) for p in paths) if e]
+        cache = {}
+        return [e for e in (self.make_entry(p, cache=cache) for p in paths) if e]
 
     def _list_trash(self):
         out = []
@@ -4311,6 +4679,8 @@ class Backend(QObject):
         self._search_query = ""
         self._search_gen += 1
         self._searching = False
+        self._listing = False
+        self._list_gen += 1
         self._clear_watches()
         if is_local(loc):
             self.watcher.addPath(loc)
@@ -4319,16 +4689,68 @@ class Backend(QObject):
                 if os.path.isdir(fdir):
                     self.watcher.addPath(fdir)
         self._apply_view(resort=False)
-        self._load(keep=False)
         # when going up, select the folder we came from
+        child = None
         if prev.startswith(loc.rstrip("/") + "/"):
             child = loc.rstrip("/") + "/" + prev[len(loc.rstrip("/")) + 1:].split("/")[0]
-            self.files.selectPath(child)
+        if is_local(loc) and is_network_path(os.path.join(loc, "x")):
+            # a folder on a network share is read on another thread, so a slow server can't freeze the window
+            self._load_async(child)
+        else:
+            self._load(keep=False)
+            if child:
+                self.files.selectPath(child)
         self.locationChanged.emit()
         self.busyChanged.emit()
 
+    def _load_async(self, select=None):
+        self._list_gen += 1
+        gen, loc = self._list_gen, self._location
+        self._listing = True
+        self.files.set_entries([], keep_selection=False)
+        self._listing_select = select
+
+        def work():
+            items, err = [], ""
+            try:
+                with os.scandir(loc) as it:
+                    for de in it:
+                        try:
+                            st = de.stat(follow_symlinks=True)
+                        except OSError:
+                            try:
+                                st = de.stat(follow_symlinks=False)
+                            except OSError:
+                                continue
+                        items.append((de.path, de.name, st))
+            except OSError as ex:
+                err = str(ex.strerror or ex)
+            self._listed.emit(gen, loc, items, err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_listed(self, gen, loc, items, err):
+        if gen != self._list_gen or loc != self._location or self._search_query:
+            return
+        self._listing = False
+        if err:
+            self.errorMessage.emit(err)
+        cache = {}
+        entries = [e for e in (self.make_entry(p, n, st, cache) for p, n, st in items) if e]
+        self.files.set_entries(entries)
+        self._watch_images(entries)
+        if self._listing_select:
+            self.files.selectPath(self._listing_select)
+        self._update_details()
+        self.busyChanged.emit()
+
+    def _get_listing(self):
+        return self._listing
+    listing = Property(bool, _get_listing, notify=busyChanged)
+
     def _load(self, keep=False):
         if self._search_query:
+            return
+        if self._listing:                  # a network folder still being read: that listing will do
             return
         loc = self._location
         try:
@@ -4794,6 +5216,8 @@ class Backend(QObject):
                 self.busyChanged.emit()
             return
         self._search_query = query
+        self._listing = False
+        self._list_gen += 1
         self._search_snips = {}
         self._searching = True
         self.files.set_entries([], keep_selection=False)
@@ -4828,35 +5252,37 @@ class Backend(QObject):
         # second pass: inside text files and documents (names first, so those show up straight away)
         if self.state["cfg"].get("searchContents", True) and len(q) >= 2:
             hits, last = [], time.time()
-            for root, dirs, files in os.walk(base, onerror=lambda e: None):
-                if gen != self._search_gen:
-                    return
-                if not show_hidden:
-                    dirs[:] = [d for d in dirs if not d.startswith(".")]
-                dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__", ".cache", "$Recycle.Bin")]
-                for n in files:
+
+            def candidates():
+                for root, dirs, files in os.walk(base, onerror=lambda e: None):
                     if gen != self._search_gen:
                         return
-                    p = np(os.path.join(root, n))
-                    if p in found or (not show_hidden and n.startswith(".")):
-                        continue
-                    ext = os.path.splitext(n)[1][1:].lower()
-                    if ext not in TEXT_EXTS and ext not in OFFICE_PARTS and ext != "pdf":
-                        continue
-                    try:
-                        text = document_text(p, ext)
-                    except OSError:
-                        continue
-                    snip = content_snippet(text, q) if text else None
-                    if snip:
-                        self._search_snips[p] = snip
-                        hits.append(p)
-                if hits and (len(hits) >= 50 or time.time() - last > 0.4):
-                    self._searchBatch.emit(gen, hits)
-                    total += len(hits)
-                    hits, last = [], time.time()
-                    if total >= 3500:
-                        break
+                    if not show_hidden:
+                        dirs[:] = [d for d in dirs if not d.startswith(".")]
+                    dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "__pycache__", ".cache", "$Recycle.Bin")]
+                    for n in files:
+                        p = np(os.path.join(root, n))
+                        if p in found or (not show_hidden and n.startswith(".")):
+                            continue
+                        ext = os.path.splitext(n)[1][1:].lower()
+                        if ext in TEXT_EXTS or ext in OFFICE_PARTS or ext == "pdf":
+                            yield p, ext
+            matches = content_matches(candidates(), q)
+            try:
+                for m in matches:                 # (path, snippet), or None now and then
+                    if gen != self._search_gen:
+                        return
+                    if m:
+                        self._search_snips[m[0]] = m[1]
+                        hits.append(m[0])
+                    if hits and (len(hits) >= 50 or time.time() - last > 0.4):
+                        self._searchBatch.emit(gen, hits)
+                        total += len(hits)
+                        hits, last = [], time.time()
+                        if total >= 3500:
+                            break
+            finally:
+                matches.close()
             if hits:
                 self._searchBatch.emit(gen, hits)
         self._searchDone.emit(gen)
@@ -4873,10 +5299,25 @@ class Backend(QObject):
                 if snip:     # found inside the file: show where, in the Type column and details
                     e["mimeComment"] = "“" + snip + "”"
                     e["contentMatch"] = snip
-            self.files.append_entries(entries)
+            # results arrive in bursts: show them at most ~3 times a second, since every refresh
+            # rebuilds the visible rows (16 refreshes in a row froze the window for a second)
+            if self._search_pending is None or self._search_pending[0] != gen:
+                self._search_pending = (gen, [])
+            self._search_pending[1].extend(entries)
+            if self.files.count == 0:
+                self._flush_search()
+            elif not self._search_flush.isActive():
+                self._search_flush.start()
+
+    def _flush_search(self):
+        self._search_flush.stop()
+        pend, self._search_pending = self._search_pending, None
+        if pend and pend[0] == self._search_gen and pend[1]:
+            self.files.append_entries(pend[1])
 
     def _on_search_done(self, gen):
         if gen == self._search_gen:
+            self._flush_search()
             self._searching = False
             self.busyChanged.emit()
 
@@ -8806,7 +9247,25 @@ def run_selftest(app, engine, backend):
             n_cached = sum(len(fs) for _, _, fs in os.walk(THUMB_DIR))
             t2 = cached_pdf_thumb(lp, "selftest", 60)
             check(not t1.isNull() and t2.width() == t1.width() and n_cached > 0, f"thumb cache {t1.width()} {t2.width()} {n_cached}")
+            # ...drawn by a helper process, so QtPdf can't hold up the window
+            check(PDF_WORKERS.used > 0, f"PDF thumbnails weren't drawn by a helper (failures {PDF_WORKERS.failures})")
             check(not is_network_path(lp), "a temp folder counted as a network share")
+            # a folder on a network share is read on another thread, then shown
+            backend.navigate(tmp)
+            spin(100)
+            _NET_CACHE["at"] = time.time()
+            _NET_CACHE["dirs"][pd] = True
+            backend.navigate(pd)
+            check(backend.listing and backend.files.count == 0, "network folder wasn't listed on a thread")
+            for _ in range(30):
+                spin(100)
+                if not backend.listing:
+                    break
+            check(not backend.listing and any(x["name"] == "a letter.pdf" for x in backend.files._all),
+                  f"network folder listing didn't arrive: {[x['name'] for x in backend.files._all]}")
+            _NET_CACHE["dirs"].clear()
+            backend.navigate(tmp)
+            spin(100)
             backend.navigate(pd)
             spin(400)
             e = [x for x in backend.files._all if x["name"] == "a letter.pdf"][0]
@@ -9336,7 +9795,8 @@ def make_window(start, secondary=False, pos=""):
     mark("folder")
     engine = QQmlApplicationEngine()
     engine.addImageProvider("icon", IconProvider())
-    engine.addImageProvider("pdfthumb", PdfThumbProvider())
+    engine.addImageProvider("pdfthumb", ThumbProvider(pdf_thumb))
+    engine.addImageProvider("imgthumb", ThumbProvider(image_thumb))
     ctx = engine.rootContext()
     ctx.setContextProperty("fm", backend)
     ctx.setContextProperty("files", backend.files)
@@ -9426,6 +9886,12 @@ def maybe_quit():
 
 
 def main():
+    if FROZEN:                                # the content-search helpers are this program too
+        import multiprocessing
+        multiprocessing.freeze_support()
+    if "--pdf-thumbs" in sys.argv:            # a helper that draws PDF thumbnails (see _PdfWorkers)
+        pdf_thumb_worker()
+        return
     # the packaged Windows app has no console: give print() somewhere harmless to go
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w")
