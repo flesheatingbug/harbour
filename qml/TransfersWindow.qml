@@ -15,6 +15,10 @@ Window {
     readonly property int count: jobs.count
     property bool shownOnce: false
     property real firstProgress: 0
+    // a name clash one of the actions is asking about: shown as part of that action
+    property var ask: ({})
+    readonly property int askJob: ask.jobId || 0
+    readonly property bool asking: askJob > 0 && fm.conflict.jobId === askJob
 
     transientParent: null
     flags: Qt.Window | Qt.WindowTitleHint | Qt.WindowMinimizeButtonHint | Qt.WindowCloseButtonHint
@@ -23,7 +27,8 @@ Window {
     height: Math.min(body.implicitHeight, maxH)
     property real maxH: 700
     color: t.bg
-    title: count > 1 ? count + " running actions"
+    title: asking ? "“" + ask.name + "” already exists"
+         : count > 1 ? count + " running actions"
                      : (count === 1 ? (firstProgress > 0 ? Math.round(firstProgress * 100) + "% · " : "")
                                       + (rep.count ? rep.itemAt(0).headingText : "") : "Harbour")
     visible: false
@@ -56,6 +61,26 @@ Window {
         target: tw.owner
         function onVisibleChanged() { if (tw.owner && !tw.owner.visible && tw.shownOnce && !tw.visible) tw.reveal() }
     }
+    // … unless there's a question on it: then it stays on the taskbar, or the copy would wait unseen
+    onClosing: if (asking) Qt.callLater(tw.showMinimized)
+    Connections {
+        target: fm
+        function onConflictChanged() {
+            if (!fm.conflict.jobId) { askDone.restart(); return }
+            askDone.stop()
+            tw.ask = fm.conflict
+            tw.reveal()
+            tw.requestActivate()
+        }
+    }
+    // the next clash often follows at once: keep the space so the window doesn't shrink and grow
+    Timer { id: askDone; interval: 300; onTriggered: tw.ask = ({}) }
+    // with several actions running, bring the one that asks into view
+    function showAsk(item) {
+        var most = Math.max(0, flick.contentHeight - flick.height)
+        flick.contentY = Math.max(0, Math.min(item.y, most))
+    }
+
     // a transfer shows straight away, a quick job (delete, trash …) only if it takes a moment
     Instantiator {
         model: jobs
@@ -70,6 +95,7 @@ Window {
     }
 
     Flickable {
+        id: flick
         anchors.fill: parent
         contentHeight: body.implicitHeight
         clip: true
@@ -109,15 +135,15 @@ Window {
                     required property bool paused
                     required property bool cancelling
                     required property bool canPause
-                    required property bool waiting
                     required property var graph
                     required property real speed
                     required property string speedText
                     required property string timeLeft
                     required property string itemsLeft
                     readonly property string headingText: heading
+                    readonly property bool asking: tw.askJob === jobId
                     width: tw.width
-                    height: jc.implicitHeight + 14
+                    height: jc.y + jc.implicitHeight + 14
                     onProgressChanged: if (index === 0) tw.firstProgress = progress
                     Component.onCompleted: if (index === 0) tw.firstProgress = progress
                     onIndexChanged: if (index === 0) tw.firstProgress = progress
@@ -155,8 +181,10 @@ Window {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left
                                 anchors.right: btns.left; anchors.rightMargin: 8
-                                elide: Text.ElideRight
+                                elide: jd.asking ? Text.ElideMiddle : Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: jd.cancelling ? "Stopping…"
+                                    : jd.asking ? (tw.ask.isDir === true ? "A folder named “" : "“") + tw.ask.name + "” already exists"
                                     : jd.paused ? (jd.progress > 0 ? Math.round(jd.progress * 100) + "% complete · Paused" : "Paused")
                                     : jd.progress > 0 ? Math.round(jd.progress * 100) + "% complete"
                                     : (jd.kind === "copy" || jd.kind === "move" ? "Getting ready…" : "Working…")
@@ -171,7 +199,7 @@ Window {
                                 spacing: 2
                                 IconBtn {
                                     objectName: "pauseBtn"
-                                    visible: jd.canPause
+                                    visible: jd.canPause && !jd.asking
                                     enabled: !jd.cancelling
                                     implicitWidth: 34; implicitHeight: 32
                                     glyph: jd.paused ? Ic.play : "M9 6.5v11 M15 6.5v11"
@@ -192,11 +220,24 @@ Window {
                             }
                         }
 
+                        // ---- a name clash: the question takes the place of the graph and details
+                        Loader {
+                            active: jd.asking
+                            visible: active
+                            width: parent.width
+                            sourceComponent: ConflictPanel {
+                                info: tw.ask
+                                enabled: tw.asking && !jd.cancelling
+                                onAnswered: (choice, applyAll) => fm.resolveConflict(choice, applyAll)
+                            }
+                            onLoaded: Qt.callLater(tw.showAsk, jd)
+                        }
+
                         // ---- speed graph: filled up to how far along the copy is, with the
                         // current speed as a line across it
                         Rectangle {
                             id: graphBox
-                            visible: tw.details && (jd.kind === "copy" || jd.kind === "move" || jd.kind === "extract")
+                            visible: tw.details && !jd.asking && (jd.kind === "copy" || jd.kind === "move" || jd.kind === "extract")
                             width: parent.width
                             height: 78
                             radius: 6
@@ -281,7 +322,7 @@ Window {
                         }
                         // ---- the simple bar (Fewer details, or jobs without a byte count)
                         Rectangle {
-                            visible: !graphBox.visible
+                            visible: !graphBox.visible && !jd.asking
                             width: parent.width; height: 6; radius: 3
                             color: tw.t.track
                             clip: true
@@ -302,14 +343,8 @@ Window {
                                 }
                             }
                         }
-                        Text {
-                            visible: jd.waiting
-                            width: parent.width
-                            text: "Waiting for your answer in Harbour…"
-                            color: tw.t.accentText; font.pixelSize: 13
-                        }
                         Grid {
-                            visible: tw.details
+                            visible: tw.details && !jd.asking
                             columns: 2
                             columnSpacing: 14
                             rowSpacing: 3
@@ -327,6 +362,7 @@ Window {
 
             // ---- More / Fewer details
             Item {
+                visible: tw.askJob === 0 || tw.count > 1      // nothing to fold away under a lone question
                 width: tw.width
                 height: 40
                 Rectangle { x: 0; width: parent.width; height: 1; color: tw.t.line }
