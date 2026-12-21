@@ -6429,7 +6429,7 @@ class Backend(QObject):
             job["waiting"] = True
             self._opBytes.emit(job["id"], float(job["done"]), float(job["total"]), job["name"])
         a, b = self._describe(dst), self._describe(src)
-        info = {"name": os.path.basename(dst), "isDir": both_dirs, "job": self._job_row(job)["heading"] if job.get("id") in self._jobs else "",
+        info = {"name": os.path.basename(dst), "isDir": both_dirs, "jobId": job.get("id", 0), "job": self._job_row(job)["heading"] if job.get("id") in self._jobs else "",
                 "existing": a, "incoming": b,
                 "existingIn": os.path.basename(os.path.dirname(dst)) or "/",
                 "incomingFrom": os.path.basename(os.path.dirname(src)) or "/",
@@ -9057,6 +9057,91 @@ def run_selftest(app, engine, backend):
             backend.setCfg("viewMode", "list")
             backend.refresh()
 
+        def check_conflict_prompt():
+            """The name-clash question is part of its copy in the transfers window, not a dialog behind it."""
+            src, dst = np(os.path.join(tmp, "clash-src")), np(os.path.join(tmp, "clash-dst"))
+            put = lambda *p, text: (os.makedirs(os.path.dirname(os.path.join(*p)), exist_ok=True),
+                                    open(os.path.join(*p), "w").write(text))
+            read = lambda *p: open(os.path.join(*p)).read()
+            for n in ("one.txt", "two.txt", "three.txt"):
+                put(src, "Photos", n, text="new " + n)
+                put(dst, "Photos", n, text="old " + n)
+            put(src, "note.txt", text="new note")
+            put(dst, "note.txt", text="old note")
+            tw = next(w_ for w_ in QGuiApplication.topLevelWindows() if w_.objectName() == "transfers"
+                      and w_.property("owner") == root)
+
+            def find(item, test):
+                if test(item):
+                    return item
+                return next((f for f in (find(c, test) for c in item.childItems()) if f), None)
+
+            def asked(name):
+                for _ in range(200):
+                    spin(20)
+                    if backend.conflict.get("name") == name:
+                        break
+                spin(200)
+                panel = find(tw.contentItem(), lambda i: i.objectName() == "conflictPanel")
+                check(backend.conflict.get("name") == name and panel and panel.isVisible() and panel.isEnabled() and tw.isVisible(),
+                      f"no question about {name} in the transfers window: {backend.conflict}")
+                check(name in tw.title(), f"the transfers window's title doesn't ask: {tw.title()!r}")
+                return panel
+
+            def press(panel, text):
+                btn = find(panel, lambda i: i.property("text") == text and i.metaObject().indexOfSignal("clicked()") >= 0)
+                check(btn, f"no {text} button")
+                btn.clicked.emit()
+
+            def finished():
+                for _ in range(300):
+                    spin(20)
+                    if not backend._jobs:
+                        break
+                spin(400)
+                check(not backend._jobs and not tw.isVisible(), "the copy didn't finish after the question")
+
+            shot_ = os.environ.get("HARBOUR_SELFTEST_SHOT")
+            backend._start_op("copy", [np(os.path.join(src, "note.txt"))], dst)
+            panel = asked("note.txt")
+            if shot_:
+                tw.grabWindow().save(shot_ + "-clash-file.png")
+            size = tw.geometry()
+            tw.close()                       # closing the window mustn't hide the question for good
+            spin(200)
+            check(tw.isVisible(), "closing the transfers window hid the question")
+            tw.showNormal()
+            tw.setGeometry(size)             # the off-screen platform forgets the size when minimised
+            press(panel, "Keep Both")
+            finished()
+            check(read(dst, "note.txt") == "old note" and len(os.listdir(dst)) == 3, f"Keep Both: {os.listdir(dst)}")
+
+            # a folder: Merge, then one answer for all the files in it
+            backend._start_op("copy", [np(os.path.join(src, "Photos"))], dst)
+            panel = asked("Photos")
+            if shot_:
+                tw.grabWindow().save(shot_ + "-clash-folder.png")
+            press(panel, "Merge")
+            panel = asked("one.txt")
+            find(panel, lambda i: i.objectName() == "conflictApplyAll").toggled.emit(True)
+            press(panel, "Replace")
+            finished()
+            check(all(read(dst, "Photos", n) == "new " + n for n in ("one.txt", "two.txt", "three.txt")), "Replace for all didn't")
+
+            put(src, "note.txt", text="newer note")
+            backend._start_op("copy", [np(os.path.join(src, "note.txt"))], dst)
+            press(asked("note.txt"), "Cancel")
+            finished()
+            check(read(dst, "note.txt") == "old note", "Cancel replaced the file")
+
+            backend._start_op("copy", [np(os.path.join(src, "note.txt"))], dst)
+            asked("note.txt")
+            backend.cancelJob(list(backend._jobs)[-1])      # Stop also takes the question down
+            finished()
+            check(not backend.conflict, "the question stayed after Stop")
+            shutil.rmtree(src)
+            shutil.rmtree(dst)
+
         def check_parallel_jobs():
             big = np(os.path.join(tmp, "big"))
             os.makedirs(big, exist_ok=True)
@@ -9526,6 +9611,7 @@ def run_selftest(app, engine, backend):
             ("tabs", check_tabs),
             ("drag a tab out to a new window", check_tear_off),
             ("copies side by side, pause and stop", check_parallel_jobs),
+            ("ask about name clashes in the transfers window", check_conflict_prompt),
             ("keep copying when a source folder vanishes", check_vanishing_source),
             ("rename in place", check_inline_rename),
             ("fit a column in a small window", check_fit_column),
