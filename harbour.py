@@ -34,7 +34,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileInfo,
                             QModelIndex, QObject, QProcess, QStorageInfo, Qt,
                             QTimer, QUrl, Property, Signal, Slot)
 from PySide6.QtCore import QFile, QProcessEnvironment
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageIOHandler, QImageReader
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageIOHandler, QImageReader, QWindow
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import (QQuickAsyncImageProvider, QQuickImageProvider, QQuickImageResponse,
@@ -4634,6 +4634,106 @@ class FileModel(QAbstractListModel):
 
 # ----------------------------------------------------------------- backend
 
+def nearest_folder(path):
+    """The folder itself, or the nearest one above it that still exists (the home folder if only the root is left)."""
+    p = path
+    while not is_root(p) and not (os.path.isdir(p) and os.access(p, os.R_OK | os.X_OK)):
+        p = parent_dir(p)
+    return p if not is_root(p) or path == p else HOME
+
+
+def folder_state(path):
+    """A number that changes when something in the folder is added, removed, renamed or saved. None: it's gone."""
+    try:
+        with os.scandir(path) as it:
+            rows = []
+            for de in it:
+                try:
+                    st = de.stat(follow_symlinks=False)      # on Windows this comes with the listing
+                    rows.append((de.name, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    rows.append((de.name, 0, 0))
+    except OSError:
+        return None
+    return hash(frozenset(rows))
+
+
+class FolderPoll(QObject):
+    """Stands in for QFileSystemWatcher on Windows. That one keeps the folder open the whole time, and
+    Windows then refuses to move any folder above it to the Recycle Bin, or to rename one. This looks
+    at the folders about once a second instead, on another thread, and keeps nothing open."""
+    directoryChanged = Signal(str)
+    fileChanged = Signal(str)                    # never sent: a saved file shows up as a change in its folder
+    _looked = Signal(int, object, float)
+
+    def __init__(self, active=lambda: True, parent=None):
+        super().__init__(parent)
+        self._active = active                    # nobody sees the list while the window is hidden
+        self._seen = {}                          # folder -> its state (missing until the first look)
+        self._dirs, self._gen, self._looking = [], 0, False
+        self._looked.connect(self._on_looked)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick)
+
+    def directories(self):
+        return list(self._dirs)
+
+    def files(self):
+        return []
+
+    def addPath(self, path):
+        self.addPaths([path])
+
+    def addPaths(self, paths):
+        new = [p for p in paths if p not in self._dirs]
+        if new:
+            self._dirs += new
+            self._restart()
+
+    def removePaths(self, paths):
+        self._dirs = [d for d in self._dirs if d not in paths]
+        for p in paths:
+            self._seen.pop(p, None)
+        self._restart()
+
+    def _restart(self):
+        self._gen += 1                           # a look that is still running no longer counts
+        self._looking = False
+        if self._dirs:
+            self._timer.start(1000)
+            self._look()
+        else:
+            self._timer.stop()
+
+    def _tick(self):
+        if not self._looking and self._active():
+            self._look()
+
+    def _look(self):
+        self._looking = True
+        gen, dirs = self._gen, list(self._dirs)
+
+        def work():
+            t0 = time.monotonic()
+            states = {d: folder_state(d) for d in dirs}
+            try:
+                self._looked.emit(gen, states, time.monotonic() - t0)
+            except RuntimeError:                 # Harbour is closing
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_looked(self, gen, states, took):
+        if gen != self._gen:
+            return
+        self._looking = False
+        self._timer.setInterval(int(min(30000, max(1000, took * 20000))))      # huge or slow folders less often
+        changed = [d for d, st in states.items() if d in self._seen and self._seen[d] != st]
+        self._seen.update(states)
+        for d in changed:
+            self.directoryChanged.emit(d)
+
+
 class Backend(QObject):
     locationChanged = Signal()
     devicesChanged = Signal()
@@ -4724,7 +4824,7 @@ class Backend(QObject):
         self._devices, self._cloud, self._network = [], [], []
         self._quick = []
 
-        self.watcher = QFileSystemWatcher()
+        self.watcher = FolderPoll(self._on_screen) if IS_WIN else QFileSystemWatcher()
         self.watcher.directoryChanged.connect(lambda _: self._reload_timer.start())
         self.watcher.fileChanged.connect(lambda _: self._reload_timer.start())
         self._reload_timer = QTimer(singleShot=True, interval=350)
@@ -5237,10 +5337,7 @@ class Backend(QObject):
         if not is_local(last):
             return last
         # folder deleted or renamed since: open the nearest folder above it that still exists
-        p = last
-        while not is_root(p) and not (os.path.isdir(p) and os.access(p, os.R_OK | os.X_OK)):
-            p = parent_dir(p)
-        return p if not is_root(p) or last == p else HOME
+        return nearest_folder(last)
 
     def _go(self, loc):
         prev = self._location
@@ -5330,6 +5427,9 @@ class Backend(QObject):
         if self._listing:                  # a network folder still being read: that listing will do
             return
         loc = self._location
+        if keep and is_local(loc) and not os.path.isdir(loc) and not is_network_path(os.path.join(loc, "x")):
+            self._go(nearest_folder(loc))  # the open folder was deleted or renamed
+            return
         try:
             if is_local(loc):
                 entries = self._list_dir(loc)
@@ -5362,6 +5462,10 @@ class Backend(QObject):
             QTimer.singleShot(0, self._scan_quick_access)
         self._update_details()
 
+    def _on_screen(self):
+        w = self.window
+        return w is not None and w.isVisible() and w.visibility() != QWindow.Visibility.Minimized
+
     def _clear_watches(self):
         paths = list(self.watcher.directories()) + list(self.watcher.files())
         if paths:
@@ -5369,6 +5473,8 @@ class Backend(QObject):
 
     def _watch_images(self, entries):
         """Watch image files (not just the folder) so in-place edits refresh their thumbnails."""
+        if IS_WIN:                         # FolderPoll notices those by itself
+            return
         want = {e["path"] for e in entries if e.get("isImage")}
         if len(want) > 400:
             want = set(sorted(want)[:400])
@@ -9738,6 +9844,75 @@ def run_selftest(app, engine, backend):
                 subprocess.run(["net", "share", "HarbourSelftest", "/delete", "/y"], capture_output=True)
                 backend.navigate(tmp)
 
+        def shell_recycle(path):
+            """Move a folder to the Recycle Bin the way the Windows desktop does; 0 when it worked."""
+            import ctypes
+            from ctypes import wintypes
+
+            class FILEOP(ctypes.Structure):
+                _fields_ = [("hwnd", wintypes.HWND), ("func", wintypes.UINT), ("src", wintypes.LPCWSTR),
+                            ("dst", wintypes.LPCWSTR), ("flags", ctypes.c_ushort), ("aborted", wintypes.BOOL),
+                            ("names", ctypes.c_void_p), ("title", wintypes.LPCWSTR)]
+            # delete, with undo (= Recycle Bin), no questions, no windows
+            op = FILEOP(None, 3, path.replace("/", "\\") + "\0", None, 0x40 | 0x10 | 0x4 | 0x400, 0, None, None)
+            return ctypes.WinDLL("shell32").SHFileOperationW(ctypes.byref(op)) or int(op.aborted)
+
+        def check_delete_open_folder():
+            """A folder that is open in Harbour can still be deleted by another program."""
+            def wait_for(done, ms=8000):
+                end = time.monotonic() + ms / 1000
+                while not done() and time.monotonic() < end:
+                    spin(50)
+                return done()
+            # the Windows way of noticing changes, checked on every system
+            d = np(os.path.join(tmp, "polled"))
+            os.makedirs(d)
+            poll, seen = FolderPoll(), []
+            poll.directoryChanged.connect(seen.append)
+            poll.addPath(d)
+            spin(1500)
+            check(not seen, f"a change where nothing changed: {seen}")
+            for what, do in (("a new file", lambda: open(os.path.join(d, "a.txt"), "w").close()),
+                             ("a saved file", lambda: open(os.path.join(d, "a.txt"), "w").write("longer")),
+                             ("a deleted folder", lambda: shutil.rmtree(d))):
+                do()
+                check(wait_for(lambda: seen), f"{what} was not noticed")
+                spin(1200)
+                seen.clear()
+            poll.removePaths([d])
+            check(not poll.directories() and not poll._timer.isActive(), "still looking after the folder was left")
+
+            if IS_WIN:
+                check(np(os.getcwd()).lower() == HOME.lower(), f"Harbour keeps {os.getcwd()} in use")
+            recycle = IS_WIN and os.environ.get("CI")          # never touch a real Recycle Bin
+            for case in ("open", "open one level down", "open in a window that was closed"):
+                top = np(os.path.join(tmp, "doomed " + case))
+                sub = top + "/sub"
+                os.makedirs(sub)
+                img.save(sub + "/picture.png")
+                shown = sub if case != "open" else top
+                extra = None
+                if "closed" in case:
+                    extra = open_extra_window(shown, 100, 100)
+                    spin(800)
+                    extra.closeWindow()
+                    spin(800)
+                    check(not extra.watcher.directories(), "a closed window still watches its folder")
+                else:
+                    backend.navigate(shown)
+                    spin(800)
+                if recycle:
+                    got = []
+                    th = threading.Thread(target=lambda: got.append(shell_recycle(top)), daemon=True)
+                    th.start()
+                    check(wait_for(lambda: got, 20000) and got[0] == 0, f"Windows couldn't delete a folder that is {case}: {got}")
+                else:
+                    shutil.rmtree(top)
+                check(not os.path.exists(top), f"a folder that is {case} is still there")
+                if extra is None:
+                    check(wait_for(lambda: backend.location == tmp),
+                          f"Harbour stayed in the deleted folder: {backend.location}")
+
         def check_virtual_drop():
             from PySide6.QtCore import QByteArray
 
@@ -10566,6 +10741,7 @@ def run_selftest(app, engine, backend):
             ("stay ready and Win+E", check_resident),
             ("merge shortcut on the desktop and in File Explorer", check_merge_outside),
             ("delete on a network share", check_network_delete),
+            ("delete a folder that is open", check_delete_open_folder),
             ("drop from another app (Outlook-style)", check_virtual_drop),
             ("More Options grouped by app", check_action_tree),
             ("Windows right-click menu in More Options", check_windows_menu),
@@ -10911,6 +11087,8 @@ def close_extra_window(backend):
                 tm.stop()
             except RuntimeError:
                 pass
+    backend._list_gen += 1                 # a network folder still being read mustn't start watching again
+    backend._clear_watches()
     eng = getattr(backend, "_engine", None)
     win = backend.window
     backend.window = None
@@ -11008,6 +11186,13 @@ def main():
         if not a.startswith("-"):
             start = np(QUrl(a).toLocalFile() if a.startswith("file:") else os.path.abspath(os.path.expanduser(a)))
             break
+    if IS_WIN:
+        # Windows starts Harbour "in" a folder, often the one being opened, and nobody can delete
+        # that folder while Harbour runs. Programs Harbour starts would hold it too.
+        try:
+            os.chdir(HOME)
+        except OSError:
+            pass
 
     background = IS_WIN and "--background" in sys.argv
     if background and ping_running():
