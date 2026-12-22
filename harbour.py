@@ -2841,9 +2841,16 @@ def outlook_helper():
 
 def has_trash(path):
     """Windows keeps a Recycle Bin only on fixed drives: network drives and shares and USB
-    sticks have none, so deleting there is for good (as in File Explorer)."""
+    sticks have none, so deleting there is for good (as in File Explorer). On Linux it's the
+    network folders that have none (as in Dolphin), unless the home folder is on that share too."""
     if not IS_WIN:
-        return True
+        folder = os.path.realpath(os.path.dirname(path.rstrip("/")))      # a link may lead to a share
+        if not is_network_path(folder + "/x"):
+            return True
+        try:
+            return os.stat(folder).st_dev == os.stat(HOME).st_dev and is_network_path(HOME + "/x")
+        except OSError:
+            return False
     p = path.replace("/", "\\")
     if p.startswith("\\\\"):
         return False
@@ -2852,6 +2859,16 @@ def has_trash(path):
         return ctypes.windll.kernel32.GetDriveTypeW(p[:2] + "\\") == 3      # DRIVE_FIXED
     except Exception:
         return True
+
+
+def is_share_root(path):
+    """A computer or a whole share on the network, not a file or folder in one: never deleted."""
+    p = path.rstrip("/")
+    if not is_local(p):
+        return p.startswith("network:") or "://" in p
+    if IS_WIN:
+        return re.fullmatch(r"//[^/]+(/[^/]+)?", p) is not None
+    return re.search(r"/kio-fuse-[^/]+/(smb/[^/]+(/[^/]+)?|[^/]+/[^/]+)$", p) is not None
 
 
 WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -7660,7 +7677,15 @@ class Backend(QObject):
 
     deleteForGood = Signal("QVariantList")      # no Recycle Bin there: ask before deleting for good
 
+    def _without_shares(self, paths):
+        """Leave out whole network shares: deleting one would wipe everything on it."""
+        keep = [p for p in paths if not is_share_root(p)]
+        if len(keep) < len(paths):
+            self.errorMessage.emit("Harbour doesn't delete whole network shares, only what's in them")
+        return keep
+
     def _trash_or_ask(self, paths):
+        paths = self._without_shares(paths)
         binless = [p for p in paths if not has_trash(p)]
         rest = [p for p in paths if p not in binless]
         if rest:
@@ -7680,7 +7705,7 @@ class Backend(QObject):
 
     @Slot()
     def deleteSelected(self):
-        self._start_op("delete", self.files.selectedPaths())
+        self._start_op("delete", self._without_shares(self.files.selectedPaths()))
 
     @Slot()
     def restoreSelected(self):
@@ -9804,9 +9829,66 @@ def run_selftest(app, engine, backend):
             del backend.openPath, backend._tell_outside
             print("merged from File Explorer and the desktop", file=sys.stderr)
 
+        def press(key, mods=Qt.KeyboardModifier.NoModifier):
+            from PySide6.QtCore import QEvent
+            from PySide6.QtGui import QKeyEvent
+            for t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                QGuiApplication.sendEvent(root, QKeyEvent(t, key, mods))
+
+        def delete_with_keys(share, names):
+            """Select names in share, press Delete: a question comes up; Esc keeps the files, Enter deletes them."""
+            from PySide6.QtCore import QObject as _QO
+            dlg = root.findChild(_QO, "confirmDialog")
+            backend.navigate(share)
+            for _ in range(100):
+                spin(30)
+                if not backend.listing and backend.files.count:
+                    break
+            QMetaObject.invokeMethod(root, "focusFiles")
+            for answer in (Qt.Key.Key_Escape, Qt.Key.Key_Return):
+                backend.files.selectAll()
+                check(sorted(os.path.basename(p) for p in backend.files.selectedPaths()) == sorted(names),
+                      f"not selected on the network share: {backend.files.selectedPaths()}")
+                press(Qt.Key.Key_Delete)
+                spin(400)
+                check(dlg.property("opened"), "Delete on a network share didn't ask")
+                check(sorted(os.listdir(share)) == sorted(names), "deleted on a network share before asking")
+                press(answer)
+                for _ in range(100):
+                    spin(30)
+                    if not backend.busy and not dlg.property("visible"):
+                        break
+                check(not dlg.property("visible"), "the question didn't close from the keyboard")
+                left = os.listdir(share)
+                check(sorted(left) == (sorted(names) if answer == Qt.Key.Key_Escape else []),
+                      f"after {answer} on a network share: {left}")
+
         def check_network_delete():
             if not IS_WIN:
+                # stands in for an SMB folder opened from Network: KDE mounts those at such a path
+                host = np(os.path.join(tmp, "kio-fuse-test", "smb", "nas"))
+                share = host + "/media"
+                os.makedirs(share + "/sub")
+                for n in ("plain.txt", "sub/inner.txt"):
+                    open(os.path.join(share, n), "w").write("x")
+                link = np(os.path.join(tmp, "nas link"))
+                os.symlink(share, link)
+                try:
+                    check(has_trash(np(os.path.join(tmp, "notes.txt"))), "a local file treated as having no Trash")
+                    check(not has_trash(share + "/plain.txt"), "network folder treated as having a Trash")
+                    check(not has_trash(link + "/plain.txt"), "network folder behind a link treated as having a Trash")
+                    check(has_trash(link), "a local link to a network folder treated as having no Trash")
+                    check(is_share_root(share) and is_share_root("smb://nas/media") and not is_share_root(share + "/sub"),
+                          "whole shares not told from the folders in them")
+                    delete_with_keys(share, ["plain.txt", "sub"])
+                    check(os.path.isdir(share), "the share itself was deleted")
+                finally:
+                    backend.navigate(tmp)
+                    os.remove(link)
+                    shutil.rmtree(os.path.join(tmp, "kio-fuse-test"), ignore_errors=True)
                 return
+            check(is_share_root("//server/share") and is_share_root("//server") and not is_share_root("//server/share/a"),
+                  "whole shares not told from the folders in them")
             check(backend.trashName == "Recycle Bin", "not called Recycle Bin on Windows")
             check(has_trash(np(os.environ.get("SystemDrive", "C:") + "/Windows")), "system drive should have a Recycle Bin")
             check(not has_trash("//server/share/file.txt"), "network share treated as having a Recycle Bin")
@@ -9840,6 +9922,9 @@ def run_selftest(app, engine, backend):
                         break
                 left = os.listdir(share)
                 check(not left, f"not deleted on the network share: {left}")
+                for n in ("one.txt", "two.txt"):
+                    open(os.path.join(share, n), "w").write("x")
+                delete_with_keys(unc, ["one.txt", "two.txt"])
             finally:
                 subprocess.run(["net", "share", "HarbourSelftest", "/delete", "/y"], capture_output=True)
                 backend.navigate(tmp)

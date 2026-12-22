@@ -410,7 +410,9 @@ ApplicationWindow {
         function onDeleteForGood(paths) {
             var what = paths.length === 1 ? "“" + paths[0].substring(paths[0].lastIndexOf("/") + 1) + "”" : paths.length + " items"
             win.confirm("Delete permanently?",
-                        what + " can't go to the " + fm.trashName + " because this drive doesn't have one (network drives and USB sticks don't). "
+                        what + " can't go to the " + fm.trashName + " because "
+                        + (fm.trashName === "Trash" ? "network folders don't have one. "
+                                                    : "this drive doesn't have one (network drives and USB sticks don't). ")
                         + "Deleting removes it for good.",
                         "Delete", () => fm.deletePaths(paths))
         }
@@ -2654,14 +2656,25 @@ ApplicationWindow {
 
     GDialog {
         id: confirmDialog
+        objectName: "confirmDialog"
         property string title: ""
         property string message: ""
         property string yesText: "OK"
         property var action: null
         width: 440
+        focus: true                     // Enter and Esc answer it
+        function accept() { close(); if (action) action() }
+        onOpened: confirmKeys.forceActiveFocus()
         ColumnLayout {
+            id: confirmKeys
             anchors.fill: parent
             spacing: 14
+            focus: true
+            Keys.onPressed: (e) => {
+                if (e.key !== Qt.Key_Return && e.key !== Qt.Key_Enter) return
+                e.accepted = true
+                if (!e.isAutoRepeat) confirmDialog.accept()
+            }
             Text { text: confirmDialog.title; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
             Text { text: confirmDialog.message; color: win.t.sub; font.pixelSize: 14; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             RowLayout {
@@ -2672,7 +2685,7 @@ ApplicationWindow {
                 GButton {
                     danger: true
                     text: confirmDialog.yesText
-                    onClicked: { confirmDialog.close(); if (confirmDialog.action) confirmDialog.action() }
+                    onClicked: confirmDialog.accept()
                 }
             }
         }
