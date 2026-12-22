@@ -9328,11 +9328,14 @@ def run_selftest(app, engine, backend):
             select = ("$n = 0; foreach ($f in 'one.pdf', 'two.pdf') { $i = $d.Folder.ParseName($f); "
                       "$d.SelectItem($i, $(if ($n++) { 1 } else { 13 })) }; ")
             got = powershell(
-                f"$s = New-Object -ComObject Shell.Application; $s.Open('{ed}'); "
+                f"$s = New-Object -ComObject Shell.Application; explorer.exe '{shown_path(ed)}'; "
                 "foreach ($t in 1..60) { Start-Sleep -Milliseconds 250; "
-                f"$w = $s.Windows() | Where-Object {{ $_.Document.Folder.Self.Path -eq (Get-Item '{ed}').FullName }}; "
+                # by name: the temporary folder's path can be a short one (RUNNER~1)
+                "$w = $s.Windows() | Where-Object { $_.Document.Folder.Self.Name -eq 'explorer merge' }; "
                 "if ($w) { break } }; $d = $w.Document; " + select + "Start-Sleep -Milliseconds 500; "
-                "\"HWND=$($w.HWND) SELECTED=$($d.SelectedItems().Count)\"")
+                "\"HWND=$($w.HWND) SELECTED=$($d.SelectedItems().Count) of \" + "
+                "(@($s.Windows() | ForEach-Object { $_.LocationURL }) -join ' ') + "
+                "\" explorer running: $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)\"")
             m = re.search(r"HWND=(\d+) SELECTED=2", got)
             check(m, f"File Explorer window not ready: {got}")
             win_hwnd = int(m[1])
