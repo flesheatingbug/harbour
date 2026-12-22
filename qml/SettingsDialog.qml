@@ -801,6 +801,16 @@ GDialog {
                                 }
                             }
                         }
+                        GSwitch {
+                            visible: fm.isWindows
+                            text: "Merge into a PDF outside Harbour too"
+                            desc: "The merge shortcut also works on files selected on the desktop or in File Explorer, and in other apps "
+                                  + "its keys do what they always did. It needs Ctrl, Alt, the Windows key or an F key, and Harbour has to be "
+                                  + (fm.resident ? "running (it is kept running in the background)"
+                                                 : "running: turn on “Keep running in the background” in Behaviour for that")
+                            checked: dlg.c.winMergeOutside !== false
+                            onToggled: (on) => fm.setCfg("winMergeOutside", on)
+                        }
                         GroupLabel { text: "Navigation" }
                         KeyRow { label: "Back / Forward"; keys: "Alt+←  /  Alt+→" }
                         KeyRow { label: "Up one folder"; keys: "Alt+↑  or  Backspace" }
