@@ -2524,64 +2524,193 @@ TRASH_NAME = "Recycle Bin" if IS_WIN else "Trash"
 
 # Saves what is being dragged out of classic Outlook into a folder (see Backend._save_from_outlook)
 OUTLOOK_SAVE_PS = r"""
-param([string]$requestFile)
+param([string]$base, [int]$parentPid)
 $ErrorActionPreference = 'Stop'
-# Started as soon as a drag from Outlook comes over Harbour: get hold of Outlook now, then wait for
-# the drop to write the request file (first line the folder to save into, then one name per line).
-$ol = $null
-if (-not $env:HARBOUR_OUTLOOK_TEST) {
-    try { $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') } catch {}
+# Stays running beside Harbour (started when Outlook is open, or when a drag from it comes over a
+# window) with hold of Outlook, so a drop only waits for Outlook to save. Each drop writes
+# req-N.txt (first line the folder to save into, then one name per line); the answer is res-N.txt
+# ("code`nmessage"). Exits when Harbour does.
+$script:ol = $null
+function Get-Outlook {
+    if ($script:ol) { try { $null = $script:ol.Version; return $script:ol } catch { $script:ol = $null } }
+    $script:ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application')
+    return $script:ol
 }
-$until = (Get-Date).AddMinutes(2)
-while (-not (Test-Path -LiteralPath $requestFile)) {
-    if ((Get-Date) -gt $until) { exit 3 }
-    Start-Sleep -Milliseconds 40
-}
-# (Windows PowerShell 5.1 wraps a JSON array in a second array, hence lines)
-$lines = @(Get-Content -Encoding UTF8 -LiteralPath $requestFile | ForEach-Object { [string]$_ } | Where-Object { $_ -ne '' })
-$dest = $lines[0]
-$names = @($lines | Select-Object -Skip 1)
-if ($env:HARBOUR_OUTLOOK_TEST) {     # self-test: no Outlook, just prove the names arrive intact
-    foreach ($nm in $names) { [IO.File]::WriteAllText([IO.Path]::Combine($dest, $nm), 'x') }
-    exit 0
-}
-if (-not $ol) { $ol = [Runtime.InteropServices.Marshal]::GetActiveObject('Outlook.Application') }
-$exp = $ol.ActiveExplorer()
-$insp = $ol.ActiveInspector()
-$items = @()
-if ($exp) { foreach ($i in $exp.Selection) { $items += $i } }
-if ($insp -and $items.Count -eq 0) { $items += $insp.CurrentItem }
-$msgs = @($names | Where-Object { $_ -like '*.msg' })
-$want = @($names | Where-Object { $_ -notlike '*.msg' })
-$n = 0
-for ($k = 0; $k -lt [Math]::Min($msgs.Count, $items.Count); $k++) {
-    $items[$k].SaveAs([IO.Path]::Combine($dest, [string]$msgs[$k]), 9)     # olMSGUnicode
-    $n++
-}
-if ($want.Count -gt 0) {
-    $atts = @()
-    foreach ($src in @($insp, $exp)) {
-        if ($src) { try { foreach ($a in $src.AttachmentSelection) { $atts += $a } } catch {} }
+if (-not $env:HARBOUR_OUTLOOK_TEST) { try { $null = Get-Outlook } catch {} }
+
+function Save-Request([string[]]$lines) {
+    $script:saved = 0
+    $dest = $lines[0]
+    $names = @($lines | Select-Object -Skip 1)
+    if ($env:HARBOUR_OUTLOOK_TEST) {     # self-test: no Outlook, just prove the names arrive intact
+        foreach ($nm in $names) { [IO.File]::WriteAllText([IO.Path]::Combine($dest, $nm), 'x'); $script:saved++ }
+        return
     }
-    if ($insp) { try { foreach ($a in $insp.CurrentItem.Attachments) { $atts += $a } } catch {} }
-    foreach ($i in $items) { try { foreach ($a in $i.Attachments) { $atts += $a } } catch {} }
-    $used = @{}
-    foreach ($w in $want) {
-        foreach ($a in $atts) {
-            $fn = ''
-            try { $fn = $a.FileName } catch {}
-            $clean = ($fn -replace '[\/:*?"<>|]', '_').Trim()
-            if (($clean -ieq $w) -and -not $used.ContainsKey($clean + '|' + $a.Index + '|' + $a.Parent.EntryID)) {
-                $used[$clean + '|' + $a.Index + '|' + $a.Parent.EntryID] = 1
-                $a.SaveAsFile([IO.Path]::Combine($dest, [string]$w))
-                $n++
-                break
+    $ol = Get-Outlook
+    $exp = $ol.ActiveExplorer()
+    $insp = $ol.ActiveInspector()
+    $items = @()
+    if ($exp) { foreach ($i in $exp.Selection) { $items += $i } }
+    if ($insp -and $items.Count -eq 0) { $items += $insp.CurrentItem }
+    $msgs = @($names | Where-Object { $_ -like '*.msg' })
+    $want = @($names | Where-Object { $_ -notlike '*.msg' })
+    for ($k = 0; $k -lt [Math]::Min($msgs.Count, $items.Count); $k++) {
+        [void]$items[$k].SaveAs([IO.Path]::Combine($dest, [string]$msgs[$k]), 9)     # olMSGUnicode
+        $script:saved++
+    }
+    if ($want.Count -gt 0) {
+        $atts = @()
+        foreach ($src in @($insp, $exp)) {
+            if ($src) { try { foreach ($a in $src.AttachmentSelection) { $atts += $a } } catch {} }
+        }
+        if ($insp) { try { foreach ($a in $insp.CurrentItem.Attachments) { $atts += $a } } catch {} }
+        foreach ($i in $items) { try { foreach ($a in $i.Attachments) { $atts += $a } } catch {} }
+        $used = @{}
+        foreach ($w in $want) {
+            foreach ($a in $atts) {
+                $fn = ''
+                try { $fn = $a.FileName } catch {}
+                $clean = ($fn -replace '[\/:*?"<>|]', '_').Trim()
+                if ($clean -ine $w) { continue }
+                $key = $clean + '|' + $a.Index + '|' + $a.Parent.EntryID
+                if (-not $used.ContainsKey($key)) {
+                    $used[$key] = 1
+                    [void]$a.SaveAsFile([IO.Path]::Combine($dest, [string]$w))
+                    $script:saved++
+                    break
+                }
             }
         }
     }
 }
-if ($n -eq 0) { [Console]::Error.WriteLine('nothing matched the dragged items'); exit 2 }
+
+$tick = 0
+while ($true) {
+    foreach ($r in @([IO.Directory]::GetFiles($base, 'req-*.txt') | Sort-Object)) {
+        $id = [IO.Path]::GetFileNameWithoutExtension($r).Substring(4)
+        $code = 0; $msg = ''
+        try {
+            $lines = @([IO.File]::ReadAllLines($r, [Text.Encoding]::UTF8) | Where-Object { $_ -ne '' })
+            Save-Request $lines
+            if ($script:saved -eq 0) { $code = 2; $msg = 'nothing matched the dragged items' }
+        } catch { $code = 1; $msg = $_.Exception.Message }
+        try { [IO.File]::Delete($r) } catch {}
+        $part = [IO.Path]::Combine($base, "res-$id.part")
+        [IO.File]::WriteAllText($part, "$code`n$msg", [Text.Encoding]::UTF8)
+        [IO.File]::Move($part, [IO.Path]::Combine($base, "res-$id.txt"))
+    }
+    Start-Sleep -Milliseconds 30
+    $tick++
+    if ($tick % 60 -eq 0 -and $parentPid -gt 0 -and -not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { exit 0 }
+}
 """
+
+
+class OutlookHelper(QObject):
+    """One PowerShell helper for the whole app that keeps hold of classic Outlook (see
+    OUTLOOK_SAVE_PS). Starting PowerShell and reaching Outlook takes seconds, so it is started as
+    soon as Outlook is open (checked every 15 s) or something is dragged from it, not at the drop."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.proc, self.base, self.n = None, None, 0
+        self.pending = {}
+        self.poll = QTimer(self, interval=40)
+        self.poll.timeout.connect(self._poll)
+        self.watch = None
+
+    def running(self):
+        return self.proc is not None and self.proc.state() != QProcess.NotRunning
+
+    def ensure(self):
+        if self.running():
+            return
+        self.base = tempfile.mkdtemp(prefix="harbour-ol-")
+        script = os.path.join(self.base, "helper.ps1")
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(OUTLOOK_SAVE_PS)
+        proc = QProcess(self)
+        proc.setProgram("powershell.exe")
+        proc.setArguments(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+                           self.base, str(os.getpid())])
+        base = self.base
+        proc.finished.connect(lambda *_: self._ended(proc, base))
+        self.proc = proc
+        proc.start()
+
+    def _ended(self, proc, base):
+        err = bytes(proc.readAllStandardError().data()).decode("utf-8", "ignore").strip()
+        if proc is self.proc:
+            self.proc = None
+            for n, (cb, _t) in list(self.pending.items()):
+                if os.path.exists(os.path.join(base, f"res-{n}.txt")):
+                    continue
+                del self.pending[n]
+                cb(1, err.splitlines()[-1] if err else "the Outlook helper stopped")
+        shutil.rmtree(base, ignore_errors=True)
+
+    def stop(self):
+        if self.running():
+            p = self.proc
+            self.proc = None
+            p.kill()
+            p.waitForFinished(3000)
+
+    def watch_outlook(self):
+        """Start the helper whenever classic Outlook is open (its main window is rctrl_renwnd32)."""
+        if self.watch is not None:
+            return
+        self.watch = QTimer(self, interval=15000)
+
+        def check():
+            try:
+                import ctypes
+                if ctypes.windll.user32.FindWindowW("rctrl_renwnd32", None):
+                    self.ensure()
+            except Exception:
+                pass
+        self.watch.timeout.connect(check)
+        self.watch.start()
+        QTimer.singleShot(4000, check)
+
+    def request(self, tmp, names, cb):
+        """Ask for names to be saved into tmp; cb(code, message) when Outlook is done."""
+        self.ensure()
+        self.n += 1
+        req = os.path.join(self.base, f"req-{self.n}.txt")
+        with open(req + ".part", "w", encoding="utf-8") as f:     # renamed, so never read half-written
+            f.write("\n".join([os.path.abspath(tmp)] + list(names)) + "\n")
+        os.replace(req + ".part", req)
+        self.pending[self.n] = (cb, time.monotonic())
+        self.poll.start()
+
+    def _poll(self):
+        for n, (cb, t0) in list(self.pending.items()):
+            res = os.path.join(self.base or "", f"res-{n}.txt")
+            if self.base and os.path.exists(res):
+                try:
+                    with open(res, encoding="utf-8-sig") as f:
+                        code, _, msg = f.read().partition("\n")
+                    os.remove(res)
+                except OSError:
+                    continue
+                del self.pending[n]
+                cb(int(code.strip() or 1), msg.strip())
+            elif time.monotonic() - t0 > 120:
+                del self.pending[n]
+                cb(1, "Outlook didn't answer")
+        if not self.pending:
+            self.poll.stop()
+
+
+_OUTLOOK = {}
+
+
+def outlook_helper():
+    if "h" not in _OUTLOOK:
+        _OUTLOOK["h"] = OutlookHelper(QGuiApplication.instance())
+    return _OUTLOOK["h"]
+
 
 
 def has_trash(path):
@@ -7820,74 +7949,30 @@ class Backend(QObject):
             return
         self.errorMessage.emit("The app these came from doesn't hand them over as files. Save them to a folder there first")
 
-    def _outlook_proc(self):
-        """powershell.exe running the Outlook hand-over script; it waits for <base>/request.txt."""
-        base = tempfile.mkdtemp(prefix="harbour-ol-")
-        script = os.path.join(base, "save.ps1")
-        with open(script, "w", encoding="utf-8-sig") as f:
-            f.write(OUTLOOK_SAVE_PS)
-        proc = QProcess(self)
-        proc.setProgram("powershell.exe")
-        proc.setArguments(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-                           os.path.join(base, "request.txt")])
-        return proc, base
-
     @Slot()
     def prepareOutlook(self):
-        """Something from Outlook is being dragged over a window: start PowerShell and reach Outlook
-        now, so the drop only has to say where and what (starting it at the drop took ~5 s)."""
-        if not IS_WIN:
-            return
-        warm = getattr(self, "_outlook_warm", None)
-        if warm and warm[0].state() != QProcess.NotRunning:
-            warm[2].start()                      # still waiting: keep it a while longer
-            return
-        proc, base = self._outlook_proc()
-        timer = QTimer(self, singleShot=True, interval=115000)
-
-        def expire():                            # dragged away without dropping
-            if getattr(self, "_outlook_warm", None) and self._outlook_warm[0] is proc:
-                self._outlook_warm = None
-            proc.kill()
-        timer.timeout.connect(expire)
-        proc.finished.connect(lambda *_: (timer.stop(), shutil.rmtree(base, ignore_errors=True)))
-        self._outlook_warm = (proc, base, timer)
-        proc.start()
-        timer.start()
+        """Something from Outlook is being dragged over a window: make sure the helper is up."""
+        if IS_WIN:
+            outlook_helper().ensure()
 
     def _save_from_outlook(self, names, tmp, dest):
         """Ask the running (classic) Outlook to save what's being dragged — the selected emails
         as .msg files, or the attachments by name — then move them in like any other drop."""
-        warm = getattr(self, "_outlook_warm", None)
-        self._outlook_warm = None
-        if warm and warm[0].state() != QProcess.NotRunning:
-            proc, base, timer = warm
-            timer.stop()
-        else:
-            if warm:
-                warm[2].stop()
-            proc, base = self._outlook_proc()
-            proc.finished.connect(lambda *_: shutil.rmtree(base, ignore_errors=True))
-            proc.start()
-        # the request: written under another name first, so the script never reads half of it
-        req = os.path.join(base, "request.txt")
-        with open(req + ".part", "w", encoding="utf-8-sig") as f:
-            f.write("\n".join([os.path.abspath(tmp)] + list(names)) + "\n")
-        os.replace(req + ".part", req)
-        self._procs.append(proc)
+        h = outlook_helper()
+        warm = h.running()
+        t0 = time.monotonic()
         self.infoMessage.emit("Getting " + (names[0] if len(names) == 1 else f"{len(names)} items") + " from Outlook…")
 
-        def done(code, _status):
-            if proc in self._procs:
-                self._procs.remove(proc)
-            out = bytes(proc.readAllStandardError().data()).decode("utf-8", "ignore").strip()
+        def done(code, msg):
+            self.dragLog(f"Outlook drop of {len(names)} item(s): {time.monotonic() - t0:.1f} s, helper "
+                         f"{'was ready' if warm else 'had to start'}, code {code} {msg}")
             got = [np(os.path.join(tmp, n)) for n in sorted(os.listdir(tmp))] if os.path.isdir(tmp) else []
             if got:
                 self._start_op("move", got, dest)
             if code != 0 or not got:
-                self.errorMessage.emit("Outlook didn't hand over the files" + (f": {out.splitlines()[-1]}" if out else "")
+                self.errorMessage.emit("Outlook didn't hand over the files" + (f": {msg}" if msg else "")
                                        + ". (The new Outlook app can't do this; drag from classic Outlook or save them first.)")
-        proc.finished.connect(done)
+        h.request(tmp, names, done)
 
     @Slot(str, str, str)
     def extractFromArk(self, service, obj_path, dest):
@@ -9091,13 +9176,12 @@ def run_selftest(app, engine, backend):
             if IS_WIN:      # the Outlook hand-over script, without Outlook
                 os.environ["HARBOUR_OUTLOOK_TEST"] = "1"
                 try:
+                    outlook_helper().stop()             # a fresh helper that sees the test switch
                     for warm, names in ((False, ["Re: one email.msg".replace(":", "_")]),
                                         (True, ["Quarterly report é.msg", "invoice.pdf"])):
-                        if warm:                        # started while the drag is over the window
-                            backend.prepareOutlook()
-                            spin(3000)
-                            check(backend._outlook_warm and backend._outlook_warm[0].state() != QProcess.NotRunning,
-                                  "the early Outlook script isn't waiting for the drop")
+                        if warm:                        # the helper stays up for the next drop
+                            check(outlook_helper().running(), "the Outlook helper didn't stay running")
+                        t0 = time.monotonic()
                         backend._save_from_outlook(names, tempfile.mkdtemp(prefix="harbour-drop-"), tmp)
                         for _ in range(900):            # PowerShell can be slow to start on the CI
                             spin(50)
@@ -9105,7 +9189,11 @@ def run_selftest(app, engine, backend):
                                 break
                         check(all(os.path.exists(os.path.join(tmp, n)) for n in names),
                               f"Outlook script didn't deliver {names}: {os.listdir(tmp)}")
+                        print(f"Outlook drop ({'helper ready' if warm else 'cold'}): {time.monotonic() - t0:.1f} s", file=sys.stderr)
+                        if warm:
+                            check(time.monotonic() - t0 < 5, f"a drop with the helper ready took {time.monotonic() - t0:.1f} s")
                 finally:
+                    outlook_helper().stop()
                     os.environ.pop("HARBOUR_OUTLOOK_TEST", None)
 
         def check_windows_menu():
@@ -10281,6 +10369,8 @@ def main():
     if win is not None:
         if IS_WIN and not selftest and backend.resident:
             backend.start_win_e_hook()
+        if IS_WIN and not selftest:
+            outlook_helper().watch_outlook()
         if IS_WIN and not backend.secondary:
             try:
                 backend._tray = TrayIcon(backend)
