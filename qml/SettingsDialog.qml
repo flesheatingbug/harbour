@@ -291,6 +291,13 @@ GDialog {
                             value: dlg.c.singleClick === true ? "single" : "double"
                             onPicked: (v) => fm.setCfg("singleClick", v === "single")
                         }
+                        ChoiceRow {
+                            text: "Open folders from the desktop in"
+                            desc: "Also for folders opened from other apps, while Harbour is already open"
+                            options: [{ value: "window", label: "New window" }, { value: "tab", label: "New tab" }]
+                            value: dlg.c.openFolders === "tab" ? "tab" : "window"
+                            onPicked: (v) => fm.setCfg("openFolders", v)
+                        }
                         GSwitch {
                             visible: fm.hasKio
                             text: "Use KDE for copying and moving"
