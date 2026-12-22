@@ -34,7 +34,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileInfo,
                             QModelIndex, QObject, QProcess, QStorageInfo, Qt,
                             QTimer, QUrl, Property, Signal, Slot)
 from PySide6.QtCore import QFile, QProcessEnvironment
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageReader
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageIOHandler, QImageReader
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import (QQuickAsyncImageProvider, QQuickImageProvider, QQuickImageResponse,
@@ -3251,7 +3251,7 @@ def image_thumb(path, version, w, h):
     bucket = next((b_ for b_ in (128, 256, 512) if b_ >= edge), 0)
     f = None
     if bucket:
-        key = hashlib.sha1(f"img|{path}|{version}|{bucket}".encode("utf-8", "surrogatepass")).hexdigest()
+        key = hashlib.sha1(f"img2|{path}|{version}|{bucket}".encode("utf-8", "surrogatepass")).hexdigest()
         f = THUMB_DIR / key[:2] / (key + ".png")
         if f.exists():
             img = QImage(str(f))
@@ -3260,7 +3260,10 @@ def image_thumb(path, version, w, h):
         scale = bucket / edge
         w, h = int(w * scale), int(h * scale)
     rd = QImageReader(path)
-    sz = rd.size()
+    rd.setAutoTransform(True)                     # phone photos: honour the EXIF rotation
+    sz = rd.size()                                # as stored, so before any turn
+    if rd.transformation() & QImageIOHandler.Transformation.TransformationRotate90:
+        w, h = h, w
     if sz.isValid() and (sz.width() > max(w, 1) or sz.height() > max(h, 1)):
         want = sz.scaled(max(w, 1), max(h, 1), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
         if want.width() < sz.width():
@@ -9475,6 +9478,61 @@ def run_selftest(app, engine, backend):
                 spin(300)
             backend.setCfg("shortcuts", {"mergePdf": "Ctrl+Shift+Z"})
 
+        def check_picture_shapes():
+            """A thumbnail has the shape of its picture, and a phone photo stands the right way up."""
+            from PySide6.QtGui import QImage
+            sd = np(os.path.join(tmp, "shapes"))
+            os.makedirs(sd)
+
+            def photo(name, w, h, turned=False, noise=False):
+                img = QImage(w, h, QImage.Format.Format_RGB32)
+                img.fill(0x3377aa)
+                if noise:                              # too big to load as it is: goes through image_thumb
+                    img = QImage(os.urandom(w * h * 4), w, h, w * 4, QImage.Format.Format_RGB32).copy()
+                p = os.path.join(sd, name)
+                img.save(p, "JPG", 90)
+                if turned:                             # EXIF orientation 6: turn a quarter to the right
+                    tiff = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0"
+                    exif = b"Exif\0\0" + tiff
+                    raw = open(p, "rb").read()
+                    open(p, "wb").write(raw[:2] + b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif + raw[2:])
+            shapes = {"wide.jpg": 2.0, "tall.jpg": 0.5, "square.jpg": 1.0, "phone.jpg": 0.75, "phone big.jpg": 0.75}
+            photo("wide.jpg", 400, 200)
+            photo("tall.jpg", 200, 400)
+            photo("square.jpg", 300, 300)
+            photo("phone.jpg", 400, 300, turned=True)
+            photo("phone big.jpg", 800, 600, turned=True, noise=True)
+            check(os.path.getsize(os.path.join(sd, "phone big.jpg")) > (96 << 10), "the big photo is too small")
+
+            def walk(it):
+                yield it
+                for c_ in it.childItems():
+                    yield from walk(c_)
+            vm0 = backend.state["cfg"]["viewMode"]
+            backend.navigate(sd)
+            for vm in ("grid", "list", "compact"):
+                backend.setCfg("viewMode", vm)
+                got = {}
+                for _ in range(100):
+                    spin(50)
+                    got = {}
+                    for it in walk(root.contentItem()):
+                        if it.objectName() == "thumb" and it.isVisible():
+                            url = it.property("source").toString().partition("?")[0]
+                            name = (base64.urlsafe_b64decode(url.rpartition("/")[2]).decode() if "imgthumb" in url
+                                    else QUrl(url).toLocalFile())
+                            got[os.path.basename(name)] = (it.property("shownWidth"), it.property("shownHeight"))
+                    if len(got) == len(shapes):
+                        break
+                check(len(got) == len(shapes), f"{vm}: thumbnails missing, only {sorted(got)}")
+                for name, want in shapes.items():
+                    w_, h_ = got[name]
+                    check(abs(w_ - want * h_) <= 2, f"{vm}: {name} is shown {w_:.0f}x{h_:.0f}, not {want}:1")
+                if os.environ.get("HARBOUR_SELFTEST_SHOT"):
+                    root.grabWindow().save(os.environ["HARBOUR_SELFTEST_SHOT"] + f"-shapes-{vm}.png")
+            backend.setCfg("viewMode", vm0)
+            backend.navigate(tmp)
+
         def check_fit_column():
             from PySide6.QtCore import QObject as _QO
             long_name = "A really quite long file name that wont fit in a small window - final version 2.pdf"
@@ -9624,6 +9682,7 @@ def run_selftest(app, engine, backend):
             ("ask about name clashes in the transfers window", check_conflict_prompt),
             ("keep copying when a source folder vanishes", check_vanishing_source),
             ("rename in place", check_inline_rename),
+            ("thumbnails in the picture's shape", check_picture_shapes),
             ("fit a column in a small window", check_fit_column),
             ("Windows-style address, place colours", check_address_and_colours),
             ("compress to zip / tar / 7z", check_compress),

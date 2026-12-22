@@ -13,7 +13,10 @@ Item {
     property real size: 64
     property bool builtin: true
     property bool wide: true
-    implicitWidth: isPdf ? Math.round(size * 0.78) : isImage && wide ? Math.round(size * 1.45) : size
+    // the box a picture or PDF page has to fit in; it keeps its own shape inside it
+    implicitWidth: hasThumb && wide ? Math.round(size * 1.45) : size
+    // how wide what you see is
+    readonly property real shownWidth: thumbOk ? thumb.shownWidth : size
     implicitHeight: size
     FolderGlyph {
         visible: fi.isDir && fi.builtin
@@ -32,15 +35,19 @@ Item {
     }
     RoundImage {
         id: thumb
+        objectName: "thumb"
         visible: fi.thumbOk
+        fit: true
         anchors.fill: parent
         radius: fi.isPdf ? Math.max(2, fi.size / 24) : Math.max(4, fi.size / 10)
         source: fi.hasThumb ? fi.url : ""
-        sourceSize: Qt.size(fi.width * 2, fi.height * 2)
+        // a PDF is drawn at the width of an upright page
+        sourceSize: Qt.size((fi.isPdf ? Math.round(fi.size * 0.78) : fi.width) * 2, fi.height * 2)
     }
     Rectangle {                            // a hairline so a white page shows on a light theme
         visible: fi.isPdf && fi.thumbOk
-        anchors.fill: parent
+        anchors.centerIn: parent
+        width: thumb.shownWidth; height: thumb.shownHeight
         radius: thumb.radius
         color: "transparent"
         border.color: Qt.rgba(0, 0, 0, 0.18)
