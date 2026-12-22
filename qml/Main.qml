@@ -1132,7 +1132,7 @@ ApplicationWindow {
                                                 // like Dolphin: only the icon and the name grab the file;
                                                 // anywhere else in the tile starts a selection box
                                                 var p = cellMa.mapToItem(cell, m.x, m.y)
-                                                var half = Math.max(cellIcon.width, cellName.contentWidth) / 2 + 6
+                                                var half = Math.max(cellIcon.shownWidth, cellName.contentWidth) / 2 + 6
                                                 var hot = Math.abs(p.x - cell.width / 2) <= half
                                                           && p.y >= cellIcon.y - 4 && p.y <= cellName.y + cellName.contentHeight + 4
                                                 if (!hot) { m.accepted = false; return }
@@ -1322,7 +1322,7 @@ ApplicationWindow {
                                             width: list.colName
                                             height: parent.height
                                             FileIcon {
-                                                x: 8 + Math.round((26 - width) / 2)   // a PDF page is narrower
+                                                x: 8
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 size: 26
                                                 wide: false
@@ -1471,7 +1471,7 @@ ApplicationWindow {
                                     border.color: crowDrop.containsDrag ? win.t.accent : "transparent"
                                     FileIcon {
                                         id: crowIcon
-                                        x: 6 + Math.round((20 - width) / 2)
+                                        x: 6
                                         anchors.verticalCenter: parent.verticalCenter
                                         size: 20
                                         wide: false
@@ -1723,7 +1723,9 @@ ApplicationWindow {
                                 RoundImage {
                                     visible: detailsPane.d.isImage === true
                                     anchors.fill: parent
-                                    radius: 12
+                                    anchors.margins: 12
+                                    fit: true
+                                    radius: 8
                                     source: detailsPane.d.isImage === true ? (detailsPane.d.thumb || detailsPane.d.url) : ""
                                     sourceSize: Qt.size(700, 480)
                                 }
