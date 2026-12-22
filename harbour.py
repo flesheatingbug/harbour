@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.17.0"
+APP_VERSION = "2.17.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -3547,36 +3547,29 @@ def _pdf_writer(path, w_pt, h_pt):
     return wr
 
 
-_BIG_PAGES = {"A3": (297, 420), "A2": (420, 594), "A1": (594, 841), "A0": (841, 1189)}     # mm
+_SCAN_SIZES = ((297, 420), (210, 297))         # mm: A3, A4
 
 
 def picture_page_size(w, h, dpi_x, dpi_y):
-    """The page (width, height in points) for a w x h pixel picture: A3 or larger when the picture
-    is that size, otherwise A4. Turned to suit the picture."""
-    def page(short_mm, long_mm):
-        a, b = short_mm / 25.4 * 72, long_mm / 25.4 * 72
-        return (a, b) if h >= w else (b, a)
-
-    def is_size(size, dx, dy, slack):
+    """The page (width, height in points) for a w x h pixel picture: the picture's own size."""
+    def is_paper(size, dx, dy, slack):
         sides = sorted((w / dx * 25.4, h / dy * 25.4))
         return all(abs(got - want) <= want * slack for got, want in zip(sides, size))
 
-    # the size the file itself gives, with room for a slightly cropped scan
-    if dpi_x > 0 and dpi_y > 0:
-        for size in _BIG_PAGES.values():
-            if is_size(size, dpi_x, dpi_y, 0.03):
-                return page(*size)
-    # Under 100 DPI is mostly a filler value (72 or 96) from apps that don't know the real one:
-    # look for the exact pixel size of an A3 scan instead.
-    if min(dpi_x, dpi_y) < 100:
-        for dpi in (150, 200, 240, 300, 400, 600):
-            if is_size(_BIG_PAGES["A3"], dpi, dpi, 0.015):
-                return page(*_BIG_PAGES["A3"])
-    return (595.0, 842.0) if h >= w else (842.0, 595.0)
+    # Under 100 DPI is mostly a filler value (72 or 96) from apps that don't know the real one, and
+    # would make a phone photo over a metre wide. Trust it only if it gives a paper size; otherwise
+    # look for the exact pixel size of a scan, and count the rest as 300 DPI.
+    if min(dpi_x, dpi_y) < 100 and not (min(dpi_x, dpi_y) > 0
+                                        and any(is_paper(p, dpi_x, dpi_y, 0.03) for p in _SCAN_SIZES)):
+        dpi_x = dpi_y = next((d for p in _SCAN_SIZES for d in (150, 200, 240, 300, 400, 600)
+                              if is_paper(p, d, d, 0.015)), 300)
+    w_pt, h_pt = w / dpi_x * 72, h / dpi_y * 72
+    s = min(1.0, 14400 / max(w_pt, h_pt))          # the largest page PDF apps take
+    return max(3.0, w_pt * s), max(3.0, h_pt * s)
 
 
 def image_to_pdf(src, out):
-    """One image as one page of its own paper size (see picture_page_size), as large as fits."""
+    """One image as one page of the same size and shape (see picture_page_size)."""
     from PySide6.QtGui import QImageReader, QPainter
     from PySide6.QtCore import QRectF
     if 0 < QImageReader.allocationLimit() < 2048:
@@ -3591,11 +3584,8 @@ def image_to_pdf(src, out):
     wr = _pdf_writer(out, w_pt, h_pt)
     p = QPainter(wr)
     try:
-        pw, ph = wr.width(), wr.height()
-        s = min(pw / img.width(), ph / img.height())
-        w, h = img.width() * s, img.height() * s
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawImage(QRectF((pw - w) / 2, (ph - h) / 2, w, h), img)
+        p.drawImage(QRectF(0, 0, wr.width(), wr.height()), img)
     finally:
         p.end()
 
@@ -10995,13 +10985,14 @@ def run_selftest(app, engine, backend):
             sel = backend.files.selectedPaths()
             check([os.path.basename(x) for x in sel] == ["a letter (merged).pdf"], f"merged PDF not selected: {sel}")
             check([os.path.basename(x) for x in opened] == ["a letter (merged).pdf"], f"merged PDF not opened: {opened}")
-            # A3 pictures stay A3 (also without a usable DPI, and at 600 DPI); the rest go on A4
+            # each page is as large as its picture (A3 stays A3, also without a usable DPI and at 600 DPI)
             from PySide6.QtGui import QImage
             sizes = []
             shots = (("a3.jpg", 3508, 4961, 300, (842, 1191)), ("a3 wide.png", 3307, 2339, 200, (1191, 842)),
                      ("a3 no dpi.jpg", 4961, 3508, 72, (1191, 842)), ("a3 fine.jpg", 7016, 9921, 600, (842, 1191)),
                      ("a4.jpg", 2480, 3508, 300, (595, 842)), ("a4 fine.jpg", 4961, 7016, 600, (595, 842)),
-                     ("phone.jpg", 4032, 3024, 72, (842, 595)), ("camera.jpg", 6000, 4000, 300, (842, 595)))
+                     ("phone.jpg", 4032, 3024, 72, (968, 726)), ("camera.jpg", 6000, 4000, 300, (1440, 960)),
+                     ("cropped a3.jpg", 4700, 3300, 300, (1128, 792)))
             a3d = os.path.join(tmp, "a3")
             os.makedirs(a3d)
             for nm, w, h, dpi, _page in shots:
