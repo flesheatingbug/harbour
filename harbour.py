@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.15.1"
+APP_VERSION = "2.15.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -3406,16 +3406,47 @@ def _pdf_writer(path, w_pt, h_pt):
     return wr
 
 
+_BIG_PAGES = {"A3": (297, 420), "A2": (420, 594), "A1": (594, 841), "A0": (841, 1189)}     # mm
+
+
+def picture_page_size(w, h, dpi_x, dpi_y):
+    """The page (width, height in points) for a w x h pixel picture: A3 or larger when the picture
+    is that size, otherwise A4. Turned to suit the picture."""
+    def page(short_mm, long_mm):
+        a, b = short_mm / 25.4 * 72, long_mm / 25.4 * 72
+        return (a, b) if h >= w else (b, a)
+
+    def is_size(size, dx, dy, slack):
+        sides = sorted((w / dx * 25.4, h / dy * 25.4))
+        return all(abs(got - want) <= want * slack for got, want in zip(sides, size))
+
+    # the size the file itself gives, with room for a slightly cropped scan
+    if dpi_x > 0 and dpi_y > 0:
+        for size in _BIG_PAGES.values():
+            if is_size(size, dpi_x, dpi_y, 0.03):
+                return page(*size)
+    # Under 100 DPI is mostly a filler value (72 or 96) from apps that don't know the real one:
+    # look for the exact pixel size of an A3 scan instead.
+    if min(dpi_x, dpi_y) < 100:
+        for dpi in (150, 200, 240, 300, 400, 600):
+            if is_size(_BIG_PAGES["A3"], dpi, dpi, 0.015):
+                return page(*_BIG_PAGES["A3"])
+    return (595.0, 842.0) if h >= w else (842.0, 595.0)
+
+
 def image_to_pdf(src, out):
-    """One image as one A4 page (turned to suit the picture), filling the page width."""
+    """One image as one page of its own paper size (see picture_page_size), as large as fits."""
     from PySide6.QtGui import QImageReader, QPainter
     from PySide6.QtCore import QRectF
+    if 0 < QImageReader.allocationLimit() < 2048:
+        QImageReader.setAllocationLimit(2048)      # MB; an A3 scan at 600 DPI is over Qt's usual 256
     rd = QImageReader(src)
     rd.setAutoTransform(True)                      # phone photos: honour the EXIF rotation
     img = rd.read()
     if img.isNull():
         raise RuntimeError("couldn't read the picture")
-    w_pt, h_pt = (595.0, 842.0) if img.height() >= img.width() else (842.0, 595.0)
+    w_pt, h_pt = picture_page_size(img.width(), img.height(),
+                                   img.dotsPerMeterX() * 0.0254, img.dotsPerMeterY() * 0.0254)
     wr = _pdf_writer(out, w_pt, h_pt)
     p = QPainter(wr)
     try:
@@ -10064,6 +10095,33 @@ def run_selftest(app, engine, backend):
             sel = backend.files.selectedPaths()
             check([os.path.basename(x) for x in sel] == ["a letter (merged).pdf"], f"merged PDF not selected: {sel}")
             check([os.path.basename(x) for x in opened] == ["a letter (merged).pdf"], f"merged PDF not opened: {opened}")
+            # A3 pictures stay A3 (also without a usable DPI, and at 600 DPI); the rest go on A4
+            from PySide6.QtGui import QImage
+            sizes = []
+            shots = (("a3.jpg", 3508, 4961, 300, (842, 1191)), ("a3 wide.png", 3307, 2339, 200, (1191, 842)),
+                     ("a3 no dpi.jpg", 4961, 3508, 72, (1191, 842)), ("a3 fine.jpg", 7016, 9921, 600, (842, 1191)),
+                     ("a4.jpg", 2480, 3508, 300, (595, 842)), ("a4 fine.jpg", 4961, 7016, 600, (595, 842)),
+                     ("phone.jpg", 4032, 3024, 72, (842, 595)), ("camera.jpg", 6000, 4000, 300, (842, 595)))
+            a3d = os.path.join(tmp, "a3")
+            os.makedirs(a3d)
+            for nm, w, h, dpi, _page in shots:
+                img = QImage(w, h, QImage.Format.Format_RGB32)
+                img.fill(0xff336699)
+                img.setDotsPerMeterX(round(dpi / 0.0254))
+                img.setDotsPerMeterY(round(dpi / 0.0254))
+                check(img.save(os.path.join(a3d, nm)), f"couldn't write {nm}")
+            a3_out = os.path.join(a3d, "out.pdf")
+            merge_to_pdf([os.path.join(a3d, s[0]) for s in shots], a3_out, lambda i, n: None, lambda: False, [])
+            for pg, (nm, *_dims, want) in zip(PdfReader(a3_out).pages, shots):
+                sizes.append((nm, round(float(pg.mediabox.width)), round(float(pg.mediabox.height))))
+                check(abs(sizes[-1][1] - want[0]) <= 1 and abs(sizes[-1][2] - want[1]) <= 1,
+                      f"page size {sizes[-1]}, wanted {want}")
+            check(len(sizes) == len(shots), f"merged pages {sizes}")
+            # merging that PDF again keeps its page sizes
+            merge_to_pdf([a3_out, os.path.join(a3d, "a4.jpg")], os.path.join(a3d, "again.pdf"),
+                         lambda i, n: None, lambda: False, [])
+            check(round(float(PdfReader(os.path.join(a3d, "again.pdf")).pages[0].mediabox.height)) in (1190, 1191),
+                  "an A3 page in a PDF was resized")
             # a stopped merge opens nothing
             opened.clear()
             backend._on_op_done("pdf", {"errors": [], "paths": [], "admin": [], "cancelled": True})
