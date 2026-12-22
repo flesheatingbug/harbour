@@ -838,7 +838,8 @@ GDialog {
                         KeyRow { label: "Open"; keys: "Enter" }
                         KeyRow { label: ("Move to Trash").replace(/Trash/g, fm.trashName); keys: "Delete" }
                         KeyRow { label: "Delete permanently"; keys: "Shift+Delete" }
-                        KeyRow { label: "Rename"; keys: "F2" }
+                        KeyRow { label: "Rename (several at once too)"; keys: "F2" }
+                        KeyRow { label: "Undo renaming several items"; keys: "Ctrl+Z" }
                         KeyRow { label: "Copy / Cut / Paste"; keys: "Ctrl+C  /  Ctrl+X  /  Ctrl+V" }
                         KeyRow { label: "Copy path"; keys: "Ctrl+Shift+C" }
                         KeyRow { label: "New folder"; keys: "Ctrl+Shift+N" }

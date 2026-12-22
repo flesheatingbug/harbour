@@ -181,6 +181,13 @@ ApplicationWindow {
         var dot = n.lastIndexOf(".")
         renameField.select(0, dot > 0 ? dot : n.length)
     }
+    // F2: one item is edited in place, several get the window with find and replace, numbers …
+    function renameSelected() {
+        if (fm.isTrash) return
+        var sel = files.selectedPaths()
+        if (sel.length === 1) startRename(sel[0])
+        else if (sel.length > 1) bulkRenameDialog.start(sel)
+    }
     function confirm(title, msg, yesText, fn) {
         confirmDialog.title = title; confirmDialog.message = msg
         confirmDialog.yesText = yesText; confirmDialog.action = fn
@@ -272,7 +279,7 @@ ApplicationWindow {
                 win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected())
             else fm.trashSelected()
             return true
-        case Qt.Key_F2: if (files.selectedCount === 1 && !fm.isTrash) win.startRename(files.selectedPaths()[0]); return true
+        case Qt.Key_F2: win.renameSelected(); return true
         case Qt.Key_F1: settingsDialog.openPage(5); return true
         case Qt.Key_F4: fm.openTerminal(fm.isRealDir ? fm.location : fm.homePath); return true
         case Qt.Key_F5: fm.refresh(); return true
@@ -298,6 +305,7 @@ ApplicationWindow {
         case Qt.Key_A: files.selectAll(); return true
         case Qt.Key_C: if (shift) fm.copyText(files.selectedPaths().join("\n")); else fm.copySelected(false); return true
         case Qt.Key_X: fm.copySelected(true); return true
+        case Qt.Key_Z: if (shift || fm.undoRenameCount === 0) return false; fm.undoBulkRename(); return true
         case Qt.Key_V: fm.paste(); return true
         case Qt.Key_F: win.editSearch(); return true
         case Qt.Key_L: win.editLocation(); return true
@@ -347,7 +355,7 @@ ApplicationWindow {
         case "compress7z": if (sel.length) fm.compressPaths(sel, "7z"); break
         case "extractHere": if (sel.length) fm.extractSelected("here"); break
         case "copyPath": if (sel.length) fm.copyText(sel.join("\n")); break
-        case "rename": if (sel.length === 1 && !fm.isTrash) win.startRename(sel[0]); break
+        case "rename": win.renameSelected(); break
         case "properties": if (sel.length) win.showProperties(sel[0]); break
         case "star": if (sel.length) fm.toggleStarSelected(); break
         case "newWindow": fm.openInNewWindow(fm.isRealDir ? fm.location : fm.homePath); break
@@ -2176,7 +2184,7 @@ ApplicationWindow {
         GMenuItem { glyph: Ic.copy; text: "Copy"; onTriggered: fm.copySelected(false) }
         GMenuItem { glyph: Ic.link; text: "Copy Path"; onTriggered: fm.copyText(win.menuPaths.join("\n")) }
         GSep {}
-        GMenuItem { glyph: Ic.rename; text: "Rename…"; enabled: win.menuPaths.length === 1; onTriggered: win.startRename(win.menuPath) }
+        GMenuItem { glyph: Ic.rename; text: win.menuPaths.length > 1 ? "Rename " + win.menuPaths.length + " Items…" : "Rename…"; onTriggered: win.renameSelected() }
         GMenuItem { glyph: Ic.star; text: win.menuEntry.starred === true ? "Remove from Starred" : "Add to Starred"; onTriggered: fm.toggleStarSelected() }
         GMenuItem {
             visible: win.menuEntry.isDir === true
@@ -2263,6 +2271,7 @@ ApplicationWindow {
         GSep {}
         GMenuItem { glyph: Ic.paste; text: "Paste"; enabled: fm.canPaste; onTriggered: fm.paste() }
         GMenuItem { glyph: Ic.selectAll; text: "Select All"; onTriggered: files.selectAll() }
+        GMenuItem { visible: fm.undoRenameCount > 0; glyph: Ic.undo; text: "Undo Rename of " + fm.undoRenameCount + (fm.undoRenameCount === 1 ? " Item" : " Items"); onTriggered: fm.undoBulkRename() }
         GSep { id: bgCtxAnchor; visible: win.ctxMain.length > 0 }
         Instantiator {
             model: win.ctxMain
@@ -2652,6 +2661,8 @@ ApplicationWindow {
         }
     }
 
+    BulkRenameDialog { id: bulkRenameDialog }
+
     GDialog {
         id: confirmDialog
         property string title: ""
@@ -2813,7 +2824,9 @@ ApplicationWindow {
                onActivated: fm.isTrash ? win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected()) : fm.trashSelected() }
     Shortcut { sequence: "Shift+Delete"; enabled: !win.typing && files.selectedCount > 0
                onActivated: win.confirm("Delete permanently?", files.selectedCount + " item(s) will be deleted and can't be recovered.", "Delete", () => fm.deleteSelected()) }
-    Shortcut { sequence: "F2"; enabled: !win.typing && files.selectedCount === 1 && !fm.isTrash; onActivated: win.startRename(files.selectedPaths()[0]) }
+    Shortcut { sequence: "F2"; enabled: !win.typing && files.selectedCount > 0 && !fm.isTrash; onActivated: win.renameSelected() }
+    // not while one of your own shortcuts uses these keys: two on the same keys stop each other
+    Shortcut { sequence: "Ctrl+Z"; enabled: !win.typing && fm.undoRenameCount > 0 && Object.values(win.c.shortcuts || {}).indexOf("Ctrl+Z") < 0; onActivated: fm.undoBulkRename() }
     Shortcut { sequences: ["Return", "Enter"]; enabled: !win.typing && files.selectedCount > 0; onActivated: fm.isTrash ? fm.restoreSelected() : fm.openSelected() }
     Shortcut { sequence: "Escape"; enabled: !win.typing; onActivated: { if (fm.searchQuery !== "") win.clearSearch(); else files.clearSelection() } }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: fm.isRealDir; onActivated: fm.newFolder() }

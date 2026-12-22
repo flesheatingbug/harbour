@@ -51,7 +51,7 @@ var commands = [
 ]
 // Keys Harbour already uses; giving one of these to a command would make both stop working.
 var builtin = ["Ctrl+,", "F1", "Ctrl+/", "Home", "End", "Shift+Home", "Shift+End", "Ctrl+Shift+C", "Ctrl+A", "Ctrl+C",
-    "Ctrl+X", "Ctrl+V", "Delete", "Shift+Delete", "F2", "Return", "Enter", "Escape", "Ctrl+Shift+N", "Ctrl+D",
+    "Ctrl+X", "Ctrl+V", "Ctrl+Z", "Delete", "Shift+Delete", "F2", "Return", "Enter", "Escape", "Ctrl+Shift+N", "Ctrl+D",
     "Alt+Return", "F11", "F4", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+=", "Ctrl++", "Ctrl+-", "Ctrl+W", "Ctrl+T",
     "Ctrl+Shift+T", "Ctrl+Tab", "Ctrl+PgDown", "Ctrl+Shift+Tab", "Ctrl+PgUp", "Ctrl+Shift+PgDown", "Ctrl+Shift+PgUp",
     "Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9", "Left", "Right", "Up", "Down",

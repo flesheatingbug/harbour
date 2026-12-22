@@ -90,6 +90,7 @@ Uninstall: `./install.sh --uninstall`
 - **Home** with Quick access cards (Pictures with latest-photo preview, Music, Videos, Downloads, Documents) and your files below
 - **Grid, details list and compact list views** (Ctrl+1/2/3), zoom slider, image thumbnails, blue folder icons (or your icon theme's: View options → Blue Folder Icons)
 - **Rename in place**: F2 edits the name right on the item
+- **Rename many at once**: select several items and press F2 to find and replace (with regular expressions if you like), give new names with numbers or dates, add text, change the case or tidy up spaces. You see every new name first, names that clash are pointed out, and Ctrl+Z puts the old names back
 - **Sidebar**: Home, Recent (KDE + GTK recent files), Starred, Network mounts, Trash, Devices with free-space bars (btrfs subvolumes merged), Cloud folders (Nextcloud, Dropbox, rclone mounts…), Tags
 - **Details pane**: preview, type/size, location, modified/created, image dimensions, tags, Open / Open with / Share / Properties
 - **File ops**: cut/copy/paste (clipboard compatible with Dolphin), rename, new folder/file, move to Trash, restore, delete permanently, empty Trash, drag files in from other apps
@@ -109,6 +110,7 @@ Uninstall: `./install.sh --uninstall`
 | Ctrl+F | Search |
 | Enter, F2, Del, Shift+Del | Open, Rename, Trash, Delete |
 | Ctrl+C / X / V, Ctrl+A | Clipboard, select all |
+| Ctrl+Z | Undo renaming several items |
 | Ctrl+H | Hidden files |
 | Ctrl+D | Star |
 | Ctrl+Shift+N | New folder |
