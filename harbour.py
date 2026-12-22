@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.16.1"
+APP_VERSION = "2.17.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -4649,6 +4649,211 @@ class FileModel(QAbstractListModel):
         return dict(e) if e else {}
 
 
+# ----------------------------------------------------------------- renaming several items at once
+
+_WIN_BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WIN_RESERVED = re.compile(r"(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", re.I)
+
+
+def split_name(name, is_dir=False):
+    """("holiday", ".jpg"). A folder, or a name like .bashrc, is all name; .tar.gz stays together."""
+    if is_dir:
+        return name, ""
+    stem = archive_stem(name) or os.path.splitext(name)[0]
+    return stem, name[len(stem):]
+
+
+def name_problem(name, stem):
+    """Why something can't have this name, or ""."""
+    if not stem.strip() or name in (".", ".."):
+        return "The name would be empty"
+    if IS_WIN:
+        bad = _WIN_BAD_NAME.search(name)
+        if bad:
+            return f"Windows doesn't allow {bad.group()} in names" if bad.group().isprintable() else "Not a valid name"
+        if name.endswith((".", " ")):
+            return "Windows doesn't allow a name that ends with a dot or a space"
+        if _WIN_RESERVED.match(name):
+            return "Windows keeps this name for itself"
+        return "The name is too long" if len(name.encode("utf-16-le", "surrogatepass")) > 510 else ""
+    if "/" in name or "\0" in name:
+        return "A name can't contain /"
+    return "The name is too long" if len(os.fsencode(name)) > 255 else ""
+
+
+def change_case(text, how):
+    if how == "lower":
+        return text.lower()
+    if how == "upper":
+        return text.upper()
+    if how == "title":           # "don't" is one word: Don't, not Don'T
+        return re.sub(r"[^\W_]+(?:['’][^\W_]+)*", lambda m: m.group()[0].upper() + m.group()[1:].lower(), text)
+    if how == "sentence":
+        low = text.lower()
+        m = re.search(r"[^\W\d_]", low)
+        return low[:m.start()] + low[m.start()].upper() + low[m.start() + 1:] if m else low
+    return text
+
+
+def _whole(value, default):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def bulk_rename_names(items, opts):
+    """The new name of each item (dicts with name, isDir and modified, in the order they get their numbers).
+    opts["mode"] is "replace" (find, replace, matchCase, regex, scope name/ext/all), "number" (pattern, start)
+    or "add" (before, after); "case" and "tidy" work with each. Returns (names, problem with the search)."""
+    mode, start = opts.get("mode", "replace"), _whole(opts.get("start"), 1)
+    width = len(str(start + len(items) - 1))
+    scope = opts.get("scope", "name") if mode == "replace" else "name"
+    pattern = str(opts.get("pattern") or "")
+    find = str(opts.get("find") or "") if mode == "replace" else ""
+    rx = None
+    if find:
+        try:
+            rx = re.compile(find if opts.get("regex") else re.escape(find), 0 if opts.get("matchCase") else re.I)
+        except re.error as ex:
+            return [it["name"] for it in items], f"That regular expression isn't complete: {ex.msg}"
+
+    def fill(text, i, stem):
+        """{n} the number (as wide as the last one needs), {nnn} three digits, {name} the old name, {date} last change"""
+        def tok(m):
+            t = m.group(1).lower()
+            if t == "name":
+                return stem
+            if t == "date":
+                return datetime.datetime.fromtimestamp(items[i].get("modified") or 0).strftime("%Y-%m-%d")
+            return str(start + i).zfill(len(t) if len(t) > 1 else width)
+        return re.sub(r"\{(n+|name|date)\}", tok, text, flags=re.I)
+
+    repl = str(opts.get("replace") or "")
+    if opts.get("regex"):        # $1 like PowerRename and most editors, as well as Python's \1
+        repl = re.sub(r"\$(\d)", r"\\g<\1>", repl)
+
+    def build(pat):
+        out = []
+        for i, it in enumerate(items):
+            stem, ext = split_name(it["name"], it["isDir"])
+            text = stem if scope == "name" else ext[1:] if scope == "ext" else it["name"]
+            if mode == "number":
+                text = fill(pat, i, stem) if pat.strip() else text
+            elif mode == "add":
+                text = fill(str(opts.get("before") or ""), i, stem) + text + fill(str(opts.get("after") or ""), i, stem)
+            elif rx and (scope != "ext" or ext):
+                text = rx.sub(lambda m: fill(m.expand(repl) if opts.get("regex") else repl, i, stem), text)
+            if opts.get("tidy"):
+                text = re.sub(r"\s+", " ", text.replace("%20", " ").replace("_", " ")).strip()
+            text = change_case(text, opts.get("case", "keep"))
+            if scope == "name":
+                new = text.strip() + ext if text != stem else it["name"]
+            elif scope == "ext":
+                new = (stem + "." + text.strip() if text.strip() else stem) if text != ext[1:] else it["name"]
+            else:
+                new = text.strip() if text != it["name"] else it["name"]
+            out.append(new)
+        return out
+
+    try:
+        names = build(pattern)
+        if mode == "number" and pattern.strip() and not re.search(r"\{n+\}", pattern, re.I):
+            seen = {(parent_dir(it["path"]) if it.get("path") else "", n.casefold()) for it, n in zip(items, names)}
+            if len(seen) < len(names):       # the same name for several: number them anyway
+                names = build(pattern.rstrip() + " {n}")
+    except (re.error, IndexError) as ex:
+        return [it["name"] for it in items], f"The replacement isn't right: {ex}"
+    return names, ""
+
+
+def bulk_rename_problems(items, names, siblings):
+    """What's wrong with each new name, "" if nothing. siblings: folder -> the names in it now."""
+    fold = str.casefold if IS_WIN else str
+    leaving, taken = {}, {}
+    for it, new in zip(items, names):
+        folder = parent_dir(it["path"])
+        if new != it["name"]:
+            leaving.setdefault(folder, set()).add(fold(it["name"]))
+        taken[(folder, fold(new))] = taken.get((folder, fold(new)), 0) + 1
+    selected = {it["path"] for it in items}
+    others = {f: {fold(n) for n in ns if f.rstrip("/") + "/" + n not in selected} for f, ns in siblings.items()}
+    out = []
+    for it, new in zip(items, names):
+        folder, why = parent_dir(it["path"]), ""
+        if new != it["name"]:
+            why = name_problem(new, split_name(new, it["isDir"])[0])
+            if not why and taken[(folder, fold(new))] > 1:
+                why = "Two items would get this name"
+            if not why and fold(new) in others.get(folder, ()):
+                why = "Already in this folder"
+        out.append(why)
+    return out
+
+
+def bulk_rename_steps(pairs):
+    """The single renames [(from, to, name to blame)] that turn each old path into its new one. A name that is
+    still in use (a and b swapping names, or only the case changing on Windows) goes through a temporary one."""
+    folders = {}
+    for old, new in pairs:
+        folders.setdefault(parent_dir(old), []).append((old, new))
+    steps, tag = [], f".harbour-rename-{os.getpid()}-{time.time_ns():x}-"
+    for folder in sorted(folders, key=lambda f: f.count("/"), reverse=True):    # what's inside before the folder itself
+        first, last = [], []
+        for old, new in folders[folder]:
+            name = os.path.basename(old)
+            if os.path.lexists(new):
+                tmp = folder.rstrip("/") + "/" + tag + str(len(steps) + len(first))
+                first.append((old, tmp, name))
+                last.append((tmp, new, name))
+            else:
+                last.append((old, new, name))
+        steps += first + last
+    return steps
+
+
+def run_renames(steps):
+    """Do the renames in order. If one fails the ones before it are put back. Returns "" or what went wrong."""
+    done = []
+    for src, dst, name in steps:
+        try:
+            if os.path.lexists(dst):             # Linux would replace it without a word
+                raise FileExistsError(errno.EEXIST, "")
+            os.rename(src, dst)
+            done.append((src, dst))
+        except OSError as ex:
+            if ex.errno == errno.EEXIST:
+                why = f"“{os.path.basename(dst)}” already exists"
+            elif ex.errno == errno.ENOENT:
+                why = f"“{name}” isn't there any more"
+            elif getattr(ex, "winerror", 0) in (32, 33):
+                why = f"“{name}” is open in another app"
+            elif isinstance(ex, PermissionError):
+                why = f"you aren't allowed to rename “{name}”, or it is open in another app"
+            else:
+                why = f"“{name}”: {ex.strerror or ex}"
+            stuck = 0
+            for a, b in reversed(done):
+                try:
+                    if os.path.lexists(a):
+                        raise FileExistsError(errno.EEXIST, "")
+                    os.rename(b, a)
+                except OSError:
+                    stuck += 1
+            if stuck:
+                return f"Stopped: {why}. {stuck} item{'s' if stuck != 1 else ''} couldn't get the old name back"
+            return f"Nothing was renamed: {why}"
+    return ""
+
+
+def follow_renames(path, steps):
+    """Where a path (or something inside a renamed folder) is after the renames."""
+    for src, dst, _name in steps:
+        if path == src or path.startswith(src + "/"):
+            path = dst + path[len(src):]
+    return path
+
+
 # ----------------------------------------------------------------- backend
 
 def nearest_folder(path):
@@ -4864,6 +5069,10 @@ class Backend(QObject):
         mark("services")
         self._sizeDone.connect(self.folderSizeReady)
         self._updResult.connect(self._on_upd_result)
+        self._bulk, self._bulk_gen, self._bulk_busy = {"items": [], "siblings": {}}, 0, False
+        self._rename_undo = []                   # [(steps, how many items)], the latest last
+        self._bulkListed.connect(self._on_bulk_listed)
+        self._bulkFinished.connect(self._on_bulk_finished)
         self._netBatch.connect(self._on_net_batch)
         self._remoteReady.connect(self._on_remote_ready)
         self._remote_roots = {}
@@ -7788,6 +7997,148 @@ class Backend(QObject):
         self.files.selectPath(target)
         return True
 
+    # ---------------- rename several items at once
+    bulkRenameReady = Signal()                   # the names already in the folders are known: check again
+    bulkRenameDone = Signal(str)                 # "" or what went wrong
+    undoRenameChanged = Signal()
+    _bulkListed = Signal(int, object)
+    _bulkFinished = Signal(object)
+
+    @Slot("QVariantList")
+    def bulkRenameBegin(self, paths):
+        """Remember what is being renamed, in the order shown, and look (on another thread, as it may be a
+        slow network folder) which names are taken."""
+        known = {e["path"]: e for e in self.files._all}
+        items = []
+        for p in map(str, paths):
+            e = known.get(p)
+            if e is None:
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                e = {"isDir": os.path.isdir(p), "modified": st.st_mtime}
+            items.append({"path": p, "name": os.path.basename(p), "isDir": e["isDir"], "modified": e["modified"]})
+        self._bulk = {"items": items, "siblings": {}}
+        self._bulk_gen += 1
+        gen, folders = self._bulk_gen, {parent_dir(it["path"]) for it in items}
+
+        def work():
+            found = {}
+            for f in folders:
+                try:
+                    found[f] = os.listdir(f)
+                except OSError:
+                    pass
+            try:
+                self._bulkListed.emit(gen, found)
+            except RuntimeError:                 # Harbour is closing
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_bulk_listed(self, gen, found):
+        if gen == self._bulk_gen:
+            self._bulk["siblings"] = found
+            self.bulkRenameReady.emit()
+
+    @Slot("QVariantMap", result="QVariantMap")
+    def bulkRenamePreview(self, opts):
+        items = self._bulk["items"]
+        names, error = bulk_rename_names(items, opts)
+        probs = bulk_rename_problems(items, names, self._bulk["siblings"])
+        return {"rows": [{"old": it["name"], "new": n, "changed": n != it["name"], "problem": p, "isDir": it["isDir"]}
+                         for it, n, p in zip(items, names, probs)],
+                "changed": sum(n != it["name"] for it, n in zip(items, names)),
+                "problems": sum(bool(p) for p in probs), "error": error}
+
+    @Slot("QVariantMap", result=bool)
+    def bulkRename(self, opts):
+        """Start renaming; bulkRenameDone tells how it went. False: nothing to do, or a name isn't right."""
+        items = self._bulk["items"]
+        names, error = bulk_rename_names(items, opts)
+        if self._bulk_busy or error or any(bulk_rename_problems(items, names, self._bulk["siblings"])):
+            return False
+        pairs = [(it["path"], parent_dir(it["path"]).rstrip("/") + "/" + n)
+                 for it, n in zip(items, names) if n != it["name"]]
+        if not pairs:
+            return False
+        self._run_bulk(lambda: bulk_rename_steps(pairs), len(pairs), False)
+        return True
+
+    @Slot()
+    def undoBulkRename(self):
+        if self._bulk_busy or not self._rename_undo:
+            return
+        steps, count = self._rename_undo.pop()
+        self.undoRenameChanged.emit()
+        self._run_bulk(lambda: [(dst, src, os.path.basename(dst)) for src, dst, _n in reversed(steps)], count, True)
+
+    def _run_bulk(self, plan, count, undo):
+        self._bulk_busy = True
+
+        def work():
+            steps = []
+            try:
+                steps = plan()
+                err = run_renames(steps)
+            except Exception as ex:              # never leave the window waiting
+                err = f"Couldn't rename: {ex}"
+            try:
+                self._bulkFinished.emit({"steps": steps, "count": count, "undo": undo, "error": err})
+            except RuntimeError:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_bulk_finished(self, r):
+        self._bulk_busy = False
+        steps, n = r["steps"], r["count"]
+        if r["error"]:
+            if r["undo"]:
+                self.errorMessage.emit(r["error"])
+            self._load(keep=True)
+            self.bulkRenameDone.emit(r["error"])
+            return
+        self._sync_state()
+        # stars and tags stay with the files, also with those inside a renamed folder
+        sources = {src for src, _dst, _n in steps}
+
+        def moved(p):
+            up = p
+            while up not in sources:
+                if is_root(up) or parent_dir(up) == up:
+                    return p
+                up = parent_dir(up)
+            return follow_renames(p, steps)
+        self.state["starred"] = [moved(p) if is_local(p) else p for p in self.state["starred"]]
+        self.state["tagged"] = {moved(p) if is_local(p) else p: t for p, t in self.state["tagged"].items()}
+        self._save_state()
+        # the last step of each item says where it is now
+        ends = {}
+        for src, dst, _n in steps:
+            ends[dst] = ends.pop(src, src)
+        if self._search_query:                   # search results aren't read again: swap the renamed ones
+            now = {old: new for new, old in ends.items()}
+            cache = {}
+            self.files.set_entries([e for e in (self.make_entry(follow_renames(old["path"], steps), cache=cache)
+                                                if old["path"] in now else old for old in self.files._all) if e])
+        else:
+            self._load(keep=False)
+        shown = {e["path"] for e in self.files._items}
+        self.files._sel = {p for p in ends if p in shown}
+        self.files._refresh_rows()
+        self._update_details()
+        if r["undo"]:
+            self.infoMessage.emit(f"{n} item{'s have their old names' if n != 1 else ' has its old name'} back")
+        else:
+            self._rename_undo = self._rename_undo[-19:] + [(steps, n)]
+            self.undoRenameChanged.emit()
+            self.infoMessage.emit(f"Renamed {n} item{'s' if n != 1 else ''}. Ctrl+Z puts the old names back")
+        self.bulkRenameDone.emit("")
+
+    def _undo_rename_count(self):
+        return self._rename_undo[-1][1] if self._rename_undo else 0
+    undoRenameCount = Property(int, _undo_rename_count, notify=undoRenameChanged)
+
     @Slot(result=str)
     def newFolder(self):
         return self._new_item(True)
@@ -10142,6 +10493,111 @@ def run_selftest(app, engine, backend):
             backend.setCfg("viewMode", "list")
             backend.refresh()
 
+        def check_bulk_rename():
+            """Several items at once: the names, clashes, swaps, all or nothing, and undo."""
+            def names(old, **o):
+                got, err = bulk_rename_names([{"name": n, "isDir": n.startswith("dir"), "modified": 0} for n in old], o)
+                return err or got
+            for got, want in (
+                (names(["IMG_1.JPG", "img_2.jpg"], find="img_", replace="Trip "), ["Trip 1.JPG", "Trip 2.jpg"]),
+                (names(["IMG_1.JPG", "img_2.jpg"], find="img_", replace="Trip ", matchCase=True), ["IMG_1.JPG", "Trip 2.jpg"]),
+                (names(["a.b.txt"], find=".", replace="-"), ["a-b.txt"]),
+                (names(["a.jpeg", "jpeg.png", "README"], find="jpeg", replace="jpg", scope="ext"), ["a.jpg", "jpeg.png", "README"]),
+                (names(["a.jpeg", "jpeg.png"], find="jpeg", replace="jpg", scope="all"), ["a.jpg", "jpg.png"]),
+                (names(["2026-12 bill.pdf"], find=r"(\d+)-(\d+) (.+)", replace="$3 $2-$1", regex=True), ["bill 12-2026.pdf"]),
+                (names(["a.txt"], find="a", replace=r"\1$1"), [r"\1$1.txt"]),
+                (names(["x.txt", "x.tar.gz", "dir.one"], mode="number", pattern="Doc {n}", start="9"),
+                 ["Doc 09.txt", "Doc 10.tar.gz", "Doc 11"]),
+                (names(["x.txt", "y.txt"], mode="number", pattern="{nnn} {name}"), ["001 x.txt", "002 y.txt"]),
+                (names(["x.txt", "y.txt"], mode="number", pattern="Same"), ["Same 1.txt", "Same 2.txt"]),
+                (names(["x.txt", "x.pdf"], mode="number", pattern="Same"), ["Same.txt", "Same.pdf"]),
+                (names(["a.txt", ".hidden"], mode="add", before="old ", after=" {n}"), ["old a 1.txt", "old .hidden 2"]),
+                (names(["my_file%20 name.TXT"], tidy=True, case="title"), ["My File Name.TXT"]),
+                (names(["DON'T stop.txt", "élan vital.txt"], case="title"), ["Don't Stop.txt", "Élan Vital.txt"]),
+                (names(["12 MONKEYS.mkv"], case="sentence"), ["12 Monkeys.mkv"]),
+                (names([" as it is .txt"], find="zzz", replace="y"), [" as it is .txt"]),
+            ):
+                check(got == want, f"new names {got}, expected {want}")
+            check("regular expression" in names(["a"], find="(", regex=True), "a broken regular expression isn't reported")
+            check("replacement" in names(["a"], find="a", replace="$5", regex=True), "a missing group isn't reported")
+
+            d = np(os.path.join(tmp, "bulk"))
+            os.makedirs(d)
+            at = lambda *n: [d + "/" + x for x in n]
+
+            def fill(*ns):
+                for n in os.listdir(d):
+                    shutil.rmtree(d + "/" + n) if os.path.isdir(d + "/" + n) else os.remove(d + "/" + n)
+                for n in ns:
+                    open(d + "/" + n, "w").write(n)
+
+            def look():
+                return {n: open(d + "/" + n).read() for n in sorted(os.listdir(d))}
+
+            def swap(pairs):
+                return run_renames(bulk_rename_steps([(d + "/" + a, d + "/" + b) for a, b in pairs]))
+            fill("a", "b", "c")
+            check(swap([("a", "b"), ("b", "c"), ("c", "a")]) == "" and look() == {"a": "c", "b": "a", "c": "b"}, f"names going round: {look()}")
+            fill("a", "b")
+            check(swap([("a", "A")]) == "" and sorted(os.listdir(d)) == ["A", "b"], f"only the case: {os.listdir(d)}")
+            fill("a", "b", "c", "taken")
+            why = swap([("a", "b"), ("b", "a"), ("c", "taken")])
+            check("taken" in why and look() == {n: n for n in ("a", "b", "c", "taken")}, f"all or nothing: {why!r} {look()}")
+            why = swap([("a", "z"), ("gone", "y")])
+            check("gone" in why and "z" not in look(), f"a file that vanished: {why!r}")
+            probs = lambda new, there=(): bulk_rename_problems([{"path": p, "name": os.path.basename(p), "isDir": False}
+                                                                for p in at("a.txt", "b.txt")], new, {d: ["a.txt", "b.txt", *there]})
+            check(all(probs(["x.txt", "x.txt"])), "two items with one name not seen")
+            check(probs(["b.txt", "a.txt"]) == ["", ""], "swapping names counts as a clash")
+            check(probs(["c.txt", "b.txt"], ["c.txt"])[0] and probs(["b.txt", "b.txt"])[0], "a taken name not seen")
+            check(probs([".txt", "a/b.txt"])[1] and probs(["  ", "b.txt"])[0], "a bad name not seen")
+
+            # through the window, with a starred file inside a renamed folder
+            fill("IMG_1.txt", "IMG_2.txt", "other.txt")
+            os.makedirs(d + "/IMG_dir")
+            star = d + "/IMG_dir/in.txt"
+            open(star, "w").write("x")
+            backend.state["starred"].append(star)
+            backend.navigate(d)
+            backend.files.selectAll()
+            spin(200)
+            QMetaObject.invokeMethod(root, "renameSelected")
+            spin(400)
+            dlg = root.findChild(QObject, "bulkRename")
+            check(dlg is not None and dlg.property("opened"), "F2 on several items doesn't open the rename window")
+            check(not dlg.property("ready"), "Rename can be pressed with nothing to rename")
+            root.findChild(QObject, "bulkFind").setProperty("text", "img_")
+            root.findChild(QObject, "bulkReplace").setProperty("text", "Trip ")
+            spin(200)
+            status = root.findChild(QObject, "bulkStatus").property("text")
+            check(dlg.property("ready") and status == "3 of 4 will be renamed", f"rename window says {status!r}")
+
+            def wait():
+                for _ in range(200):
+                    spin(20)
+                    if not backend._bulk_busy:
+                        break
+                spin(300)
+            before = sorted(os.listdir(d))
+            QMetaObject.invokeMethod(dlg, "apply")
+            wait()
+            check(sorted(os.listdir(d)) == ["Trip 1.txt", "Trip 2.txt", "Trip dir", "other.txt"], f"after renaming: {os.listdir(d)}")
+            check(not dlg.property("visible"), "the rename window stays open")
+            check(sorted(map(os.path.basename, backend.files.selectedPaths())) == ["Trip 1.txt", "Trip 2.txt", "Trip dir"],
+                  f"selected after renaming: {backend.files.selectedPaths()}")
+            check(d + "/Trip dir/in.txt" in backend.state["starred"], "the star didn't follow the folder")
+            check(backend.undoRenameCount == 3, "nothing to undo")
+            backend.undoBulkRename()
+            wait()
+            check(sorted(os.listdir(d)) == before and star in backend.state["starred"], f"after undo: {os.listdir(d)}")
+            check(backend.undoRenameCount == 0, "undo offered twice")
+            backend.state["starred"].remove(star)
+            backend._save_state()
+            backend.navigate(tmp)
+            spin()
+            shutil.rmtree(d)
+            backend.refresh()
+
         def check_conflict_prompt():
             """The name-clash question is part of its copy in the transfers window, not a dialog behind it."""
             src, dst = np(os.path.join(tmp, "clash-src")), np(os.path.join(tmp, "clash-dst"))
@@ -10827,6 +11283,7 @@ def run_selftest(app, engine, backend):
             ("ask about name clashes in the transfers window", check_conflict_prompt),
             ("keep copying when a source folder vanishes", check_vanishing_source),
             ("rename in place", check_inline_rename),
+            ("rename several at once", check_bulk_rename),
             ("thumbnails in the picture's shape", check_picture_shapes),
             ("fit a column in a small window", check_fit_column),
             ("Windows-style address, place colours", check_address_and_colours),
