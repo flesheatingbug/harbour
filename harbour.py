@@ -155,6 +155,7 @@ DEFAULT_CFG = {
     "accentSystem": False,        # use the accent colour from KDE / Windows settings
     "winDefault": False,          # Windows: Harbour replaces File Explorer (kept in sync at start)
     "winResident": False,         # Windows: stay ready in the background (starts at sign-in, catches Win+E)
+    "winMergeOutside": True,      # Windows: the merge shortcut also works on the desktop and in File Explorer
     "winResidentOffered": False,  # turned on once for people who made Harbour the default before it existed
     "searchContents": True,       # search also looks inside text files and documents              # right-click actions moved from More Options to the main menu
     "colName": 0, "colDate": 0, "colType": 0, "colSize": 0,      # Details column widths, 0 = automatic
@@ -2785,20 +2786,157 @@ class TrayIcon:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
             self.backend.trayAction.emit("open")
 
+    def tell(self, msg):
+        """A notification. Windows needs the icon for it, so without one it shows for a moment."""
+        self.icon.setVisible(True)
+        self.icon.showMessage("Harbour", msg, QGuiApplication.windowIcon(), 6000)
+        QTimer.singleShot(10000, self.update)
+
     def update(self):
         on = self.backend.resident
         self.keep.setChecked(on)
         self.icon.setVisible(on)
 
 
+def win_hotkey(seq):
+    """(virtual key, {"ctrl", "alt", "shift", "win"}) for "Ctrl+Shift+Z", or None for keys that
+    shouldn't be taken outside Harbour: a plain letter, say, jumps to a name in File Explorer."""
+    parts = seq.replace("++", "+Plus").split("+") if seq != "+" else []
+    if not parts:
+        return None
+    names = {"Ctrl": "ctrl", "Alt": "alt", "Shift": "shift", "Meta": "win"}
+    key, mods = parts[-1], {names.get(p, "") for p in parts[:-1]}
+    if "" in mods:
+        return None
+    named = {"Esc": 0x1B, "Tab": 0x09, "Backspace": 0x08, "Return": 0x0D, "Enter": 0x0D, "Ins": 0x2D, "Del": 0x2E,
+             "Home": 0x24, "End": 0x23, "Left": 0x25, "Up": 0x26, "Right": 0x27, "Down": 0x28,
+             "PgUp": 0x21, "PgDown": 0x22, "Space": 0x20}
+    if re.fullmatch(r"F([1-9]|1\d|2[0-4])", key):
+        return 0x6F + int(key[1:]), mods
+    if not mods - {"shift"}:
+        return None
+    if key in named:
+        return named[key], mods
+    if re.fullmatch(r"[A-Z0-9]", key):
+        return ord(key), mods
+    if IS_WIN:                                  # punctuation sits on different keys per keyboard layout
+        import ctypes
+        vk = ctypes.windll.user32.VkKeyScanW(ctypes.c_wchar("+" if key == "Plus" else key[:1])) & 0xFFFF
+        if vk != 0xFFFF:
+            return vk & 0xFF, mods
+    return None
+
+
+def explorer_selection(hwnd):
+    """The files selected on the desktop or in the File Explorer window `hwnd`, in the order they
+    are shown. Asks Explorer over COM, so not on the keyboard hook's thread."""
+    import ctypes as ct
+    import uuid
+    from ctypes import wintypes as wt
+    ole, u32 = ct.OleDLL("ole32"), ct.WinDLL("user32")
+    ole.CoTaskMemFree.argtypes, ole.CoTaskMemFree.restype = [ct.c_void_p], None
+    u32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    u32.FindWindowExW.restype = wt.HWND
+
+    class VARIANT(ct.Structure):
+        _fields_ = [("vt", ct.c_ushort), ("r", ct.c_ushort * 3), ("val", ct.c_longlong), ("more", ct.c_void_p)]
+
+    def guid(text):
+        return (ct.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+    held = []
+
+    def call(obj, index, *args):
+        """Method `index` of a COM object; args are (type, value)."""
+        vt = ct.cast(ct.cast(obj, ct.POINTER(ct.c_void_p))[0], ct.POINTER(ct.c_void_p))
+        return ct.WINFUNCTYPE(ct.c_long, ct.c_void_p, *[a[0] for a in args])(vt[index])(obj, *[a[1] for a in args])
+
+    def get(obj, index, *args):
+        """The same for a method whose last argument hands back an object: that object, or None."""
+        out = ct.c_void_p()
+        hr = call(obj, index, *args, (ct.c_void_p, ct.byref(out)))
+        if hr < 0 or not out.value:
+            return None
+        held.append(out)
+        return out
+
+    def ask(obj, iid):
+        return get(obj, 0, (ct.c_void_p, guid(iid)))
+
+    def browser_of(disp):
+        sp = ask(disp, "6D5140C1-7436-11CE-8034-00AA006009FA")                    # IServiceProvider
+        return sp and get(sp, 3, (ct.c_void_p, guid("4C96BE40-915C-11CF-99D3-00AA004AE837")),   # top-level browser
+                          (ct.c_void_p, guid("000214E2-0000-0000-C000-000000000046")))          # IShellBrowser
+
+    def window_of(browser):
+        h = wt.HWND()
+        return h.value if call(browser, 3, (ct.c_void_p, ct.byref(h))) >= 0 else None
+
+    ole.CoInitializeEx(None, 2)
+    try:
+        windows = ct.c_void_p()
+        ole.CoCreateInstance(guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"), None, 4,
+                             guid("85CB6900-4D95-11CF-960C-0080C7F4EE85"), ct.byref(windows))   # IShellWindows
+        held.append(windows)
+        browser = None
+        if win_class(hwnd) in ("Progman", "WorkerW"):
+            where, nothing, h = VARIANT(vt=3), VARIANT(), ct.c_long()              # VT_I4 0: the desktop
+            disp = get(windows, 15, (ct.c_void_p, ct.byref(where)), (ct.c_void_p, ct.byref(nothing)),
+                       (ct.c_int, 8), (ct.c_void_p, ct.byref(h)), (ct.c_int, 1))
+            browser = disp and browser_of(disp)
+        else:
+            # every tab of a window is listed on its own; the tab in front is the first child
+            tab = u32.FindWindowExW(hwnd, None, "ShellTabWindowClass", None)
+            n = ct.c_long()
+            call(windows, 7, (ct.c_void_p, ct.byref(n)))
+            for i in range(n.value):
+                disp = get(windows, 8, (VARIANT, VARIANT(vt=3, val=i)))
+                b = disp and browser_of(disp)
+                if b and window_of(b) in ((tab,) if tab else (hwnd,)):
+                    browser = b
+                    break
+        view = browser and get(browser, 15)                                        # QueryActiveShellView
+        folder = view and ask(view, "CDE725B0-CCC9-4519-917E-325D72FAB4CE")        # IFolderView
+        if not folder:
+            raise OSError("File Explorer didn't say what is selected")
+        items = get(folder, 8, (ct.c_uint, 0x80000001),                            # the selection, in view order
+                    (ct.c_void_p, guid("B63EA76D-1F85-456F-A19C-48159EFA858B")))   # IShellItemArray
+        if not items:
+            return []                                                              # nothing selected
+        n, out = wt.DWORD(), []
+        call(items, 7, (ct.c_void_p, ct.byref(n)))
+        for i in range(n.value):
+            item, name = get(items, 8, (wt.DWORD, i)), ct.c_void_p()
+            # SIGDN_FILESYSPATH; This PC and the like have none
+            if item and call(item, 5, (ct.c_uint, 0x80058000), (ct.c_void_p, ct.byref(name))) >= 0 and name.value:
+                out.append(np(ct.wstring_at(name.value)))
+                ole.CoTaskMemFree(name)
+        return out
+    finally:
+        for obj in reversed(held):
+            call(obj, 2)                                                           # Release
+        ole.CoUninitialize()
+
+
+def win_class(hwnd):
+    import ctypes
+    from ctypes import wintypes
+    buf = ctypes.create_unicode_buffer(128)
+    ctypes.windll.user32.GetClassNameW(wintypes.HWND(hwnd), buf, 128)
+    return buf.value
+
+
 class WinEHook:
     """Newer Windows 11 builds (26200+) open File Explorer for Win+E without asking the registry
     entry that Harbour redirects, so a Harbour that is ready in the background catches the key
-    itself. A low-level keyboard hook on its own thread, so a busy window never delays typing."""
+    itself. A low-level keyboard hook on its own thread, so a busy window never delays typing.
+    It also catches the merge shortcut on the desktop and in File Explorer windows. Only there:
+    the same keys keep their meaning in every other app (Ctrl+Shift+Z is Redo in many)."""
 
-    def __init__(self, on_win_e):
+    def __init__(self, on_win_e, on_merge=None):
         import threading
         self.enabled = False
+        self.merge_keys = None         # (virtual key, modifiers) from win_hotkey, or None for off
+        self.on_merge = on_merge
         self.on_win_e = on_win_e
         self.thread = threading.Thread(target=self._run, name="win-e-hook", daemon=True)
         self.thread.start()
@@ -2820,11 +2958,55 @@ class WinEHook:
         u32.SetWindowsHookExW.restype = wintypes.HHOOK
         u32.GetAsyncKeyState.restype = ctypes.c_short
         k32.GetModuleHandleW.restype = wintypes.HMODULE
-        state = {"win": set(), "swallow": False}
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        class GUITHREADINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD)] + [
+                (n, wintypes.HWND) for n in ("active", "focus", "capture", "menuOwner", "moveSize", "caret")
+            ] + [("rcCaret", wintypes.RECT)]
+        u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+        state = {"win": set(), "swallow": False, "merge": 0}
         VK_E, VK_LWIN, VK_RWIN, VK_MASK = 0x45, 0x5B, 0x5C, 0xE8
 
         def held(vk):
             return bool(u32.GetAsyncKeyState(vk) & 0x8000)
+
+        def explorer_in_front():
+            """The desktop or File Explorer window being used, unless a name is being typed in it."""
+            fg = u32.GetForegroundWindow()
+            if not fg or win_class(fg) not in ("Progman", "WorkerW", "CabinetWClass"):
+                return None
+            info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+            if u32.GetGUIThreadInfo(u32.GetWindowThreadProcessId(fg, None), ctypes.byref(info)) and info.focus:
+                focus = win_class(info.focus).lower()
+                if "edit" in focus or "inputsite" in focus:      # renaming, the address bar, searching
+                    return None
+            return fg
+
+        def merge_key(vk, down):
+            """True if this key press belongs to the merge shortcut and nobody else should see it."""
+            if state["merge"]:
+                if vk != state["merge"]:
+                    return False
+                if not down:
+                    state["merge"] = 0
+                return True
+            keys = self.merge_keys
+            if not (down and keys and vk == keys[0]):
+                return False
+            mods = {name for name, on in (("ctrl", held(0x11)), ("alt", held(0x12)), ("shift", held(0x10)),
+                                          ("win", bool(state["win"]))) if on}
+            fg = explorer_in_front() if mods == keys[1] else None
+            if not fg:
+                return False
+            state["merge"] = vk
+            # as for Win+E: letting go of Alt or Win must not open a menu, nor Ctrl+Shift switch the keyboard
+            u32.keybd_event(VK_MASK, 0, 0, 0)
+            u32.keybd_event(VK_MASK, 0, 2, 0)
+            self.on_merge(fg)
+            return True
 
         def proc(n, w, l):
             try:
@@ -2847,6 +3029,8 @@ class WinEHook:
                         if not down and state["swallow"]:
                             state["swallow"] = False
                             return 1
+                    if merge_key(vk, down):
+                        return 1
             except Exception:
                 pass
             return u32.CallNextHookEx(None, n, w, l)
@@ -6947,13 +7131,52 @@ class Backend(QObject):
     def start_win_e_hook(self):
         if IS_WIN and not getattr(self, "_win_e_hook", None):
             self._winE.connect(lambda: self.showRequested.emit(""))
-            self._win_e_hook = WinEHook(self._winE.emit)
+            self._mergeOutside.connect(self._merge_outside)
+            self._win_e_hook = WinEHook(self._winE.emit, self._merge_key_pressed)
+            self.cfgChanged.connect(self._update_win_e_hook)
             self._update_win_e_hook()
 
     def _update_win_e_hook(self):
         hook = getattr(self, "_win_e_hook", None)
         if hook:
-            hook.enabled = self._is_resident() and bool(self.state["cfg"].get("winDefault"))
+            cfg = self.state["cfg"]
+            hook.enabled = self._is_resident() and bool(cfg.get("winDefault"))
+            hook.merge_keys = win_hotkey((cfg.get("shortcuts") or {}).get("mergePdf") or "") \
+                if cfg.get("winMergeOutside") else None
+
+    # ---- Windows: the merge shortcut on the desktop and in File Explorer
+    _mergeOutside = Signal(list, str)
+
+    def _merge_key_pressed(self, hwnd):
+        """On the keyboard hook's thread, which must not wait for File Explorer's answer."""
+        def work():
+            try:
+                self._mergeOutside.emit(explorer_selection(hwnd), "")
+            except Exception as ex:
+                self._mergeOutside.emit([], f"Can't tell which files are selected: {ex}")
+        threading.Thread(target=work, name="explorer-selection", daemon=True).start()
+
+    def _merge_outside(self, paths, problem):
+        problems = [problem] if problem else []
+        before = set(self._jobs)
+        if not problem:
+            def note(msg):
+                problems.append(msg)
+            self.errorMessage.connect(note)
+            try:
+                self.mergeToPdf(paths)
+            finally:
+                self.errorMessage.disconnect(note)
+        for i in set(self._jobs) - before:
+            self._jobs[i]["outside"] = True         # what goes wrong later is told outside too
+        for msg in problems:
+            self._tell_outside(msg)
+
+    def _tell_outside(self, msg):
+        """A Windows notification, for when Harbour's own window isn't what you're looking at."""
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            tray.tell(msg)
 
     trayAction = Signal(str)
     _quit_when_idle = False
@@ -7019,6 +7242,12 @@ class Backend(QObject):
             errs = result.get("errors") or []
             self._end_job(job, not errs and not skipped and not result.get("cancelled"),
                           "Stopped" if result.get("cancelled") else (errs[0] if errs else skip_msg))
+            if job.get("outside") and not result.get("cancelled"):
+                left = result.get("skipped") or []
+                if errs:
+                    self._tell_outside(errs[0])
+                elif left:
+                    self._tell_outside(f"The PDF is made, but {len(left)} of the files couldn't go in it")
         if result.get("cancelled"):
             self.infoMessage.emit("Stopped — the item being moved was left where it was"
                                   if kind == "move" else "Stopped")
@@ -9177,6 +9406,132 @@ def run_selftest(app, engine, backend):
             check(not hook.enabled, "Win+E hook still on after turning it off")
             check(not tray.icon.isVisible(), "tray icon still shown after turning it off")
 
+        def check_merge_outside():
+            """The merge shortcut on files selected in File Explorer and on the desktop."""
+            check(win_hotkey("Ctrl+Shift+Z") == (0x5A, {"ctrl", "shift"}), "Ctrl+Shift+Z")
+            check(win_hotkey("F8") == (0x77, set()) and win_hotkey("Meta+Alt+Home") == (0x24, {"win", "alt"}), "F8, Win+Alt+Home")
+            check(win_hotkey("") is None and win_hotkey("Z") is None and win_hotkey("Shift+Z") is None,
+                  "keys that type something must not be taken outside Harbour")
+            # what goes wrong is told in a notification, as Harbour's window may be hidden
+            told = []
+            backend._tell_outside = told.append
+            shown = len(SELFTEST_LOG)
+            backend._merge_outside([], "")
+            backend._merge_outside([], "no answer")
+            check(len(told) == 2 and told[0].startswith("Select PDFs") and told[1] == "no answer", f"told {told}")
+            del SELFTEST_LOG[shown:]
+            if not IS_WIN or not os.environ.get("CI"):
+                del backend._tell_outside
+                return                                  # needs real key presses in File Explorer
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.WinDLL("user32")
+            u32.GetForegroundWindow.restype = u32.FindWindowW.restype = wintypes.HWND
+            backend.start_win_e_hook()
+            hook = backend._win_e_hook
+            opened = []
+            backend.openPath = opened.append
+            spin(500)
+
+            def press(*vks):
+                for vk in vks:
+                    u32.keybd_event(vk, 0, 0, 0)
+                    spin(40)
+                for vk in reversed(vks):
+                    u32.keybd_event(vk, 0, 2, 0)
+                    spin(40)
+
+            def powershell(script):
+                r = subprocess.Popen(["powershell", "-NoProfile", "-Command", script], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, creationflags=0x08000000)
+                while r.poll() is None:
+                    spin(50)
+                return r.stdout.read().decode(errors="replace").strip()
+
+            def to_front(hwnd):
+                for _ in range(20):
+                    if u32.GetForegroundWindow() == hwnd:
+                        return True
+                    u32.keybd_event(0xE8, 0, 0, 0)       # Windows lets the app with the last key press do this
+                    u32.keybd_event(0xE8, 0, 2, 0)
+                    u32.SetForegroundWindow(wintypes.HWND(hwnd))
+                    spin(200)
+                return False
+
+            def merged(folder, name):
+                out = os.path.join(folder, name)
+                press(0x11, 0x10, 0x5A)
+                for _ in range(500):
+                    spin(20)
+                    if told or (opened and not backend._jobs):
+                        break
+                check(not told, f"merging outside Harbour: {told}")
+                check([os.path.basename(p) for p in opened] == [name] and os.path.getsize(out) > 0, f"opened {opened}")
+                opened.clear()
+
+            from pypdf import PdfReader
+            told.clear()
+            ed = os.path.join(tmp, "explorer merge")
+            os.makedirs(ed)
+            for n in ("one", "two", "three"):
+                write_pdf(os.path.join(ed, n + ".pdf"), n)
+            select = ("$n = 0; foreach ($f in 'one.pdf', 'two.pdf') { $i = $d.Folder.ParseName($f); "
+                      "$d.SelectItem($i, $(if ($n++) { 1 } else { 13 })) }; ")
+            got = powershell(
+                f"$s = New-Object -ComObject Shell.Application; explorer.exe '{shown_path(ed)}'; "
+                "foreach ($t in 1..60) { Start-Sleep -Milliseconds 250; "
+                # by name: the temporary folder's path can be a short one (RUNNER~1)
+                "$w = $s.Windows() | Where-Object { $_.Document.Folder.Self.Name -eq 'explorer merge' }; "
+                "if ($w) { break } }; $d = $w.Document; " + select + "Start-Sleep -Milliseconds 500; "
+                "\"HWND=$($w.HWND) SELECTED=$($d.SelectedItems().Count) of \" + "
+                "(@($s.Windows() | ForEach-Object { $_.LocationURL }) -join ' ') + "
+                "\" explorer running: $(@(Get-Process explorer -ErrorAction SilentlyContinue).Count)\"")
+            m = re.search(r"HWND=(\d+) SELECTED=2", got)
+            check(m, f"File Explorer window not ready: {got}")
+            win_hwnd = int(m[1])
+            check(to_front(win_hwnd), f"File Explorer not in front, but {win_class(u32.GetForegroundWindow() or 0)}")
+            check(sorted(os.path.basename(p) for p in explorer_selection(win_hwnd)) == ["one.pdf", "two.pdf"],
+                  f"selection read as {explorer_selection(win_hwnd)}")
+            merged(ed, "one (merged).pdf")
+            check(len(PdfReader(os.path.join(ed, "one (merged).pdf")).pages) == 2, "should have the two selected pages")
+            # switched off, the keys are left alone
+            backend.setCfg("winMergeOutside", False)
+            to_front(win_hwnd)
+            press(0x11, 0x10, 0x5A)
+            spin(1500)
+            check(not opened and not told and hook.merge_keys is None, "merged although it is switched off")
+            backend.setCfg("winMergeOutside", True)
+            u32.PostMessageW(wintypes.HWND(win_hwnd), 0x10, 0, 0)
+            spin(500)
+
+            desk = powershell("[Environment]::GetFolderPath('Desktop')")
+            mine = [os.path.join(desk, n) for n in ("harbour test 1.pdf", "harbour test 2.pdf", "harbour test 1 (merged).pdf")]
+            check(not any(os.path.exists(p) for p in mine), "the desktop already has the test's files")
+            try:
+                for p in mine[:2]:
+                    write_pdf(p, "desktop")
+                progman = u32.FindWindowW("Progman", None)
+                check(progman, "no desktop")
+                got = powershell(
+                    "Start-Sleep 2; $v = New-Object -ComObject Shell.Application; $h = 0; "
+                    "$d = $v.Windows().FindWindowSW(0, $null, 8, [ref]$h, 1).Document; "
+                    + select.replace("one.pdf", "harbour test 1.pdf").replace("two.pdf", "harbour test 2.pdf")
+                    + "\"SELECTED=$($d.SelectedItems().Count)\"")
+                check("SELECTED=2" in got, f"desktop files not selected: {got}")
+                u32.keybd_event(0x5B, 0, 0, 0)          # Win+D shows the desktop
+                press(0x44)
+                u32.keybd_event(0x5B, 0, 2, 0)
+                spin(1500)
+                if win_class(u32.GetForegroundWindow() or 0) not in ("Progman", "WorkerW"):
+                    check(to_front(progman), f"desktop not in front, but {win_class(u32.GetForegroundWindow() or 0)}")
+                merged(desk, "harbour test 1 (merged).pdf")
+            finally:
+                for p in mine:
+                    if os.path.exists(p):
+                        os.remove(p)
+            del backend.openPath, backend._tell_outside
+            print("merged from File Explorer and the desktop", file=sys.stderr)
+
         def check_network_delete():
             if not IS_WIN:
                 return
@@ -9977,6 +10332,7 @@ def run_selftest(app, engine, backend):
             ("merge into a PDF, PDF thumbnails, own shortcuts", check_pdf_tools),
             ("empty a Trash on another drive", check_other_drive_trash),
             ("stay ready and Win+E", check_resident),
+            ("merge shortcut on the desktop and in File Explorer", check_merge_outside),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
             ("Windows right-click menu in More Options", check_windows_menu),
@@ -10433,7 +10789,7 @@ def main():
     WINDOWS["app"] = app
     WINDOWS["primary"] = backend
     if win is not None:
-        if IS_WIN and not selftest and backend.resident:
+        if IS_WIN and not selftest and not backend.secondary:
             backend.start_win_e_hook()
         if IS_WIN and not selftest:
             outlook_helper().watch_outlook()
