@@ -9793,7 +9793,13 @@ def run_selftest(app, engine, backend):
                                                      for n in action_tree(acts)), file=sys.stderr)
             check(any(n["name"] == "Windows" and len(n.get("items", [])) > 1 for n in action_tree(acts)),
                   "Windows' own entries aren't in one submenu")
-            check(win_exe_app(sys.executable) not in ("", "Windows"), f"app name of {sys.executable}: {win_exe_app(sys.executable)!r}")
+            # python.exe itself only starts other things, so a copy with another name stands in for an app
+            exe = os.path.join(tmp, "someapp.exe")
+            shutil.copy(sys.executable, exe)
+            want = "someapp" if getattr(sys, "frozen", False) else "Python"      # Harbour.exe has no version info
+            check(win_exe_app(win_command_exe(f'"{exe}" "%1"')) == want, f"app name of {exe}: {win_exe_app(exe)!r}")
+            check(win_exe_app(sys.executable) == "" or want != "Python", "python.exe counts as an app")
+            os.remove(exe)
             check(len(shell) >= 3, f"the Windows menu isn't under More Options: {[a['name'] for a in acts]}")
             check(not any(a["name"] in ("Cut", "Copy", "Delete", "Rename") for a in shell),
                   "Harbour's own Cut/Copy/Delete/Rename came in from the Windows menu")
