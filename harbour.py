@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.14.1"
+APP_VERSION = "2.14.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -6777,6 +6777,8 @@ class Backend(QObject):
                                   + (f" — skipped {len(sk)} that can't go in a PDF" if sk else ""))
         if kind in ("copy", "move", "link", "extract", "compress", "pdf") and result["paths"]:
             self._select_new(result["paths"])
+        if kind == "pdf" and result["paths"]:
+            self.openPath(result["paths"][-1])          # show it in the default PDF app
         if kind in ("restore", "restore_to") and result["paths"]:
             n = len(result["paths"])
             where = "" if kind == "restore" else " to “" + (os.path.basename(os.path.dirname(result["paths"][-1])) or "/") + "”"
@@ -9401,6 +9403,8 @@ def run_selftest(app, engine, backend):
             spin(200)
             three = [os.path.join(pd, n) for n in ("a letter.pdf", "scan.png", "notes.md")]
             check(backend.pdfCount(three) == 3 and backend.pdfName(three) == "a letter (merged).pdf", backend.pdfName(three))
+            opened = []
+            backend.openPath = opened.append           # don't start a real PDF app
             backend.mergeToPdf(three)
             for _ in range(500):
                 spin(20)
@@ -9414,6 +9418,11 @@ def run_selftest(app, engine, backend):
             check("Notes" in md_text or IS_WIN, "markdown page text missing")
             sel = backend.files.selectedPaths()
             check([os.path.basename(x) for x in sel] == ["a letter (merged).pdf"], f"merged PDF not selected: {sel}")
+            check([os.path.basename(x) for x in opened] == ["a letter (merged).pdf"], f"merged PDF not opened: {opened}")
+            # a stopped merge opens nothing
+            opened.clear()
+            backend._on_op_done("pdf", {"errors": [], "paths": [], "admin": [], "cancelled": True})
+            check(not opened, f"a stopped merge opened {opened}")
             if libreoffice_tool() and not IS_WIN:
                 open(os.path.join(pd, "memo.rtf"), "w").write(r"{\rtf1\ansi Hello from a memo.\par}")
                 backend.mergeToPdf([os.path.join(pd, "memo.rtf")])
@@ -9440,6 +9449,7 @@ def run_selftest(app, engine, backend):
                     break
             check(any(n.endswith("(merged).pdf") and not n.startswith("a letter") for n in os.listdir(pd)),
                   f"Ctrl+Shift+Z didn't merge: {sorted(os.listdir(pd))}")
+            del backend.openPath
             # set a shortcut in Settings by pressing it
             dlg = root.findChild(_QO, "settingsDialog")
             if dlg:
