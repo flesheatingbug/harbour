@@ -112,7 +112,7 @@ Uninstall: `./install.sh --uninstall`
 | Ctrl+H | Hidden files |
 | Ctrl+D | Star |
 | Ctrl+Shift+N | New folder |
-| Ctrl+Shift+Z | Merge the selected files into one PDF. On Windows this also works on the desktop and in File Explorer while Harbour is running (change the keys, or turn that off, in Settings › Shortcuts) |
+| Ctrl+Shift+Z | Merge the selected files into one PDF. Pictures get an A4 page, or A3 and larger when that is their size. On Windows this also works on the desktop and in File Explorer while Harbour is running (change the keys, or turn that off, in Settings › Shortcuts) |
 | Ctrl+1 / 2 / 3, Ctrl +/-, Ctrl+wheel | Grid / list / compact, icon size |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | New tab, close tab, reopen closed tab |
 | Ctrl+Tab, Ctrl+Shift+Tab, Alt+1…9 | Next / previous tab, go to tab |
