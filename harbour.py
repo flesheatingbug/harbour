@@ -9866,6 +9866,8 @@ def run_selftest(app, engine, backend):
         def check_network_delete():
             if not IS_WIN:
                 # stands in for an SMB folder opened from Network: KDE mounts those at such a path
+                from PySide6.QtCore import QObject as _QO
+                dlg = root.findChild(_QO, "confirmDialog")
                 host = np(os.path.join(tmp, "kio-fuse-test", "smb", "nas"))
                 share = host + "/media"
                 os.makedirs(share + "/sub")
@@ -9880,6 +9882,11 @@ def run_selftest(app, engine, backend):
                     check(has_trash(link), "a local link to a network folder treated as having no Trash")
                     check(is_share_root(share) and is_share_root("smb://nas/media") and not is_share_root(share + "/sub"),
                           "whole shares not told from the folders in them")
+                    backend._trash_or_ask([share + "/plain.txt"])
+                    spin(300)
+                    check(dlg.property("opened"), "no question for a network folder")
+                    QMetaObject.invokeMethod(dlg, "close")
+                    spin(300)
                     delete_with_keys(share, ["plain.txt", "sub"])
                     check(os.path.isdir(share), "the share itself was deleted")
                 finally:
@@ -9915,6 +9922,9 @@ def run_selftest(app, engine, backend):
                 backend._trash_or_ask(targets)
                 spin(300)
                 check(asked and len(asked[-1]) == 3, f"no permanent-delete question for a network share: {asked}")
+                from PySide6.QtCore import QObject as _QO
+                QMetaObject.invokeMethod(root.findChild(_QO, "confirmDialog"), "close")
+                spin(300)
                 backend.deletePaths(asked[-1])
                 for _ in range(200):
                     spin(30)
