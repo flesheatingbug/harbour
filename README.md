@@ -73,6 +73,7 @@ Uninstall: `./install.sh --uninstall`
 - **Unmounted drives** appear under Devices; click to mount (udisks), eject button / right-click to unmount or safely remove
 - **Tabs**, like a web browser: Ctrl+T or + for a new tab, middle-click a folder or place to open it in a new tab, drag tabs to reorder, middle-click or × to close, Ctrl+Shift+T to reopen, click the current tab to jump to the top. Each tab keeps its own Back/Forward history. The tab bar can be shown only when two or more tabs are open (Settings › Appearance)
 - **New windows**: drag a tab out of the tab bar to open it in a window of its own, or drop it on another Harbour window's tab bar to move it there. Dragging a folder out of the window (and dropping it where nothing takes files) or right-click › Open in New Window does the same
+- **Folders opened from the desktop** or another app get a new window while Harbour is open, or a new tab if you prefer (Settings › Behaviour › Open folders from the desktop in)
 - **Reopens where you left off**: Harbour starts in the last folder and tabs you had open (Settings › Behaviour › Reopen the last folder and tabs)
 - **Type to jump**: start typing a name to jump to the first matching file or folder (press the same letter again to cycle)
 - **Ctrl + mouse wheel** makes icons bigger or smaller (keep going down to switch to the list view)

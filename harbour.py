@@ -142,6 +142,7 @@ DEFAULT_CFG = {
     "singleClick": False, "dropAction": "ask", "foldersFirst": True, "startIn": "home", "reopenLast": True,
     "lastLocation": "", "showQuickAccess": True,
     "lastTabs": [], "lastTab": 0,  # tabs to reopen next time (with reopenLast)
+    "openFolders": "window",       # a folder opened from the desktop or another app: a new "window" or "tab"
     "transferDetails": True,       # the transfers window shows speed graphs (More/Fewer details)
     "tabBar": "always",            # tab bar: "always" or "multi" (only with two or more tabs)
     "sbRecent": True, "sbStarred": True, "sbNetwork": True, "sbPinned": True, "sbCloud": True,
@@ -5084,6 +5085,35 @@ class Backend(QObject):
         else:
             QTimer.singleShot(0, lambda: open_extra_window(path, p.x(), p.y()))
 
+    @Slot(str, result=bool)
+    def openFromOutside(self, path):
+        """A folder opened from the desktop or another app while this window is open. Opens it in a
+        window of its own, or returns False if it should be a new tab here (Settings › Behaviour)."""
+        self._sync_state()           # the setting may have been changed in another window
+        cfg = self.state["cfg"]
+        if cfg.get("openFolders") == "tab":
+            return False
+        from PySide6.QtGui import QCursor
+        path = self._tab_target(path)
+        scr = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        w, h = min(cfg["winW"], 1100), min(cfg["winH"], 740)       # as Main.qml sizes extra windows
+        step = 32 * (len(WINDOWS["extra"]) % 6)                    # so they don't hide each other
+        # the middle of the screen the pointer is on, never past its edges
+        x = max(g.left(), min(g.left() + (g.width() - w) // 2 + step, g.right() + 1 - w))
+        y = max(g.top(), min(g.top() + (g.height() - h) // 2 + step, g.bottom() + 1 - h))
+        x, y = x + 160, y + 18       # make_window puts this point of the title bar there
+
+        def show():
+            b = open_extra_window(path, x, y)
+            if b is not None:
+                b.bringToFront()
+        if os.environ.get("HARBOUR_TEAROFF_DRYRUN"):
+            self._tearoff_args = ["--new-window", "--secondary", f"--pos={x},{y}", path]
+        else:
+            QTimer.singleShot(0, show)
+        return True
+
     @Slot(str)
     def dragLog(self, msg):
         """A short record of tab/folder drags (drag.log in the settings folder), to see what
@@ -6733,7 +6763,7 @@ class Backend(QObject):
             if msg.get("ping") and self._is_resident():
                 conn.write(b"ok\n")
                 conn.flush()
-            elif msg.get("show") and (self._background or self._is_resident()):
+            elif msg.get("show") and (self._background or self._is_resident() or self._takes_as_tab(msg.get("path"))):
                 conn.write(b"ok\n")
                 conn.flush()
                 self.showRequested.emit(msg.get("path", ""))
@@ -6742,6 +6772,13 @@ class Backend(QObject):
                 conn.flush()
             conn.disconnectFromServer()
         conn.readyRead.connect(read)
+
+    def _takes_as_tab(self, path):
+        """A folder opened from outside becomes a tab here, if that's the setting."""
+        if not path:
+            return False
+        self._sync_state()
+        return self.state["cfg"].get("openFolders") == "tab"
 
     @Slot(bool)
     def setBackground(self, on):
@@ -8964,6 +9001,34 @@ def run_selftest(app, engine, backend):
                 check(root.isVisible(), "closing the extra window closed the main one")
             check(backend._server is not None and backend._server.isListening(), "the main window lost its socket")
 
+        def check_open_from_outside():
+            fa = np(os.path.join(tmp, "Folder A"))
+            backend.navigate(tmp)
+            n0, extra0 = len(backend.tabs), len(WINDOWS["extra"])
+            before = backend.state["cfg"]["openFolders"]
+            try:
+                backend.setCfg("openFolders", "window")
+                check(not backend._takes_as_tab(fa), "a folder would become a tab with the new window setting")
+                backend.showRequested.emit(fa)               # as when a folder is opened on the desktop
+                spin(800)
+                extra = WINDOWS["extra"][extra0:]
+                check(len(extra) == 1 and extra[0].location == fa, f"no new window for the folder: {extra}")
+                check(len(backend.tabs) == n0 and backend.location == tmp, "the open window changed too")
+                for b in extra:
+                    g, w = b.window.screen().availableGeometry(), b.window
+                    check(w.x() >= g.left() and w.y() >= g.top(), f"new window off the screen: {w.geometry()} on {g}")
+                    b.closeWindow()
+                spin(400)
+                backend.setCfg("openFolders", "tab")
+                check(backend._takes_as_tab(fa) and not backend._takes_as_tab(""), "the new tab setting isn't used")
+                backend.showRequested.emit(fa)
+                spin(400)
+                check(len(WINDOWS["extra"]) == extra0, "a new window opened with the new tab setting")
+                check(len(backend.tabs) == n0 + 1 and backend.location == fa, f"no new tab: {backend.tabs}")
+                backend.closeTab(backend.currentTab)
+            finally:
+                backend.setCfg("openFolders", before)
+
         def check_tabs():
             fa, inner = np(os.path.join(tmp, "Folder A")), np(os.path.join(tmp, "Folder A", "inner"))
             backend.navigate(tmp)
@@ -9812,6 +9877,7 @@ def run_selftest(app, engine, backend):
             ("recent", lambda: backend.navigate("recent:")),
             ("tabs", check_tabs),
             ("drag a tab out to a new window", check_tear_off),
+            ("open a folder from the desktop", check_open_from_outside),
             ("copies side by side, pause and stop", check_parallel_jobs),
             ("ask about name clashes in the transfers window", check_conflict_prompt),
             ("keep copying when a source folder vanishes", check_vanishing_source),

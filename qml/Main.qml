@@ -101,6 +101,8 @@ ApplicationWindow {
     }
     // Harbour opened again (a folder from Explorer, Win+E, the Start menu, the tray icon) while it was running
     function bringBack(path) {
+        // already open: the folder gets its own window, or a tab here (Settings › Behaviour)
+        if (win.visible && path !== "" && fm.openFromOutside(path)) return
         var wasOpen = win.visible
         finishingInBackground = false
         fm.setBackground(false)
