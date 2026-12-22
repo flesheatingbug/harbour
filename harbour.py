@@ -2771,7 +2771,84 @@ def icon_fallbacks(name):
     out = [name]
     if name == "application-pdf":
         out += ["application-x-pdf", "x-office-document"]
+    elif "-" in name:
+        # "application-vnd.ms-publisher" -> the general icon for that kind of file, "x-office-document"
+        mt = QMimeDatabase().mimeTypeForName(name.replace("-", "/", 1))
+        if mt.isValid():
+            out.append(mt.genericIconName())
     return out + ["text-x-generic", "unknown"]
+
+
+def win_type_icon(ext, px):
+    """The icon Windows shows for a file type (".pub"), as a QImage, or None. It goes by the
+    extension alone, so it works when the file is gone or its network share doesn't answer.
+    Tried in turn: the shell's icon for the type, the type's registered icon, the icon of the app
+    that opens it, and Windows' own icon for unknown files."""
+    import ctypes
+    from ctypes import wintypes as wt
+    from PySide6.QtGui import QImage
+    # own handles to the DLLs: argtypes set here mustn't leak into other code's ctypes.windll
+    shell, shlwapi, user = ctypes.WinDLL("shell32"), ctypes.WinDLL("shlwapi"), ctypes.WinDLL("user32")
+    user.DestroyIcon.argtypes = [wt.HICON]
+
+    class SHFILEINFO(ctypes.Structure):
+        _fields_ = [("hIcon", wt.HICON), ("iIcon", ctypes.c_int), ("dwAttributes", wt.DWORD),
+                    ("szDisplayName", wt.WCHAR * 260), ("szTypeName", wt.WCHAR * 80)]
+
+    def image(handle):
+        if not handle:
+            return None
+        try:
+            img = QImage.fromHICON(handle)
+        finally:
+            user.DestroyIcon(handle)
+        return None if img.isNull() else img
+
+    def from_file(path, index):
+        h = wt.HICON()
+        shell.SHDefExtractIconW.argtypes = [wt.LPCWSTR, ctypes.c_int, wt.UINT, ctypes.POINTER(wt.HICON),
+                                            ctypes.POINTER(wt.HICON), wt.UINT]
+        if shell.SHDefExtractIconW(path, index, 0, ctypes.byref(h), None, max(16, min(256, px))) != 0:
+            return None
+        return image(h.value)
+
+    def assoc(what):
+        n = wt.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(n.value)
+        return buf.value if shlwapi.AssocQueryStringW(0, what, ext, None, buf, ctypes.byref(n)) == 0 else ""
+
+    def registered():
+        file, _, index = assoc(15).rpartition(",")              # ASSOCSTR_DEFAULTICON: "file,index"
+        if not file or not re.fullmatch(r"\s*-?\d+\s*", index):
+            return None
+        return from_file(os.path.expandvars(file.strip().strip('"')), int(index))
+
+    def by_app():
+        exe = assoc(2)                                          # ASSOCSTR_EXECUTABLE
+        return from_file(exe, 0) if exe and os.path.basename(exe).lower() != "openwith.exe" else None
+
+    def by_shell(name):
+        info = SHFILEINFO()
+        shell.SHGetFileInfoW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.c_void_p, wt.UINT, wt.UINT]
+        shell.SHGetFileInfoW.restype = ctypes.c_size_t
+        # SHGFI_ICON | SHGFI_USEFILEATTRIBUTES: the file itself isn't looked at
+        if not shell.SHGetFileInfoW(name, 0x80, ctypes.byref(info), ctypes.sizeof(info), 0x100 | 0x10):
+            return None
+        return image(info.hIcon)
+
+    tries = [lambda: by_shell("file.harbour-unknown-type")]
+    if ext:
+        # the registered icon comes in any size, the shell's only in 32 px
+        tries = [registered, lambda: by_shell("file" + ext), by_app] + tries
+    for f in tries:
+        try:
+            img = f()
+        except Exception:
+            traceback.print_exc()
+            continue
+        if img is not None and visible_image(img):
+            return img
+    return None
 
 
 _VISIBLE = {}
@@ -2784,10 +2861,14 @@ def visible_pixmap(pm):
         return False
     key = pm.cacheKey()
     if key not in _VISIBLE:
-        img = pm.toImage().scaled(16, 16)
-        _VISIBLE[key] = not img.hasAlphaChannel() or any(
-            img.pixelColor(x, y).alpha() > 24 for y in range(16) for x in range(16))
+        _VISIBLE[key] = visible_image(pm.toImage())
     return _VISIBLE[key]
+
+
+def visible_image(img):
+    img = img.scaled(16, 16)
+    return not img.hasAlphaChannel() or any(
+        img.pixelColor(x, y).alpha() > 24 for y in range(16) for x in range(16))
 
 
 def drawn_file_icon(w, h, ext=""):
@@ -2847,6 +2928,8 @@ class IconProvider(QQuickImageProvider):
 
     _com = threading.local()
 
+    _win_types = {}             # (extension, size) -> QImage found by win_type_icon
+
     def _win_icon(self, name):
         from PySide6.QtWidgets import QFileIconProvider
         if not getattr(self._com, "ready", False):
@@ -2866,14 +2949,28 @@ class IconProvider(QQuickImageProvider):
                 path = ""
             ext = os.path.splitext(path)[1].lower()
             key = path if ext in (".exe", ".lnk", ".ico", ".url", ".msi", ".appref-ms", ".cpl", ".scr", "") else ext
-            if key not in self._win_cache:
-                self._win_cache[key] = prov.icon(QFileInfo(path))
-            return self._win_cache[key]
+            icon = self._win_cache.get(key)
+            if icon is None or not visible_pixmap(icon.pixmap(32, 32)):
+                # Qt's icon stays tied to the file it was made for. When that file has been deleted or
+                # its share is away it draws nothing, so the next file of the type makes a new one
+                icon = self._win_cache[key] = prov.icon(QFileInfo(path))
+            return icon
         t = QFileIconProvider.IconType
         kind = (t.Drive if name.startswith("drive") else t.Network if name.startswith(("network", "folder-remote"))
                 else t.Trash if name.startswith("user-trash") else t.Computer if name == "computer"
                 else t.Folder if name.startswith(("folder", "user-", "inode")) else t.File)
         return prov.icon(kind)
+
+    def _win_type_pixmap(self, ext, w, h):
+        from PySide6.QtGui import QPixmap
+        key = (ext, w, h)
+        if key not in self._win_types:
+            img = win_type_icon(ext, min(w, h))
+            if img is None:
+                return None
+            self._win_types[key] = img.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio,
+                                              Qt.TransformationMode.SmoothTransformation)
+        return QPixmap.fromImage(self._win_types[key])
 
     def requestPixmap(self, id_, size, requestedSize):
         try:
@@ -2893,9 +2990,9 @@ class IconProvider(QQuickImageProvider):
             ICON_STATS[0] += time.perf_counter() - t
             ICON_STATS[1] += 1
             if not name.startswith(("drive", "network", "folder", "user-", "inode", "computer")) and not visible_pixmap(pm):
-                # the shell gave nothing (e.g. no app is set up for this type): draw a page instead
-                ext = os.path.splitext(_b64_path(name[5:]) if name.startswith("path:") else "")[1]
-                pm = drawn_file_icon(w, h, ext[1:])
+                # nothing for the file itself: the default icon of its type, or a drawn page as a last resort
+                ext = os.path.splitext(_b64_path(name[5:]) if name.startswith("path:") else "")[1].lower()
+                pm = self._win_type_pixmap(ext, w, h) or drawn_file_icon(w, h, ext[1:])
             try:
                 size.setWidth(pm.width())
                 size.setHeight(pm.height())
@@ -9379,6 +9476,43 @@ def run_selftest(app, engine, backend):
             for nm in ("application-pdf", "no-such-icon-at-all"):
                 pm_ = prov.requestPixmap(nm, _QS(), _QS(26, 26))
                 check(visible_pixmap(pm_), f"blank icon for {nm}")
+            # .pub and the like: the type's default icon, also when the first file of the type is gone
+            pub = QMimeDatabase().mimeTypeForName("application/vnd.ms-publisher")
+            if pub.isValid():
+                check(pub.genericIconName() in icon_fallbacks("application-vnd.ms-publisher"),
+                      f"no general icon for .pub: {icon_fallbacks('application-vnd.ms-publisher')}")
+            if IS_WIN:
+                import winreg
+                cls = "Software\\Classes\\"
+                dll = os.path.join(os.environ["SystemRoot"], "System32", "shell32.dll")
+                made = [".hbtest", "Harbour.Test\\DefaultIcon", "Harbour.Test"]
+                try:
+                    winreg.SetValue(winreg.HKEY_CURRENT_USER, cls + made[0], winreg.REG_SZ, "Harbour.Test")
+                    winreg.SetValue(winreg.HKEY_CURRENT_USER, cls + made[1], winreg.REG_SZ, dll + ",13")
+                    unknown = win_type_icon(".no-such-type", 48)
+                    typed = win_type_icon(".hbtest", 48)
+                    check(unknown is not None, "no default icon for an unknown file type")
+                    check(typed is not None and typed.width() == 48 and typed != unknown,
+                          "a file type's registered icon wasn't found")
+                    ids = []
+                    for nm in ("one.hbtest", "two.hbtest"):
+                        fp = np(os.path.join(tmp, nm))
+                        open(fp, "w").close()
+                        ids.append("path:" + base64.urlsafe_b64encode(fp.encode()).decode())
+                    before = prov.requestPixmap(ids[0], _QS(), _QS(48, 48)).toImage()
+                    os.remove(os.path.join(tmp, "one.hbtest"))
+                    for id_, px in ((ids[0], 40), (ids[1], 56), (ids[1], 48)):
+                        got = prov.requestPixmap(id_, _QS(), _QS(px, px))
+                        check(visible_pixmap(got) and got.toImage() != drawn_file_icon(px, px).toImage(),
+                              f"drawn page instead of the type's icon at {px}")
+                    check(visible_image(before), "blank icon for a file with a registered type")
+                    os.remove(os.path.join(tmp, "two.hbtest"))
+                finally:
+                    for k in made:
+                        try:
+                            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, cls + k)
+                        except OSError:
+                            pass
             vm0 = backend.state["cfg"]["viewMode"]
             for vm in ("list", "compact"):
                 backend.setCfg("viewMode", vm)
