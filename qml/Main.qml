@@ -147,6 +147,7 @@ ApplicationWindow {
         menuTags = (fm.details && fm.details.tags) ? fm.details.tags.map(x => x.name) : []
         ctxPaths = menuPaths
         ctxActions = Ic.isLocal(menuPath) && !fm.isTrash ? fm.contextActions(menuPaths) : []
+        moreOptions.fill()
         if (!Ic.isLocal(menuPath)) netMenu.popup()
         else if (fm.isTrash) trashMenu.popup(); else itemMenu.popup()
     }
@@ -164,6 +165,7 @@ ApplicationWindow {
         else if (fm.isRealDir) {
             ctxPaths = [fm.location]
             ctxActions = fm.contextActions(ctxPaths)
+            moreOptionsBg.fill()
             bgMenu.popup()
         }
     }
@@ -2124,7 +2126,7 @@ ApplicationWindow {
             onObjectAdded: (index, object) => itemMenu.insertItem(win.menuIndexOf(itemMenu, itemCtxAnchor) + 1 + index, object)
             onObjectRemoved: (index, object) => itemMenu.removeItem(object)
         }
-        MoreOptionsMenu { actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
+        MoreOptionsMenu { id: moreOptions; objectName: "moreOptions"; actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
         GSep {}
         GMenuItem {
             visible: win.menuZip !== ""
@@ -2274,7 +2276,7 @@ ApplicationWindow {
             onObjectAdded: (index, object) => bgMenu.insertItem(win.menuIndexOf(bgMenu, bgCtxAnchor) + 1 + index, object)
             onObjectRemoved: (index, object) => bgMenu.removeItem(object)
         }
-        MoreOptionsMenu { actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
+        MoreOptionsMenu { id: moreOptionsBg; objectName: "moreOptionsBg"; actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
         GSep {}
         SortMenu {}
         ViewMenu {}
