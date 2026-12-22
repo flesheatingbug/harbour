@@ -6,7 +6,7 @@ MenuItem {
     readonly property var t: fm.theme
     // small icon: an SVG path (glyph) or a theme icon name (themeIcon, used for apps)
     property string glyph: subMenu && subMenu.glyph !== undefined ? subMenu.glyph : ""
-    property string themeIcon: ""
+    property string themeIcon: subMenu && subMenu.themeIcon !== undefined ? subMenu.themeIcon : ""
     property bool danger: false
     property color dot: "transparent"      // a colour swatch in place of the icon
     property string keys: ""               // a keyboard shortcut shown on the right

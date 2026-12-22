@@ -539,6 +539,63 @@ def expand_exec(exec_, paths):
     return out
 
 
+# programs that only start something else: they don't say which app an action belongs to
+_LAUNCHERS = {"sh", "bash", "zsh", "fish", "env", "sudo", "pkexec", "python", "python3", "perl", "qdbus", "qdbus6",
+              "qdbus-qt5", "qdbus-qt6", "gdbus", "dbus-send", "busctl", "kdialog", "zenity", "konsole", "xterm",
+              "xdg-open", "kioclient", "kioclient5", "kioclient6", "kde-open", "kde-open5", "kde-open6", "flatpak",
+              "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32", "regsvr32", "conhost"}
+
+
+def program_app(prog):
+    """(name, icon) of the installed app a program belongs to, from its .desktop file; ("", "") if unknown."""
+    base = os.path.basename(prog).lower()
+    if not base or base in _LAUNCHERS:
+        return "", ""
+    for d in app_dirs():
+        try:
+            names = sorted(os.listdir(d), key=len)
+        except OSError:
+            continue
+        for n in names:                       # gimp.desktop, org.kde.ark.desktop
+            if n.lower() == base + ".desktop" or n.lower().endswith("." + base + ".desktop"):
+                de = parse_desktop(os.path.join(d, n))
+                if de:
+                    return de["name"], de["icon"]
+    return "", ""
+
+
+def action_tree(actions):
+    """The More Options entries as a menu: the user's own actions, then a submenu per app (A to Z, Windows'
+    own last), then the entries that are alone. Submenus an app made itself ("group") are kept.
+    Returns nodes: an action, or {"name", "icon", "items": [nodes]}."""
+    apps = {}
+    for a in actions:
+        if a.get("app") and not a.get("group"):
+            apps[a["app"].lower()] = apps.get(a["app"].lower(), 0) + 1
+    made = {a["group"].split(" › ")[0].lower() for a in actions if a.get("group")}
+    own, menus, loose = [], [], []
+    for a in actions:
+        leaf = dict(a, name=a.get("label") or a["name"])
+        app = a.get("app") or ""
+        if a.get("group"):
+            trail = a["group"].split(" › ")
+        elif app and (apps[app.lower()] > 1 or app.lower() in made):
+            trail = [app]                     # an app with a single entry doesn't need a submenu
+        else:
+            (own if a.get("custom") else loose).append(leaf)
+            continue
+        level = menus
+        for name in trail:
+            node = next((n for n in level if "items" in n and n["name"].lower() == name.lower()), None)
+            if node is None:
+                node = {"name": name, "icon": a.get("appIcon") or a.get("icon", ""), "items": []}
+                level.append(node)
+            level = node["items"]
+        level.append(leaf)
+    menus.sort(key=lambda n: (n["name"] == "Windows", n["name"].lower()))
+    return own + menus + loose
+
+
 _SM_CACHE = {"key": None, "items": []}
 
 
@@ -586,6 +643,7 @@ def kde_service_menus():
             nmax = int(de.get("X-KDE-MaxNumberOfUrls", de.get("X-KDE-RequiredNumberOfUrls", "0")) or 0)
         except ValueError:
             nmin = nmax = 0
+        whose = {}                           # program -> (app name, icon)
         for act in [a.strip() for a in de.get("Actions", "").split(";") if a.strip() and a.strip() != "_SEPARATOR_"]:
             sec = "Desktop Action " + act
             if sec not in cp:
@@ -600,7 +658,11 @@ def kde_service_menus():
                 continue
             if not (os.path.isabs(prog) and os.path.exists(prog)) and not shutil.which(prog):
                 continue
-            items.append({"id": "kde:" + stem + "#" + act, "name": a.get("Name", act), "icon": a.get("Icon", "") or de.get("Icon", ""),
+            if prog not in whose:
+                name, icon = program_app(prog)
+                whose[prog] = (name or de.get("Name", "") or re.sub(r"[-_.]+", " ", stem[:-8]).strip().capitalize(),
+                               icon or de.get("Icon", ""))
+            items.append({"id": "kde:" + stem + "#" + act, "app": whose[prog][0], "appIcon": whose[prog][1], "name": a.get("Name", act), "icon": a.get("Icon", "") or de.get("Icon", ""),
                           "exec": exec_, "mimes": mimes, "min": nmin, "max": nmax,
                           "group": de.get("X-KDE-Submenu", "")})
     _SM_CACHE["key"], _SM_CACHE["items"] = key, items
@@ -634,6 +696,60 @@ def _win_indirect(text):
     except Exception:
         pass
     return ""
+
+
+def win_command_exe(cmd):
+    """The program a registry command line starts, "" if it can't be found."""
+    cmd = os.path.expandvars(cmd).strip()
+    if cmd.startswith('"'):
+        tries = [cmd[1:].split('"', 1)[0]]
+    else:                                     # C:\Program Files\App\app.exe %1, without quotes
+        words = cmd.split(" ")
+        tries = [" ".join(words[:i]) for i in range(1, len(words) + 1)]
+    for t in tries:
+        for exe in (t, t + ".exe"):
+            if os.path.isabs(exe) and os.path.isfile(exe):
+                return exe
+    return (shutil.which(tries[0]) or "") if tries[0] else ""
+
+
+_EXE_APPS = {}
+
+
+def win_exe_app(exe):
+    """The app name written in a Windows program ("Notepad++"), "" for programs that only start others."""
+    if not exe or os.path.splitext(os.path.basename(exe))[0].lower() in _LAUNCHERS:
+        return ""
+    key = os.path.normcase(os.path.abspath(exe))
+    if key in _EXE_APPS:
+        return _EXE_APPS[key]
+    name = ""
+    if key.startswith(os.path.normcase(os.environ.get("SystemRoot", "C:\\Windows")) + os.sep):
+        name = "Windows"
+    else:
+        try:
+            import ctypes
+            ver = ctypes.WinDLL("version")    # an own handle: its argtypes don't touch other users of the DLL
+            ver.VerQueryValueW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_void_p),
+                                           ctypes.POINTER(ctypes.c_uint)]
+            size = ver.GetFileVersionInfoSizeW(ctypes.c_wchar_p(exe), None)
+            buf = ctypes.create_string_buffer(size or 1)
+            if size and ver.GetFileVersionInfoW(ctypes.c_wchar_p(exe), 0, size, buf):
+                ptr, n = ctypes.c_void_p(), ctypes.c_uint()
+                langs = []
+                if ver.VerQueryValueW(buf, "\\VarFileInfo\\Translation", ctypes.byref(ptr), ctypes.byref(n)) and n.value >= 4:
+                    lang, page = (ctypes.c_uint16 * 2).from_address(ptr.value)
+                    langs.append(f"{lang:04x}{page:04x}")
+                for field in ("ProductName", "FileDescription"):
+                    for lp in langs + ["040904b0", "040904e4"]:
+                        if not name and ver.VerQueryValueW(buf, f"\\StringFileInfo\\{lp}\\{field}", ctypes.byref(ptr),
+                                                           ctypes.byref(n)) and n.value:
+                            name = re.sub("[®™©]", "", ctypes.wstring_at(ptr.value)).strip()
+        except Exception as ex:
+            print(f"app name of {exe}: {ex}", file=sys.stderr)
+        name = name or os.path.splitext(os.path.basename(exe))[0]
+    _EXE_APPS[key] = name
+    return name
 
 
 def win_shell_verbs(path, isdir):
@@ -700,13 +816,18 @@ def win_shell_verbs(path, isdir):
                 if not name:
                     continue
                 seen.add(verb.lower())
-                out.append({"id": "win:" + base + "\\" + verb, "name": name, "icon": "", "exec": cmd})
+                out.append({"id": "win:" + base + "\\" + verb, "name": name, "icon": "", "exec": cmd,
+                            "verb": verb.lower(), "app": win_exe_app(win_command_exe(cmd))})
     return out
 
 
 # What Harbour's own menu already does: left out of the Windows menu under More Options
 _WIN_MENU_SKIP_VERBS = {"open", "opennewwindow", "opennewtab", "opennewprocess", "explore", "openinharbour",
                         "cut", "copy", "paste", "delete", "rename"}
+# Windows' own entries: together in one "Windows" submenu
+_WIN_MENU_OWN_VERBS = {"copyaspath", "link", "properties", "previousversions", "runas", "runasuser", "print", "edit",
+                       "pintohome", "pintohomefile", "pintostartscreen", "taskbarpin", "taskbarunpin",
+                       "windows.modernshare", "windows.share"}
 
 
 class WinShellMenu:
@@ -823,8 +944,10 @@ class WinShellMenu:
         return re.sub(r"&(.)", r"\1", text).strip()
 
     def items(self):
-        """[(label path, command id)] for everything in the menu, submenus opened and flattened."""
+        """[(label path, command id)] for everything in the menu, submenus opened and flattened.
+        self.verbs then has the verb of each command id."""
         out = []
+        self.verbs = {}
         self._walk(self.hmenu, [], out, 0)
         return out
 
@@ -874,6 +997,7 @@ class WinShellMenu:
                 continue
             if verb == "properties" and not trail:
                 name = "Windows Properties"
+            self.verbs[mi.wID] = verb
             out.append((trail + [name], mi.wID))
 
     def invoke(self, cmd_id, folder):
@@ -8508,12 +8632,16 @@ class Backend(QObject):
             return None
         try:
             out, seen = [], set()
-            for trail, _cid in m.items():
+            entries = m.items()
+            by_verb = {v["verb"]: v["app"] for v in win_shell_verbs(paths[0], os.path.isdir(paths[0]))}
+            for trail, cid in entries:
                 label = " › ".join(trail)
                 if label in seen:
                     continue
                 seen.add(label)
-                out.append({"id": "shell:" + label, "name": trail[-1], "group": " › ".join(trail[:-1]), "icon": ""})
+                verb = m.verbs.get(cid, "")
+                out.append({"id": "shell:" + label, "name": trail[-1], "group": " › ".join(trail[:-1]), "icon": "",
+                            "verb": verb, "app": "Windows" if verb in _WIN_MENU_OWN_VERBS else by_verb.get(verb, "")})
         except Exception as ex:
             print(f"Windows menu: {ex}", file=sys.stderr)
             out = None
@@ -8553,10 +8681,17 @@ class Backend(QObject):
         out = self._custom_for(paths)
         for a in self._app_actions_for(paths):
             label = (a["group"] + " › " + a["name"]) if a.get("group") else a["name"]
-            out.append({"id": a["id"], "name": label, "icon": a.get("icon", ""), "custom": False})
+            out.append({"id": a["id"], "name": label, "icon": a.get("icon", ""), "custom": False,
+                        "label": a["name"], "group": a.get("group", ""), "app": a.get("app", ""),
+                        "appIcon": a.get("appIcon", ""), "verb": a.get("verb", "")})
         for a in out:
             a["pinned"] = a["id"] in pinned
         return out
+
+    @Slot("QVariantList", result="QVariantList")
+    def actionTree(self, actions):
+        """contextActions as menus and submenus, one per app (see action_tree)."""
+        return action_tree(actions.toVariant() if hasattr(actions, "toVariant") else list(actions))
 
     @Slot(str, "QVariantList")
     def runContextAction(self, action_id, paths):
@@ -9183,7 +9318,7 @@ def run_selftest(app, engine, backend):
     """--selftest: load the whole interface off-screen, click through the main views and fail on
     any QML error. Used by the automatic builds on Linux and Windows."""
     import traceback
-    from PySide6.QtCore import QMetaObject, Q_ARG
+    from PySide6.QtCore import QMetaObject, Q_ARG, Q_RETURN_ARG
     problems = []
     for _ in range(300):
         if any(n == "shown" for n, _t in STARTUP_MARKS):
@@ -9616,6 +9751,33 @@ def run_selftest(app, engine, backend):
                     outlook_helper().stop()
                     os.environ.pop("HARBOUR_OUTLOOK_TEST", None)
 
+        def check_action_tree():
+            """More Options has a submenu per app; the entries in it are the real ones."""
+            def act(name, app="", group="", custom=False):
+                return {"id": "x:" + group + name, "name": (group + " › " if group else "") + name, "label": name,
+                        "app": app, "group": group, "custom": custom, "icon": "", "pinned": False}
+
+            def shape(nodes):
+                return [(n["name"], shape(n["items"])) if "items" in n else n["name"] for n in nodes]
+            acts = [act("Copy as path", "Windows"), act("Open Git GUI here", "Git"), act("Scan"), act("Mine", custom=True),
+                    act("Open Git Bash here", "git"), act("Properties", "Windows"), act("Edit with Notepad++", "Notepad++"),
+                    act("Test", group="7-Zip"), act("SHA-256", group="7-Zip › CRC"), act("Open archive", "7-Zip")]
+            want = ["Mine", ("7-Zip", ["Test", ("CRC", ["SHA-256"]), "Open archive"]),
+                    ("Git", ["Open Git GUI here", "Open Git Bash here"]), ("Windows", ["Copy as path", "Properties"]),
+                    "Scan", "Edit with Notepad++"]
+            check(shape(action_tree(acts)) == want, f"More Options tree: {shape(action_tree(acts))}")
+            from PySide6.QtCore import QObject as _QO
+            before = root.property("ctxActions")
+            root.setProperty("ctxActions", acts)
+            spin(200)
+            for which in ("moreOptions", "moreOptionsBg"):
+                more = root.findChild(_QO, which)
+                got = QMetaObject.invokeMethod(more, "shape", Qt.ConnectionType.DirectConnection, Q_RETURN_ARG("QVariant"))
+                got = json.loads(got)
+                check(got[:len(want)] == json.loads(json.dumps(want)), f"{which} shows {got}")
+            root.setProperty("ctxActions", before)
+            spin(100)
+
         def check_windows_menu():
             """More Options lists the real Windows right-click menu, and its entries run."""
             if not IS_WIN:
@@ -9626,6 +9788,12 @@ def run_selftest(app, engine, backend):
             acts = backend.contextActions([f])
             shell = [a for a in acts if a["id"].startswith("shell:")]
             print("Windows menu: " + ", ".join(a["name"] for a in shell), file=sys.stderr)
+            print("Windows menu apps: " + "; ".join(f"{a['name']} [{a['verb']}] = {a['app']}" for a in shell), file=sys.stderr)
+            print("Windows menu tree: " + ", ".join(n["name"] + (f" ({len(n['items'])})" if "items" in n else "")
+                                                     for n in action_tree(acts)), file=sys.stderr)
+            check(any(n["name"] == "Windows" and len(n.get("items", [])) > 1 for n in action_tree(acts)),
+                  "Windows' own entries aren't in one submenu")
+            check(win_exe_app(sys.executable) not in ("", "Windows"), f"app name of {sys.executable}: {win_exe_app(sys.executable)!r}")
             check(len(shell) >= 3, f"the Windows menu isn't under More Options: {[a['name'] for a in acts]}")
             check(not any(a["name"] in ("Cut", "Copy", "Delete", "Rename") for a in shell),
                   "Harbour's own Cut/Copy/Delete/Rename came in from the Windows menu")
@@ -10335,6 +10503,7 @@ def run_selftest(app, engine, backend):
             ("merge shortcut on the desktop and in File Explorer", check_merge_outside),
             ("delete on a network share", check_network_delete),
             ("drop from another app (Outlook-style)", check_virtual_drop),
+            ("More Options grouped by app", check_action_tree),
             ("Windows right-click menu in More Options", check_windows_menu),
             ("runnable script", lambda: check(backend.isRunnable(np(os.path.join(tmp, "script.sh" if not IS_WIN else "tool.bat"))), "not offered to run")),
             ("system accent", lambda: (backend.setCfg("accentSystem", True),
