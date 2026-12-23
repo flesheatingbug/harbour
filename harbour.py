@@ -12244,6 +12244,8 @@ def main():
     QQuickWindow.setDefaultAlphaBuffer(True)
     mark("imports")
     if IS_WIN:
+        # text drawn by Windows (sharp, fitted to the screen's pixels), as in Explorer; Qt's own is a little blurry
+        QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.NativeTextRendering)
         # the Windows shell icons come from the widgets module
         from PySide6.QtWidgets import QApplication
         app = QApplication(sys.argv)
