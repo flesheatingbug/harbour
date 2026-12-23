@@ -39,8 +39,9 @@ Name: "makedefault"; Description: "Use Harbour instead of File Explorer (Win+E a
 Source: "..\..\dist\Harbour\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Harbour"; Filename: "{app}\Harbour.exe"
-Name: "{userdesktop}\Harbour"; Filename: "{app}\Harbour.exe"; Tasks: desktopicon
+; the ID is APP_USER_MODEL_ID in harbour.py: with it, an icon pinned from here lists the recent folders too
+Name: "{userprograms}\Harbour"; Filename: "{app}\Harbour.exe"; AppUserModelID: "flesheatingbug.harbour"
+Name: "{userdesktop}\Harbour"; Filename: "{app}\Harbour.exe"; Tasks: desktopicon; AppUserModelID: "flesheatingbug.harbour"
 
 [Run]
 ; make Harbour the default — only when chosen in the installer window, never during a quiet
