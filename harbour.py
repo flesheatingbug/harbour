@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.17.1"
+APP_VERSION = "2.17.2"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -3550,22 +3550,89 @@ def _pdf_writer(path, w_pt, h_pt):
 _SCAN_SIZES = ((297, 420), (210, 297))         # mm: A3, A4
 
 
-def picture_page_size(w, h, dpi_x, dpi_y):
-    """The page (width, height in points) for a w x h pixel picture: the picture's own size."""
-    def is_paper(size, dx, dy, slack):
-        sides = sorted((w / dx * 25.4, h / dy * 25.4))
-        return all(abs(got - want) <= want * slack for got, want in zip(sides, size))
-
-    # Under 100 DPI is mostly a filler value (72 or 96) from apps that don't know the real one, and
-    # would make a phone photo over a metre wide. Trust it only if it gives a paper size; otherwise
-    # look for the exact pixel size of a scan, and count the rest as 300 DPI.
-    if min(dpi_x, dpi_y) < 100 and not (min(dpi_x, dpi_y) > 0
-                                        and any(is_paper(p, dpi_x, dpi_y, 0.03) for p in _SCAN_SIZES)):
-        dpi_x = dpi_y = next((d for p in _SCAN_SIZES for d in (150, 200, 240, 300, 400, 600)
-                              if is_paper(p, d, d, 0.015)), 300)
-    w_pt, h_pt = w / dpi_x * 72, h / dpi_y * 72
+def picture_page_size(w, h, dpi=None):
+    """The page (width, height in points) for a w x h pixel picture: the picture's own size, from
+    its DPI (x, y). Without one, the exact pixels of an A3 or A4 scan give that size, and anything
+    else counts as 72 DPI, as image editors show it."""
+    if not dpi:
+        def is_scan(size, d):
+            sides = sorted((w / d * 25.4, h / d * 25.4))
+            return all(abs(got - want) <= want * 0.015 for got, want in zip(sides, size))
+        d = next((d for size in _SCAN_SIZES for d in (150, 200, 240, 300, 400, 600) if is_scan(size, d)), 72)
+        dpi = d, d
+    w_pt, h_pt = w / dpi[0] * 72, h / dpi[1] * 72
     s = min(1.0, 14400 / max(w_pt, h_pt))          # the largest page PDF apps take
     return max(3.0, w_pt * s), max(3.0, h_pt * s)
+
+
+def _exif_dpi(tiff):
+    """The DPI (x, y) in a picture's EXIF data, or None."""
+    import struct
+    try:
+        e = {b"II": "<", b"MM": ">"}[tiff[:2]]
+        at = struct.unpack_from(e + "I", tiff, 4)[0]
+        res, unit = {}, 2
+        for i in range(struct.unpack_from(e + "H", tiff, at)[0]):
+            pos = at + 2 + i * 12
+            tag, _kind, _count, off = struct.unpack_from(e + "HHII", tiff, pos)
+            if tag in (0x011a, 0x011b):            # XResolution, YResolution
+                num, den = struct.unpack_from(e + "II", tiff, off)
+                res[tag] = num / den if den else 0
+            elif tag == 0x0128:                    # ResolutionUnit: 2 = inch, 3 = cm
+                unit = struct.unpack_from(e + "H", tiff, pos + 8)[0]
+        k = {2: 1, 3: 2.54}.get(unit, 0)
+        dpi = res.get(0x011a, 0) * k, res.get(0x011b, 0) * k
+        return dpi if min(dpi) > 0 else None
+    except (KeyError, struct.error):
+        return None
+
+
+def stored_dpi(path):
+    """The DPI (x, y) stored in a JPEG, PNG or WebP file, or None. Qt gives its own default when a
+    file has none, and doesn't read the DPI in EXIF data."""
+    import struct
+    own = exif = None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(12)
+            if head[:2] == b"\xff\xd8":                                # JPEG
+                f.seek(2)
+                while True:
+                    mark = f.read(4)
+                    if len(mark) < 4 or mark[0] != 0xff or mark[1] in (0xda, 0xd9):
+                        break
+                    data = f.read(max(0, struct.unpack(">H", mark[2:])[0] - 2))
+                    if mark[1] == 0xe0 and data[:5] == b"JFIF\0":
+                        unit, x, y = struct.unpack_from(">BHH", data, 7)
+                        k = {1: 1, 2: 2.54}.get(unit, 0)
+                        own = (x * k, y * k) if min(x, y) * k > 0 else None
+                    elif mark[1] == 0xe1 and data[:6] == b"Exif\0\0":
+                        exif = _exif_dpi(data[6:])
+            elif head[:8] == b"\x89PNG\r\n\x1a\n" or head[:4] + head[8:] == b"RIFFWEBP":
+                png = head[:1] == b"\x89"
+                f.seek(8 if png else 12)
+                while True:
+                    chunk = f.read(8)
+                    if len(chunk) < 8:
+                        break
+                    size, name = (struct.unpack(">I4s", chunk) if png else struct.unpack("<4sI", chunk)[::-1])
+                    if name == b"IDAT":
+                        break
+                    if name == b"pHYs":
+                        x, y, unit = struct.unpack(">IIB", f.read(9))
+                        own = (x * 0.0254, y * 0.0254) if unit == 1 and min(x, y) > 0 else None
+                        f.seek(size - 9 + 4, 1)
+                    elif name == b"EXIF":
+                        data = f.read(min(size, 1 << 20))
+                        exif = _exif_dpi(data[6:] if data[:6] == b"Exif\0\0" else data)
+                        break
+                    else:
+                        f.seek(size + 4 if png else size + size % 2, 1)
+    except (OSError, struct.error):
+        pass
+    if own and exif and min(own) < 100 <= min(exif):
+        return exif                                # the first is a filler value
+    return own or exif
 
 
 def image_to_pdf(src, out):
@@ -3576,11 +3643,14 @@ def image_to_pdf(src, out):
         QImageReader.setAllocationLimit(2048)      # MB; an A3 scan at 600 DPI is over Qt's usual 256
     rd = QImageReader(src)
     rd.setAutoTransform(True)                      # phone photos: honour the EXIF rotation
+    kind = rd.format().data()                      # empty once the picture is read
     img = rd.read()
     if img.isNull():
         raise RuntimeError("couldn't read the picture")
-    w_pt, h_pt = picture_page_size(img.width(), img.height(),
-                                   img.dotsPerMeterX() * 0.0254, img.dotsPerMeterY() * 0.0254)
+    dpi = stored_dpi(src)
+    if not dpi and kind not in (b"jpeg", b"jpg", b"png", b"webp"):
+        dpi = img.dotsPerMeterX() * 0.0254, img.dotsPerMeterY() * 0.0254
+    w_pt, h_pt = picture_page_size(img.width(), img.height(), dpi)
     wr = _pdf_writer(out, w_pt, h_pt)
     p = QPainter(wr)
     try:
@@ -10985,22 +11055,28 @@ def run_selftest(app, engine, backend):
             sel = backend.files.selectedPaths()
             check([os.path.basename(x) for x in sel] == ["a letter (merged).pdf"], f"merged PDF not selected: {sel}")
             check([os.path.basename(x) for x in opened] == ["a letter (merged).pdf"], f"merged PDF not opened: {opened}")
-            # each page is as large as its picture (A3 stays A3, also without a usable DPI and at 600 DPI)
+            # each page is as large as its picture (A3 stays A3, 72 DPI is taken as it is)
             from PySide6.QtGui import QImage
             sizes = []
             shots = (("a3.jpg", 3508, 4961, 300, (842, 1191)), ("a3 wide.png", 3307, 2339, 200, (1191, 842)),
-                     ("a3 no dpi.jpg", 4961, 3508, 72, (1191, 842)), ("a3 fine.jpg", 7016, 9921, 600, (842, 1191)),
+                     ("a3 no dpi.jpg", 4961, 3508, 0, (1191, 842)), ("a3 fine.jpg", 7016, 9921, 600, (842, 1191)),
                      ("a4.jpg", 2480, 3508, 300, (595, 842)), ("a4 fine.jpg", 4961, 7016, 600, (595, 842)),
-                     ("phone.jpg", 4032, 3024, 72, (968, 726)), ("camera.jpg", 6000, 4000, 300, (1440, 960)),
+                     ("upscaled.jpg", 2480, 1748, 72, (2480, 1748)), ("upscaled 96.png", 2480, 1748, 96, (1860, 1311)),
+                     ("no dpi.jpg", 2000, 1300, 0, (2000, 1300)), ("camera.jpg", 6000, 4000, 300, (1440, 960)),
                      ("cropped a3.jpg", 4700, 3300, 300, (1128, 792)))
             a3d = os.path.join(tmp, "a3")
             os.makedirs(a3d)
             for nm, w, h, dpi, _page in shots:
                 img = QImage(w, h, QImage.Format.Format_RGB32)
                 img.fill(0xff336699)
-                img.setDotsPerMeterX(round(dpi / 0.0254))
-                img.setDotsPerMeterY(round(dpi / 0.0254))
+                img.setDotsPerMeterX(round((dpi or 72) / 0.0254))
+                img.setDotsPerMeterY(round((dpi or 72) / 0.0254))
                 check(img.save(os.path.join(a3d, nm)), f"couldn't write {nm}")
+                if not dpi:                            # a JPEG whose header says it has no DPI
+                    with open(os.path.join(a3d, nm), "r+b") as f:
+                        check(f.read(11)[6:] == b"JFIF\0", "unexpected JPEG header")
+                        f.seek(13)
+                        f.write(b"\0\0\1\0\1")
             a3_out = os.path.join(a3d, "out.pdf")
             merge_to_pdf([os.path.join(a3d, s[0]) for s in shots], a3_out, lambda i, n: None, lambda: False, [])
             for pg, (nm, *_dims, want) in zip(PdfReader(a3_out).pages, shots):
@@ -11008,6 +11084,24 @@ def run_selftest(app, engine, backend):
                 check(abs(sizes[-1][1] - want[0]) <= 1 and abs(sizes[-1][2] - want[1]) <= 1,
                       f"page size {sizes[-1]}, wanted {want}")
             check(len(sizes) == len(shots), f"merged pages {sizes}")
+            # a DPI that's only in the EXIF data counts too (here 250 DPI, so A3)
+            import struct
+            img = QImage(4134, 2923, QImage.Format.Format_RGB32)
+            img.fill(0xff336699)
+            exif_jpg = os.path.join(a3d, "exif.jpg")
+            check(img.save(exif_jpg), "couldn't write exif.jpg")
+            tiff = (b"MM\0*" + struct.pack(">IH", 8, 3) + struct.pack(">HHII", 0x011a, 5, 1, 50)
+                    + struct.pack(">HHII", 0x011b, 5, 1, 50) + struct.pack(">HHIHH", 0x0128, 3, 1, 2, 0)
+                    + struct.pack(">I", 0) + struct.pack(">II", 250, 1))
+            with open(exif_jpg, "rb") as f:
+                raw = f.read()
+            with open(exif_jpg, "wb") as f:
+                f.write(raw[:2] + b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\0\0" + tiff + raw[2:])
+            exif_out = os.path.join(a3d, "exif.pdf")
+            merge_to_pdf([exif_jpg], exif_out, lambda i, n: None, lambda: False, [])
+            box = PdfReader(exif_out).pages[0].mediabox
+            got = (round(float(box.width)), round(float(box.height)))
+            check(abs(got[0] - 1191) <= 1 and abs(got[1] - 842) <= 1, f"EXIF DPI ignored: {got}")
             # merging that PDF again keeps its page sizes
             merge_to_pdf([a3_out, os.path.join(a3d, "a4.jpg")], os.path.join(a3d, "again.pdf"),
                          lambda i, n: None, lambda: False, [])
