@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.17.2"
+APP_VERSION = "2.18.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
