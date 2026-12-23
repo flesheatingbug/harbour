@@ -81,6 +81,7 @@ Uninstall: `./install.sh --uninstall`
 - **Select with the mouse**: like Dolphin, drag from anywhere except an item's icon or name to draw a selection box (hold Ctrl to add to the selection); Ctrl+click and Shift+click too
 - **Copies side by side**: every copy, move or delete starts straight away. They share one window at the bottom right of the screen, each with a live speed graph, the file being copied, time and items remaining, and **Pause**, **Resume** and **Stop** (More / Fewer details). It stays when Harbour's window is closed
 - **Fast copies**: reflinks on Btrfs/XFS (a copy on the same drive is almost instant), the kernel's own copy otherwise, and Windows' CopyFileEx (as Explorer uses) on Windows
+- **Recent folders on the taskbar icon**: right-click Harbour's icon on the Windows taskbar or KDE panel to open a folder you used lately
 - **Progress where the system shows it**: in KDE's progress notifications (with Stop and Pause), and on Harbour's taskbar button on Windows
 - **Copy & move with care**: finish in the background, and a Replace / Merge / Keep Both / Skip prompt when names clash (with “do this for all”). Copies to SMB shares on Linux go through KDE's own network code
 - **Extract archives**: right-click a zip, rar, 7z or tar file › Extract Here / Extract to “name/” / Extract Here and Delete Archive (rar needs `unrar` or `7zip`)

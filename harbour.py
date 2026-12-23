@@ -3526,6 +3526,127 @@ def explorer_selection(hwnd):
         ole.CoUninitialize()
 
 
+APP_USER_MODEL_ID = "flesheatingbug.harbour"      # what Windows' taskbar knows Harbour by; the installer's shortcuts say it too
+
+
+def jump_list_entries(folders, removed=(), limit=10):
+    """What Harbour's taskbar menu lists for these folders, newest first: (name, path, arguments)."""
+    picked = []
+    for p in folders:
+        # a network drive that is away can keep us waiting for long, so those aren't looked at
+        if len(picked) < limit and p not in removed and (is_network_path(p) or os.path.isdir(p)):
+            picked.append(p)
+
+    def base(p):
+        return shown_path(p) if is_root(p) else os.path.basename(p.rstrip("/"))
+    names = [base(p).lower() for p in picked]
+    out = []
+    for p in picked:
+        name = base(p)
+        if names.count(name.lower()) > 1 and not is_root(p):       # two folders called the same: say where each is
+            up = os.path.dirname(p.rstrip("/"))
+            name += f" ({shown_path(up) if is_root(up) else os.path.basename(up)})"
+        # forward slashes: a backslash before the closing quote ("C:\") would swallow it
+        out.append((name, p, subprocess.list2cmdline(self_command([])[1]) + f' "{p}"'))
+    return [(n, p, a.strip()) for n, p, a in out]
+
+
+def win_update_jump_list(folders, app_id=APP_USER_MODEL_ID):
+    """Lists the folders under "Recent" when Harbour's taskbar icon is right-clicked, as File
+    Explorer's does (ICustomDestinationList). Returns the folders the user has taken off the list
+    there since last time: Windows refuses a list that brings those straight back."""
+    import ctypes as ct
+    import uuid
+    ole = ct.OleDLL("ole32")
+    held = []
+
+    class PROPVARIANT(ct.Structure):
+        _fields_ = [("vt", ct.c_ushort), ("r", ct.c_ushort * 3), ("text", ct.c_wchar_p), ("more", ct.c_void_p)]
+
+    class PROPERTYKEY(ct.Structure):
+        _fields_ = [("fmt", ct.c_ubyte * 16), ("pid", ct.c_uint32)]
+
+    def guid(text):
+        return (ct.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+    def call(obj, index, *args):
+        """Method `index` of a COM object; args are (type, value). Raises OSError if it fails."""
+        vt = ct.cast(ct.cast(obj, ct.POINTER(ct.c_void_p))[0], ct.POINTER(ct.c_void_p))
+        return ct.WINFUNCTYPE(ct.HRESULT, ct.c_void_p, *[a[0] for a in args])(vt[index])(obj, *[a[1] for a in args])
+
+    def get(obj, index, *args):
+        """The same for a method whose last argument hands back an object."""
+        out = ct.c_void_p()
+        call(obj, index, *args, (ct.c_void_p, ct.byref(out)))
+        held.append(out)
+        return out
+
+    def create(clsid, iid):
+        out = ct.c_void_p()
+        ole.CoCreateInstance(guid(clsid), None, 1, guid(iid), ct.byref(out))
+        held.append(out)
+        return out
+
+    TEXT, IID_ARRAY = ct.c_wchar_p, "92CA9DCD-5622-4BBA-A805-5E9F541BD8C9"               # IObjectArray
+    IID_LINK = "000214F9-0000-0000-C000-000000000046"                                    # IShellLinkW
+    title = PROPERTYKEY(guid("F29F85E0-4FF9-1068-AB91-08002B27B3D9"), 2)                 # PKEY_Title
+    system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    ole.CoInitializeEx(None, 2)
+    try:
+        jumps = create("77F10CF0-3DB5-4966-B520-B7C54FD35ED6", "6332DEBF-87B5-4670-90C0-5E57B408A49E")
+        call(jumps, 3, (TEXT, app_id))                                                   # SetAppID
+        slots = ct.c_uint()
+        gone = get(jumps, 4, (ct.c_void_p, ct.byref(slots)), (ct.c_void_p, guid(IID_ARRAY)))   # BeginList
+        n, removed = ct.c_uint(), []
+        call(gone, 3, (ct.c_void_p, ct.byref(n)))
+        for i in range(n.value):
+            link, buf = get(gone, 4, (ct.c_uint, i), (ct.c_void_p, guid(IID_LINK))), ct.create_unicode_buffer(2048)
+            call(link, 10, (ct.c_void_p, buf), (ct.c_int, 2048))                         # GetArguments
+            m = re.search(r'"([^"]*)"$', buf.value)
+            if m:
+                removed.append(m[1])
+        entries = jump_list_entries(folders, removed, min(slots.value or 10, 10))
+        if entries:
+            coll = create("2D3468C1-36A7-43B6-AC24-D3F02FD9607A", "5632B1A4-E38A-400A-928A-D4CD63230295")
+            for name, path, args in entries:
+                link = create("00021401-0000-0000-C000-000000000046", IID_LINK)
+                call(link, 20, (TEXT, self_command([])[0]))                              # SetPath
+                call(link, 11, (TEXT, args))                                             # SetArguments
+                call(link, 7, (TEXT, shown_path(path)[:259]))                            # the tooltip
+                icon = ("imageres.dll", 3) if not is_root(path) else ("shell32.dll", 9 if is_network_path(path) else 8)
+                call(link, 17, (TEXT, os.path.join(system, icon[0])), (ct.c_int, icon[1]))
+                props = get(link, 0, (ct.c_void_p, guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")))   # IPropertyStore
+                value = PROPVARIANT(vt=31, text=name)                                    # VT_LPWSTR
+                call(props, 6, (ct.c_void_p, ct.byref(title)), (ct.c_void_p, ct.byref(value)))
+                call(props, 7)
+                call(coll, 5, (ct.c_void_p, link))
+            try:
+                call(jumps, 5, (TEXT, "Recent"), (ct.c_void_p, get(coll, 0, (ct.c_void_p, guid(IID_ARRAY)))))
+            except OSError as ex:
+                # Windows is set not to show recently opened items: then Harbour shows none either
+                if ex.winerror != -2147024891:                                           # E_ACCESSDENIED
+                    raise
+        call(jumps, 8)                                                                   # CommitList
+        return removed
+    finally:
+        for obj in reversed(held):
+            if obj.value:
+                vt = ct.cast(ct.cast(obj, ct.POINTER(ct.c_void_p))[0], ct.POINTER(ct.c_void_p))
+                ct.WINFUNCTYPE(ct.c_ulong, ct.c_void_p)(vt[2])(obj)                      # Release
+        ole.CoUninitialize()
+
+
+def kde_remember_folder(path):
+    """Tell Plasma that Harbour opened this folder, as Dolphin does: its panel then lists it under
+    "Recent Places" when Harbour's icon is right-clicked. PySide can't send a uint, so gdbus does."""
+    tool = shutil.which("gdbus")
+    if tool and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":"):
+        QProcess.startDetached(tool, ["call", "--session", "--dest", "org.kde.ActivityManager",
+                                      "--object-path", "/ActivityManager/Resources", "--method",
+                                      "org.kde.ActivityManager.Resources.RegisterResourceEvent",
+                                      APP_ID, "0", path, "0"])
+
+
 def win_class(hwnd):
     import ctypes
     from ctypes import wintypes
@@ -5533,6 +5654,7 @@ class Backend(QObject):
     _kioDone = Signal(int, str)
     _conflictQ = Signal(object)
     _sizeDone = Signal(str, str)
+    _jumpRemoved = Signal(list)
     _updResult = Signal(object)
     _updProgress = Signal(float)
     _netBatch = Signal(int, object)
@@ -5549,6 +5671,10 @@ class Backend(QObject):
         self._dirty = set()
         self._save_timer = QTimer(singleShot=True, interval=500)
         self._save_timer.timeout.connect(self._save_state)
+        # a moment later, so folders only passed through on the way don't each update the taskbar
+        self._recent_timer = QTimer(singleShot=True, interval=1500)
+        self._recent_timer.timeout.connect(self._show_recent_on_taskbar)
+        self._jumpRemoved.connect(self._forget_recent)
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         self._state_watcher = QFileSystemWatcher([str(CONFIG_DIR)])
         self._state_sync_timer = QTimer(singleShot=True, interval=250)
@@ -6123,6 +6249,7 @@ class Backend(QObject):
                 rd = [p for p in self.state["recentDirs"] if p != loc]
                 self.state["recentDirs"] = ([loc] + rd)[:30]
                 self._dirty.add("rd:")
+                self._recent_timer.start()
             self._save_timer.start()
         self._search_query = ""
         self._search_gen += 1
@@ -8102,6 +8229,34 @@ class Backend(QObject):
         self.busyChanged.emit()
         if not self._jobs and self._quit_when_idle:
             QTimer.singleShot(300, self.quitApp)
+
+    # ---- recent folders in the menu of Harbour's taskbar icon
+    _jump_lock = threading.Lock()
+
+    def _show_recent_on_taskbar(self):
+        if "--selftest" in sys.argv:             # never touch the real list from the self-test
+            return
+        if IS_WIN:
+            threading.Thread(target=self._jump_list_worker, args=(list(self.state["recentDirs"]),),
+                             name="jump-list", daemon=True).start()
+        elif self.state["recentDirs"]:
+            kde_remember_folder(self.state["recentDirs"][0])
+
+    def _jump_list_worker(self, folders):
+        try:
+            with Backend._jump_lock:
+                removed = win_update_jump_list(folders)
+            if removed:
+                self._jumpRemoved.emit(removed)
+        except Exception as ex:
+            print("harbour: recent folders on the taskbar:", ex, file=sys.stderr)
+
+    def _forget_recent(self, paths):
+        """Taken off the list on the taskbar: forgotten until they are opened again."""
+        self._sync_state()
+        self.state["recentDirs"] = [p for p in self.state["recentDirs"] if p not in paths]
+        self._dirty.add("rd:")
+        self._save_timer.start()
 
     def _kio_url(self, path):
         """Network folders are browsed through kio-fuse; give KDE the real smb:// / sftp:// address."""
@@ -10899,6 +11054,67 @@ def run_selftest(app, engine, backend):
                 check(sorted(left) == (sorted(names) if answer == Qt.Key.Key_Escape else []),
                       f"after {answer} on a network share: {left}")
 
+        def check_recent_on_taskbar():
+            fa, inner = np(os.path.join(tmp, "Folder A")), np(os.path.join(tmp, "Folder A", "inner"))
+            twin = np(os.path.join(tmp, "Twin", "inner"))
+            os.makedirs(twin)
+            root_dir = np(os.path.splitdrive(tmp)[0]) or "/"
+            got = jump_list_entries([fa, inner, tmp + "/not there", twin, root_dir])
+            check([e[1] for e in got] == [fa, inner, twin, root_dir], f"listed {got}")
+            check([e[0] for e in got] == ["Folder A", "inner (Folder A)", "inner (Twin)", shown_path(root_dir)], f"named {got}")
+            check([e[1] for e in jump_list_entries([fa, inner, twin], [fa], 1)] == [inner], "removed or too many listed")
+            before = list(backend.state["recentDirs"])
+            backend.state["recentDirs"] = [fa, inner]
+            backend._forget_recent([fa])
+            check(backend.state["recentDirs"] == [inner], "a folder taken off the list is still remembered")
+            backend.state["recentDirs"] = before
+            if not IS_WIN:
+                return
+            import ctypes
+            from ctypes import wintypes
+            split = ctypes.windll.shell32.CommandLineToArgvW
+            split.argtypes, split.restype = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)], ctypes.POINTER(wintypes.LPWSTR)
+            for _name, path, args in got:             # each path must reach the Harbour it starts whole
+                n = ctypes.c_int()
+                argv = split("harbour.exe " + args, ctypes.byref(n))
+                check(argv[n.value - 1] == path, f"{path} arrives as {argv[n.value - 1]}")
+            # the real thing, under a name of its own so the user's list isn't touched
+            app_id = f"flesheatingbug.harbour.selftest{os.getpid()}"
+            jumps = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Recent", "CustomDestinations")
+
+            def files():
+                return {f: os.path.getmtime(os.path.join(jumps, f)) for f in os.listdir(jumps)} if os.path.isdir(jumps) else {}
+            old = files()
+            done = []
+
+            def work(folders):
+                try:
+                    done.append(win_update_jump_list(folders, app_id))
+                except Exception as ex:
+                    done.append(ex)
+
+            def update(folders):
+                done.clear()
+                threading.Thread(target=work, args=(folders,), daemon=True).start()
+                for _ in range(500):
+                    if done:
+                        break
+                    spin(20)
+                check(done == [[]], f"the taskbar list wasn't taken: {done}")
+            update([fa, inner, twin, root_dir])
+            new = [f for f in files() if f not in old]
+            check(len(new) == 1, f"Windows kept no list: {new}")
+            path = os.path.join(jumps, new[0])
+            try:
+                data = open(path, "rb").read()
+                for text in ("Recent", "Folder A", "inner (Twin)", f'"{twin}"'):
+                    check(text.encode("utf-16-le") in data, f"{text} isn't in the taskbar list")
+                update([inner])
+                data = open(path, "rb").read()
+                check("inner".encode("utf-16-le") in data and "Twin".encode("utf-16-le") not in data, "the list wasn't replaced")
+            finally:
+                os.remove(path)
+
         def check_network_delete():
             if not IS_WIN:
                 # stands in for an SMB folder opened from Network: KDE mounts those at such a path
@@ -12166,6 +12382,7 @@ def run_selftest(app, engine, backend):
             ("empty a Trash on another drive", check_other_drive_trash),
             ("stay ready and Win+E", check_resident),
             ("merge shortcut on the desktop and in File Explorer", check_merge_outside),
+            ("recent folders on the taskbar icon", check_recent_on_taskbar),
             ("delete on a network share", check_network_delete),
             ("delete a folder that is open", check_delete_open_folder),
             ("drop from another app (Outlook-style)", check_virtual_drop),
@@ -12597,7 +12814,7 @@ def main():
         app = QApplication(sys.argv)
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("flesheatingbug.harbour")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
         except Exception:
             pass
     else:
