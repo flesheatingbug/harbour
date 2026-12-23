@@ -34,7 +34,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QFileInfo,
                             QModelIndex, QObject, QProcess, QStorageInfo, Qt,
                             QTimer, QUrl, Property, Signal, Slot)
 from PySide6.QtCore import QFile, QProcessEnvironment
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImageIOHandler, QImageReader, QWindow
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QIcon, QImage, QImageIOHandler, QImageReader, QWindow
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import (QQuickAsyncImageProvider, QQuickImageProvider, QQuickImageResponse,
@@ -585,15 +585,34 @@ def action_tree(actions):
             (own if a.get("custom") else loose).append(leaf)
             continue
         level = menus
-        for name in trail:
+        pics = a.get("menuIcons")             # what Windows shows at each submenu, else the app's icon
+        for depth, name in enumerate(trail):
             node = next((n for n in level if "items" in n and n["name"].lower() == name.lower()), None)
             if node is None:
-                node = {"name": name, "icon": a.get("appIcon") or a.get("icon", ""), "items": []}
+                node = {"name": name, "items": [],
+                        "icon": (pics + [""] * len(trail))[depth] if pics is not None else a.get("appIcon") or a.get("icon", "")}
                 level.append(node)
             level = node["items"]
         level.append(leaf)
     menus.sort(key=lambda n: (n["name"] == "Windows", n["name"].lower()))
+    for n in menus:
+        n["id"] = "menu:" + n["name"]         # a whole submenu can be in the main menu too
     return own + menus + loose
+
+
+def tree_leaves(nodes):
+    for n in nodes:
+        if "items" in n:
+            yield from tree_leaves(n["items"])
+        else:
+            yield n
+
+
+def split_action_tree(actions, pinned):
+    """(the whole submenus that are in the main menu, what is left for More Options)."""
+    main = [n for n in action_tree(actions) if "items" in n and n["id"] in pinned]
+    moved = {a["id"] for a in tree_leaves(main)}
+    return main, action_tree([a for a in actions if a["id"] not in moved and not a.get("pinned")])
 
 
 _SM_CACHE = {"key": None, "items": []}
@@ -830,13 +849,156 @@ _WIN_MENU_OWN_VERBS = {"copyaspath", "link", "properties", "previousversions", "
                        "windows.modernshare", "windows.share"}
 
 
+class WinFolderSite:
+    """Tells a menu extension which folder it was opened in, as Explorer's window does: a COM object with
+    IServiceProvider and IFolderView::GetFolder. New+ (PowerToys) makes nothing without it."""
+    _alive = {}                                # COM pointer -> site, for as long as someone holds a reference
+
+    def __init__(self, folder):
+        import ctypes as ct
+        self.folder, self.refs = folder, 1
+        P, HR = ct.c_void_p, ct.c_long
+        ole, shell = ct.windll.ole32, ct.windll.shell32
+        E_NOINTERFACE, E_NOTIMPL = ct.c_long(0x80004002).value, ct.c_long(0x80004001).value
+
+        def iid(ptr):
+            return ct.string_at(ptr, 16)
+
+        def raw(text):
+            buf = ct.create_string_buffer(16)
+            ole.CLSIDFromString(ct.c_wchar_p(text), buf)
+            return buf.raw
+        unknown, provider, view = (raw("{00000000-0000-0000-C000-000000000046}"), raw("{6D5140C1-7436-11CE-8034-00AA006009FA}"),
+                                   raw("{CDE725B0-CCC9-4519-917E-325D72FAB4CE}"))
+
+        def query(_this, riid, out):
+            want = iid(riid)
+            at = 0 if want in (unknown, provider) else 1 if want == view else None
+            ct.cast(out, ct.POINTER(P))[0] = None if at is None else self.ptr(at)
+            if at is None:
+                return E_NOINTERFACE
+            self.refs += 1
+            return 0
+
+        def add(_this):
+            self.refs += 1
+            return self.refs
+
+        def release(_this):
+            self.refs -= 1
+            if self.refs <= 0:
+                WinFolderSite._alive.pop(self.ptr(0), None)
+            return max(0, self.refs)
+
+        def service(_this, _sid, riid, out):
+            return query(_this, riid, out)
+
+        def get_folder(_this, riid, out):
+            pidl = P()
+            hr = shell.SHParseDisplayName(ct.c_wchar_p(self.folder.replace("/", "\\")), None, ct.byref(pidl), 0, None)
+            if hr == 0:
+                shell.SHBindToObject.argtypes = [P, P, P, P, P]
+                hr = shell.SHBindToObject(None, pidl, None, riid, out)
+                ole.CoTaskMemFree(pidl)
+            return hr
+
+        def fn(res, f, *args):
+            return ct.WINFUNCTYPE(res, P, *args)(f)
+        base = [fn(HR, query, P, P), fn(ct.c_ulong, add), fn(ct.c_ulong, release)]
+        no = lambda *args: fn(HR, lambda *_a: E_NOTIMPL, *args)
+        I = ct.c_int
+        # IFolderView: Get/SetCurrentViewMode, GetFolder, Item, ItemCount, Items, GetSelectionMarkedItem, GetFocusedItem,
+        # GetItemPosition, GetSpacing, GetDefaultSpacing, GetAutoArrange, SelectItem, SelectAndPositionItems
+        self._methods = (base + [fn(HR, service, P, P, P)],
+                         base + [no(P), no(ct.c_uint), fn(HR, get_folder, P, P), no(I, P), no(ct.c_uint, P),
+                                 no(ct.c_uint, P, P), no(P), no(P), no(P, P), no(P), no(P), no(), no(I, ct.c_ulong),
+                                 no(ct.c_uint, P, P, ct.c_ulong)])
+        self._tables = [(P * len(m))(*[ct.cast(f, P).value for f in m]) for m in self._methods]
+        self._objects = (P * 2)(*[ct.addressof(t) for t in self._tables])
+        WinFolderSite._alive[self.ptr(0)] = self
+
+    def ptr(self, which=0):
+        import ctypes as ct
+        return ct.addressof(self._objects) + which * ct.sizeof(ct.c_void_p)
+
+    def release(self):
+        """Lets go of Harbour's own reference."""
+        self.refs -= 1
+        if self.refs <= 0:
+            WinFolderSite._alive.pop(self.ptr(0), None)
+
+
+_PACKAGED_VERBS = {"at": -1e9, "ids": [], "names": {}}        # names: submenu -> class id, None if no package has it
+
+
+def win_packaged_verbs():
+    """Class ids of the right-click commands in installed app packages (New+, NanaZip, Terminal ...)."""
+    if time.monotonic() - _PACKAGED_VERBS["at"] < 120:
+        return _PACKAGED_VERBS["ids"]
+    import winreg
+    ids = []
+    apps = os.path.join(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", "C:\\Program Files"), "WindowsApps")
+
+    def add(c):
+        if c.strip("{}").upper() not in ids:
+            ids.append(c.strip("{}").upper())
+
+    def classes(package):
+        """Without a readable manifest: the package's classes that are a DLL (never one that starts a program)."""
+        key = r"Software\Classes\PackagedCom\Package" + "\\" + package + r"\Class"
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, key) as k:
+                    for j in range(winreg.QueryInfoKey(k)[0]):
+                        c = winreg.EnumKey(k, j)
+                        with winreg.OpenKey(k, c) as ck:
+                            try:
+                                winreg.QueryValueEx(ck, "DllPath")
+                            except OSError:
+                                continue
+                        add(c)
+            except OSError:
+                pass
+    base = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                package = winreg.EnumKey(root, i)
+                try:
+                    with winreg.OpenKey(root, package) as k:
+                        folder = winreg.QueryValueEx(k, "PackageRootFolder")[0]
+                except OSError:
+                    continue
+                text = None
+                # PowerToys keeps its files elsewhere, with only the manifest in WindowsApps
+                for place in (folder, os.path.join(apps, package)):
+                    try:
+                        with open(os.path.join(place, "AppxManifest.xml"), encoding="utf-8-sig", errors="replace") as f:
+                            text = f.read()
+                        break
+                    except OSError:
+                        pass
+                if text is None:
+                    classes(package)
+                    continue
+                for part in re.findall(r"<[\w:]*FileExplorerContextMenus\b.*?</[\w:]*FileExplorerContextMenus>", text, re.S):
+                    for c in re.findall(r"""\bClsid\s*=\s*["']\{?([0-9A-Fa-f-]{36})""", part):
+                        add(c)
+    except OSError:
+        pass
+    _PACKAGED_VERBS.update(at=time.monotonic(), ids=ids, names={})
+    return ids
+
+
 class WinShellMenu:
     """The real Windows right-click menu for some items (IContextMenu, the one Explorer shows under
     "Show more options"): shell extensions like 7-Zip, Send to, Open with, Copy as path, Give access to,
     OneDrive ... Read into a flat list for More Options and run by name. Main (OLE) thread only."""
 
-    def __init__(self, paths, hwnd=0):
+    def __init__(self, paths, hwnd=0, folder=""):
+        """folder: the folder that is open, where extensions that make files put them."""
         self._setup(hwnd)
+        self.folder = folder or os.path.dirname(paths[0])
         try:
             self._after_setup(self._ui_object(paths, "{000214E4-0000-0000-C000-000000000046}"))   # IContextMenu
         except Exception:
@@ -916,6 +1078,12 @@ class WinShellMenu:
                           (ctypes.c_void_p, ctypes.byref(self.cm2))) == 0 and self.cm2.value:
                 self.cm2_ver = ver
                 break
+        self.owner = ctypes.c_void_p()           # IObjectWithSite
+        if self._call(cm, 0, ctypes.c_long, (ctypes.c_void_p, ctypes.byref(guid("{FC4801A3-2BA9-11CF-A229-00AA003D7352}"))),
+                      (ctypes.c_void_p, ctypes.byref(self.owner))) == 0 and self.owner.value:
+            site = WinFolderSite(self.folder)
+            self._call(self.owner, 3, ctypes.c_long, (ctypes.c_void_p, site.ptr()))       # SetSite takes its own reference
+            site.release()
         self.hmenu = self.user.CreatePopupMenu()
         # CMF_EXTENDEDVERBS: everything, also what Shift+right-click adds
         hr = self._call(cm, 3, ctypes.c_long, (wt.HMENU, self.hmenu), (wt.UINT, 0), (wt.UINT, 1), (wt.UINT, 0x7FFF),
@@ -945,11 +1113,162 @@ class WinShellMenu:
 
     def items(self):
         """[(label path, command id)] for everything in the menu, submenus opened and flattened.
-        self.verbs then has the verb of each command id."""
+        self.verbs then has the verb of each command id, self.icons the pictures by command id or label path."""
         out = []
         self.verbs = {}
+        self.icons = {}
+        self._drop_commands()
         self._walk(self.hmenu, [], out, 0)
         return out
+
+    # Windows puts at most 16 entries of an app's submenu in this menu; Explorer's own (Windows 11) menu has them
+    # all. So a submenu that is full is read again from the app itself (IExplorerCommand).
+    MOST = 16
+
+    def _drop_commands(self):
+        for c in getattr(self, "commands", {}).values():
+            self._call(c, 2, self.ct.c_ulong)
+        self.commands = {}                       # our own ids, below 0 -> IExplorerCommand
+
+    def _query(self, obj, iid):
+        out = self.ct.c_void_p()
+        hr = self._call(obj, 0, self.ct.c_long, (self.ct.c_void_p, self.ct.byref(self._guid(iid))),
+                        (self.ct.c_void_p, self.ct.byref(out)))
+        return out if hr == 0 and out.value else None
+
+    def _command_text(self, cmd, index):
+        """GetTitle (3) or GetIcon (4) of a command."""
+        ct = self.ct
+        p = ct.c_void_p()
+        if self._call(cmd, index, ct.c_long, (ct.c_void_p, self._selection()), (ct.c_void_p, ct.byref(p))) != 0 or not p.value:
+            return ""
+        text = ct.wstring_at(p.value)
+        ct.windll.ole32.CoTaskMemFree(p)
+        return text
+
+    def _selection(self):
+        """The items as an IShellItemArray."""
+        if getattr(self, "_items", None) is None:
+            ct = self.ct
+            self._items = ct.c_void_p()
+            arr = (ct.c_void_p * len(self._pidls))(*[p.value for p in self._pidls])
+            ct.windll.shell32.SHCreateShellItemArrayFromIDLists(len(arr), arr, ct.byref(self._items))
+        return self._items
+
+    def _app_command(self, name):
+        """The IExplorerCommand of the app whose submenu has this name, or None."""
+        ct = self.ct
+        ids, known = win_packaged_verbs(), _PACKAGED_VERBS["names"]
+        if name in known:
+            ids = [known[name]] if known[name] else []
+        known.setdefault(name, None)
+        for clsid in ids:
+            cmd = ct.c_void_p()
+            # CLSCTX_ALL: packaged commands run in a process of their own
+            if ct.windll.ole32.CoCreateInstance(ct.byref(self._guid("{" + clsid + "}")), None, 0x17,
+                                                ct.byref(self._guid("{A08CE4D0-FA25-44AB-B57C-C7B1C323E0B9}")), ct.byref(cmd)) != 0:
+                continue
+            if self._clean(self._command_text(cmd, 3)) == name:
+                known[name] = clsid
+                owner = self._query(cmd, "{FC4801A3-2BA9-11CF-A229-00AA003D7352}")       # IObjectWithSite
+                if owner:
+                    site = WinFolderSite(self.folder)
+                    self._call(owner, 3, ct.c_long, (ct.c_void_p, site.ptr()))
+                    site.release()
+                    self._call(owner, 2, ct.c_ulong)
+                return cmd
+            self._call(cmd, 2, ct.c_ulong)
+        return None
+
+    def _command_entries(self, cmd, trail, out, depth=0):
+        """Adds everything in a command's submenu to out, like _walk."""
+        ct = self.ct
+        enum = ct.c_void_p()
+        if self._call(cmd, 10, ct.c_long, (ct.c_void_p, ct.byref(enum))) != 0 or not enum.value:
+            return
+        while True:
+            sub, n = ct.c_void_p(), ct.c_ulong()
+            self._call(enum, 3, ct.c_long, (ct.c_ulong, 1), (ct.c_void_p, ct.byref(sub)), (ct.c_void_p, ct.byref(n)))
+            if not n.value or not sub.value:
+                break
+            flags, state = ct.c_uint(), ct.c_uint()
+            self._call(sub, 9, ct.c_long, (ct.c_void_p, ct.byref(flags)))
+            name = ""
+            if not flags.value & 0x8:                          # ECF_ISSEPARATOR
+                self._call(sub, 7, ct.c_long, (ct.c_void_p, self._selection()), (ct.c_int, 1), (ct.c_void_p, ct.byref(state)))
+                name = self._clean(self._command_text(sub, 3))
+            if not name or state.value & 0x3:                  # greyed out or hidden
+                self._call(sub, 2, ct.c_ulong)
+                continue
+            icon = self._icon_picture(self._command_text(sub, 4))
+            if flags.value & 0x1 and depth < 3:                # ECF_HASSUBCOMMANDS
+                self.icons[tuple(trail + [name])] = icon
+                self._command_entries(sub, trail + [name], out, depth + 1)
+                self._call(sub, 2, ct.c_ulong)
+                continue
+            cid = -1 - len(self.commands)
+            self.commands[cid], self.verbs[cid], self.icons[cid] = sub, "", icon
+            out.append((trail + [name], cid))
+        self._call(enum, 2, ct.c_ulong)
+
+    _icon_cache = {}
+
+    def _icon_picture(self, place):
+        """A picture from "C:\\path\\app.exe,-3" (or an .ico file), as _picture gives it."""
+        if not place:
+            return ""
+        if place in self._icon_cache:
+            return self._icon_cache[place]
+        ct = self.ct
+        m = re.match(r"^(.*?)(?:,\s*(-?\d+))?$", place.strip())
+        path, index = os.path.expandvars(m.group(1).strip('" ')), int(m.group(2) or 0)
+        data = ""
+        h = ct.c_void_p()
+        if ct.windll.shell32.SHDefExtractIconW(ct.c_wchar_p(path), index, 0, ct.byref(h), None, 32) == 0 and h.value:
+            data = self._png(QImage.fromHICON(h.value))
+            ct.windll.user32.DestroyIcon(h)
+        self._icon_cache[place] = data
+        return data
+
+    @staticmethod
+    def _png(img):
+        if img.isNull():
+            return ""
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        return "data:image/png;base64," + bytes(data.toBase64()).decode("ascii")
+
+    @staticmethod
+    def _picture(hbitmap):
+        """A menu picture as a data: address for the menu, "" if there is none."""
+        if not hbitmap or hbitmap <= 11 or hbitmap == 2 ** 64 - 1:      # HBMMENU_...: drawn by Windows itself
+            return ""
+        try:
+            import ctypes as ct                  # by hand: QImage.fromHBITMAP loses the see-through parts
+            gdi, user, P = ct.WinDLL("gdi32"), ct.WinDLL("user32"), ct.c_void_p
+            gdi.GetObjectW.argtypes = [P, ct.c_int, P]
+            gdi.GetDIBits.argtypes = [P, P, ct.c_uint, ct.c_uint, P, P, ct.c_uint]
+            user.GetDC.restype, user.GetDC.argtypes, user.ReleaseDC.argtypes = P, [P], [P, P]
+            bm = (ct.c_int32 * 8)()              # BITMAP: type, width, height, ...
+            if not gdi.GetObjectW(hbitmap, ct.sizeof(bm), bm) or not 0 < bm[1] <= 256 or not 0 < abs(bm[2]) <= 256:
+                return ""
+            w, h = bm[1], abs(bm[2])
+            info = (ct.c_uint32 * 16)(40, w, 2 ** 32 - h, 1 | 32 << 16)          # top-down, 32 bits a pixel
+            bits = ct.create_string_buffer(w * h * 4)
+            dc = user.GetDC(None)
+            got = gdi.GetDIBits(dc, hbitmap, 0, h, bits, info, 0)
+            user.ReleaseDC(None, dc)
+            if not got:
+                return ""
+            see_through = any(bits.raw[3::4])
+            kind = QImage.Format.Format_ARGB32_Premultiplied if see_through else QImage.Format.Format_RGB32
+            return WinShellMenu._png(QImage(bits.raw, w, h, w * 4, kind).copy())
+        except Exception as ex:
+            print(f"menu picture: {ex}", file=sys.stderr)
+            return ""
 
     def _walk(self, hmenu, trail, out, depth):
         ct, wt = self.ct, self.wt
@@ -964,7 +1283,7 @@ class WinShellMenu:
             buf = ct.create_unicode_buffer(512)
             mi = MII()
             mi.cbSize = ct.sizeof(MII)
-            mi.fMask = 0x1 | 0x2 | 0x4 | 0x40 | 0x100      # STATE | ID | SUBMENU | STRING | FTYPE
+            mi.fMask = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x100      # STATE | ID | SUBMENU | STRING | BITMAP | FTYPE
             mi.dwTypeData = ct.cast(buf, wt.LPWSTR)
             mi.cch = 511
             if not self.user.GetMenuItemInfoW(hmenu, i, True, ct.byref(mi)):
@@ -977,6 +1296,7 @@ class WinShellMenu:
             if mi.hSubMenu:
                 if depth > 3:
                     continue
+                self.icons[tuple(trail + [name])] = self._picture(mi.hbmpItem)
                 if self.cm2_ver:                               # let the extension fill it in (WM_INITMENUPOPUP)
                     try:
                         if self.cm2_ver == 3:
@@ -988,7 +1308,11 @@ class WinShellMenu:
                                        (ct.c_ssize_t, i))
                     except Exception:
                         pass
-                self._walk(mi.hSubMenu, trail + [name], out, depth + 1)
+                part = []
+                self._walk(mi.hSubMenu, trail + [name], part, depth + 1)
+                if depth == 0 and self.user.GetMenuItemCount(mi.hSubMenu) >= self.MOST:
+                    part = self._whole_submenu(name, part)
+                out += part
                 continue
             if not (1 <= mi.wID <= 0x7FFF):
                 continue
@@ -998,10 +1322,30 @@ class WinShellMenu:
             if verb == "properties" and not trail:
                 name = "Windows Properties"
             self.verbs[mi.wID] = verb
+            self.icons[mi.wID] = self._picture(mi.hbmpItem)
             out.append((trail + [name], mi.wID))
+
+    def _whole_submenu(self, name, part):
+        """A full submenu's entries from the app itself; the ones Windows gave if that doesn't work or has no more."""
+        cmd, whole = None, []
+        try:
+            cmd = self._app_command(name)
+            if cmd is not None:
+                self._command_entries(cmd, [name], whole)
+        except Exception as ex:
+            print(f"Windows menu, {name}: {ex}", file=sys.stderr)
+        finally:
+            if cmd is not None:
+                self._call(cmd, 2, self.ct.c_ulong)
+        return whole if len(whole) > len(part) else part
 
     def invoke(self, cmd_id, folder):
         ct, wt = self.ct, self.wt
+        if cmd_id < 0:
+            hr = self._call(self.commands[cmd_id], 8, ct.c_long, (ct.c_void_p, self._selection()), (ct.c_void_p, None))
+            if hr < 0 and (hr & 0xFFFFFFFF) != 0x800704C7:
+                raise OSError(f"the app couldn't run it ({hr & 0xFFFFFFFF:#x})")
+            return
 
         class CMICEX(ct.Structure):
             _fields_ = [("cbSize", wt.DWORD), ("fMask", wt.DWORD), ("hwnd", wt.HWND), ("lpVerb", ct.c_void_p),
@@ -1035,14 +1379,21 @@ class WinShellMenu:
         try:
             if self.hmenu:
                 self.user.DestroyMenu(self.hmenu)
-            for o in (getattr(self, "cm2", None), self.cm):
+            self._drop_commands()
+            if getattr(self, "_items", None) is not None and self._items.value:
+                self._call(self._items, 2, ct.c_ulong)
+            self._items = None
+            owner = getattr(self, "owner", None)
+            if owner is not None and owner.value:
+                self._call(owner, 3, ct.c_long, (ct.c_void_p, None))
+            for o in (owner, getattr(self, "cm2", None), self.cm):
                 if o is not None and o.value:
                     self._call(o, 2, ct.c_ulong)
             for p in self._pidls:
                 ct.windll.ole32.CoTaskMemFree(p)
         except Exception:
             pass
-        self.hmenu, self.cm, self._pidls = None, None, []
+        self.hmenu, self.cm, self.cm2, self.owner, self._pidls = None, None, None, None, []
 
 
 class WinShellDrag(WinShellMenu):
@@ -9189,7 +9540,8 @@ class Backend(QObject):
         if not paths or len({os.path.normcase(os.path.dirname(os.path.abspath(p))) for p in paths}) != 1:
             return None
         try:
-            return WinShellMenu(paths, self._win_hwnd())
+            here = os.path.normcase(os.path.abspath(paths[0])) == os.path.normcase(os.path.abspath(self.location or "."))
+            return WinShellMenu(paths, self._win_hwnd(), paths[0] if here else "")
         except Exception as ex:
             print(f"Windows menu: {ex}", file=sys.stderr)
             return None
@@ -9204,16 +9556,16 @@ class Backend(QObject):
         if m is None:
             return None
         try:
-            out, seen = [], set()
+            out, seen = [], {}
             entries = m.items()
             by_verb = {v["verb"]: v["app"] for v in win_shell_verbs(paths[0], os.path.isdir(paths[0]))}
             for trail, cid in entries:
                 label = " › ".join(trail)
-                if label in seen:
-                    continue
-                seen.add(label)
+                # entries can share a name (New+ templates that only differ in their type): each has its own id
+                nth = seen[label] = seen.get(label, 0) + 1
                 verb = m.verbs.get(cid, "")
-                out.append({"id": "shell:" + label, "name": trail[-1], "group": " › ".join(trail[:-1]), "icon": "",
+                out.append({"id": "shell:" + label + (f"\t{nth}" if nth > 1 else ""), "name": trail[-1], "group": " › ".join(trail[:-1]), "icon": m.icons.get(cid, ""),
+                            "menuIcons": [m.icons.get(tuple(trail[:k]), "") for k in range(1, len(trail))],
                             "verb": verb, "app": "Windows" if verb in _WIN_MENU_OWN_VERBS else by_verb.get(verb, "")})
         except Exception as ex:
             print(f"Windows menu: {ex}", file=sys.stderr)
@@ -9228,7 +9580,9 @@ class Backend(QObject):
         if m is None:
             self.errorMessage.emit("Windows couldn't make a menu for these items")
             return
-        cid = next((c for t, c in m.items() if " › ".join(t) == label), None)
+        label, _, nth = label.partition("\t")
+        same = [c for t, c in m.items() if " › ".join(t) == label]
+        cid = same[int(nth or 1) - 1] if len(same) >= int(nth or 1) else None
         if cid is None:
             m.close()
             self.errorMessage.emit("That option isn't in the Windows menu for these items any more")
@@ -9256,15 +9610,23 @@ class Backend(QObject):
             label = (a["group"] + " › " + a["name"]) if a.get("group") else a["name"]
             out.append({"id": a["id"], "name": label, "icon": a.get("icon", ""), "custom": False,
                         "label": a["name"], "group": a.get("group", ""), "app": a.get("app", ""),
-                        "appIcon": a.get("appIcon", ""), "verb": a.get("verb", "")})
+                        "appIcon": a.get("appIcon", ""), "verb": a.get("verb", ""), "menuIcons": a.get("menuIcons")})
         for a in out:
             a["pinned"] = a["id"] in pinned
         return out
 
-    @Slot("QVariantList", result="QVariantList")
-    def actionTree(self, actions):
-        """contextActions as menus and submenus, one per app (see action_tree)."""
-        return action_tree(actions.toVariant() if hasattr(actions, "toVariant") else list(actions))
+    @Slot("QVariantList", result="QVariantMap")
+    def actionMenus(self, actions):
+        """contextActions as menus with a submenu per app (see action_tree): "main" has the submenus that are in
+        the main menu, "more" what More Options shows, "all" everything, to choose from."""
+        actions = actions.toVariant() if hasattr(actions, "toVariant") else list(actions)
+        pinned = set(self.state["cfg"].get("ctxPinned", []))
+        main, more = split_action_tree(actions, pinned)
+        everything = action_tree(actions)
+        for n in everything:
+            if "items" in n:
+                n["pinned"] = n["id"] in pinned
+        return {"main": main, "more": more, "all": everything}
 
     @Slot(str, "QVariantList")
     def runContextAction(self, action_id, paths):
@@ -9379,22 +9741,54 @@ class Backend(QObject):
 
     @Slot(result="QVariantList")
     def installedActions(self):
-        """Every app action Harbour knows about, for Settings › Context Menu."""
+        """Every app action Harbour knows about, for Settings › Context Menu: a row per submenu (with "count"),
+        each followed by its entries (which have its name as "menu"), then the entries without one."""
         pinned = set(self.state["cfg"].get("ctxPinned", []))
-        if IS_WIN:
-            items = {}
-            for p, isdir in ((HOME + "/x.txt", False), (HOME, True)):
-                for v in win_shell_verbs(p, isdir):
-                    items.setdefault(v["id"], {"id": v["id"], "name": v["name"],
-                                               "where": "Folders" if isdir else "Files"})
-            out = list(items.values())
+        acts, where = {}, {}
+        hit = getattr(self, "_installed_cache", None)
+        if hit and time.monotonic() - hit[0] < 30:          # flipping a switch doesn't ask Windows again
+            acts, where = hit[1:]
+        elif IS_WIN:
+            sample = os.path.join(CONFIG_DIR, "sample.txt")
+            try:
+                if not os.path.exists(sample):
+                    open(sample, "w").close()
+            except OSError:
+                pass
+            for p, kind in ((np(sample), "files"), (np(HOME), "folders")):
+                for a in self._app_actions_for([p]):
+                    # the sample's own name is in some entries ("Add to sample.zip"): those only fit that file
+                    if "sample" in a["name"]:
+                        continue
+                    acts.setdefault(a["id"], a)
+                    where.setdefault(a["id"], []).append(kind)
+            self._installed_cache = (time.monotonic(), acts, where)
         else:
-            out = [{"id": it["id"], "name": (it["group"] + " › " + it["name"]) if it["group"] else it["name"],
-                    "where": ", ".join(m.split("/")[-1] for m in it["mimes"][:3]) + ("…" if len(it["mimes"]) > 3 else "")}
-                   for it in kde_service_menus()]
-        for a in out:
-            a["pinned"] = a["id"] in pinned
-        return sorted(out, key=lambda a: a["name"].lower())
+            for a in kde_service_menus():
+                acts[a["id"]] = a
+                where[a["id"]] = [m.split("/")[-1] for m in a["mimes"][:3]]
+                if len(a["mimes"]) > 3:
+                    where[a["id"]][-1] += "…"
+        out, loose = [], []
+        for n in action_tree(list(acts.values())):
+            if "items" not in n:
+                loose.append(self._settings_row(n, where, pinned, ""))
+                continue
+            leaves = list(tree_leaves(n["items"]))
+            out.append({"id": n["id"], "name": n["name"], "menu": "", "count": len(leaves), "where": "",
+                        "pinned": n["id"] in pinned})
+            out += [self._settings_row(a, where, pinned, n["name"]) for a in leaves]
+        # submenus in the main menu that the samples don't have (made for one kind of file): so they can be taken out
+        have = {a["id"] for a in out}
+        out += [{"id": i, "name": i[5:], "menu": "", "count": 0, "where": "some kinds of file", "pinned": True}
+                for i in sorted(pinned) if i.startswith("menu:") and i not in have]
+        return out + sorted(loose, key=lambda a: a["name"].lower())
+
+    @staticmethod
+    def _settings_row(a, where, pinned, menu):
+        inner = [t for t in (a.get("group") or "").split(" › ")[1:]]
+        return {"id": a["id"], "name": " › ".join(inner + [a["name"]]), "menu": menu, "count": 0,
+                "where": ", ".join(where.get(a["id"], [])), "pinned": a["id"] in pinned}
 
     def _get_win_default(self):
         return win_default_state()
@@ -10487,6 +10881,22 @@ def run_selftest(app, engine, backend):
                 got = QMetaObject.invokeMethod(more, "shape", Qt.ConnectionType.DirectConnection, Q_RETURN_ARG("QVariant"))
                 got = json.loads(got)
                 check(got[:len(want)] == json.loads(json.dumps(want)), f"{which} shows {got}")
+            old = list(backend.state["cfg"].get("ctxPinned", []))
+            try:                              # a whole submenu in the main menu, instead of in More Options
+                backend.setActionPinned("menu:7-Zip", True)
+                root.setProperty("ctxActions", [])        # (the same list again wouldn't count as a change)
+                root.setProperty("ctxActions", acts)
+                spin(200)
+                for which in ("moreOptions", "moreOptionsBg"):
+                    got = json.loads(QMetaObject.invokeMethod(root.findChild(_QO, which), "shape",
+                                                              Qt.ConnectionType.DirectConnection, Q_RETURN_ARG("QVariant")))
+                    check(got[1][0] == "Git", f"7-Zip is still in {which}: {got}")
+                for which in ("itemMenu", "bgMenu"):
+                    menu = root.findChild(_QO, which)
+                    subs = [m for m in menu.findChildren(_QO) if m.property("pinnedMenu") is True and m.property("title") == "7-Zip"]
+                    check(len(subs) == 1, f"7-Zip isn't in {which}: {len(subs)}")
+            finally:
+                backend.setCfg("ctxPinned", old)
             root.setProperty("ctxActions", before)
             spin(100)
 
@@ -10520,6 +10930,39 @@ def run_selftest(app, engine, backend):
             d.close()
             check(backend.shellDrags, "file drags don't use Explorer's data object")
             print("Photos is the default for .jpg: " + str(win_default_appid(".jpg") == PHOTOS_APPID), file=sys.stderr)
+            print(f"Windows menu pictures: {sum(1 for a in shell if a['icon'])}", file=sys.stderr)
+            import ctypes
+            dot = (ctypes.c_uint32 * 4)(0, 0xFF0000FF, 0x80000080, 0)
+            ctypes.windll.gdi32.CreateBitmap.restype = ctypes.c_void_p
+            bmp = ctypes.windll.gdi32.CreateBitmap(2, 2, 1, 32, dot)
+            img = QImage.fromData(base64.b64decode(WinShellMenu._picture(bmp).split(",")[-1]))
+            ctypes.windll.gdi32.DeleteObject(ctypes.c_void_p(bmp))
+            check([img.pixelColor(x, y).alpha() for y in (0, 1) for x in (0, 1)] == [0, 255, 128, 0], "menu pictures lose their see-through parts")
+            site = WinFolderSite(tmp)
+            check(site.ptr() in WinFolderSite._alive, "folder site isn't kept")
+            m = WinShellMenu([f], backend._win_hwnd(), np(tmp))
+            check(bool(m.owner and m.owner.value), "the Windows menu doesn't take a folder")
+            m.close()
+            site.release()
+            check(not WinFolderSite._alive, f"{len(WinFolderSite._alive)} folder sites left behind")
+            # New+ (PowerToys) lists templates without their type, so entries can share a name
+            m = backend._open_win_menu([f])
+            twins = [(["New+", "Letter"], 11), (["New+", "Letter"], 12), (["New+", "Notes"], 13)]
+            ran = []
+            m.items = lambda: twins
+            m.verbs, m.icons, m.invoke = {}, {}, lambda cid, folder: ran.append(cid)
+            opened, backend._open_win_menu = backend._open_win_menu, lambda paths: m
+            real_close, m.close = m.close, lambda: None
+            try:
+                backend._win_menu_cache = None
+                both = [a["id"] for a in backend.contextActions([f]) if a["label"] == "Letter"]
+                check(len(set(both)) == 2, f"two entries with one name: {both}")
+                for i in both:
+                    backend.runContextAction(i, [f])
+                check(ran == [11, 12], f"two entries with one name ran {ran}")
+            finally:
+                backend._open_win_menu, backend._win_menu_cache, backend._win_menu_last = opened, None, None
+                real_close()
             link = next((a for a in shell if a["name"] == "Create shortcut"), None)
             check(link is not None, "no Create shortcut in the Windows menu")
             if link:          # runs without any window: makes "notes.txt - Shortcut.lnk" beside it

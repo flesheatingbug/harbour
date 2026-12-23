@@ -56,8 +56,13 @@ ApplicationWindow {
     property var ctxActions: []
     property var ctxPaths: []
     readonly property var ctxMain: ctxActions.filter(a => a.pinned)
+    readonly property var ctxMenus: fm.actionMenus(ctxActions)
     function menuIndexOf(menu, item) {
         for (var i = 0; i < menu.count; i++) if (menu.itemAt(i) === item) return i
+        return menu.count
+    }
+    function menuPlace(menu, sub) {              // where a submenu is
+        for (var i = 0; i < menu.count; i++) if (menu.menuAt(i) === sub) return i
         return menu.count
     }
     readonly property bool menuRunnable: menuEntry.isDir !== true && menuPath !== "" && fm.isRunnable(menuPath)
@@ -2079,6 +2084,7 @@ ApplicationWindow {
 
     GMenu {
         id: itemMenu
+        objectName: "itemMenu"
         GMenuItem { glyph: Ic.folderOpen; text: win.menuPaths.length > 1 ? "Open " + win.menuPaths.length + " items" : "Open"; onTriggered: fm.openSelected() }
         GMenuItem {
             glyph: Ic.folderOpen
@@ -2123,7 +2129,7 @@ ApplicationWindow {
             onTriggered: fm.openTerminal(win.menuPath)
         }
         GMenuItem { glyph: Ic.folderOpen; text: "Show in Folder"; visible: !fm.isRealDir || fm.searchQuery !== ""; onTriggered: fm.showInFolder(win.menuPath) }
-        GSep { id: itemCtxAnchor; visible: win.ctxMain.length > 0 }
+        GSep { id: itemCtxAnchor; visible: win.ctxMain.length + win.ctxMenus.main.length > 0 }
         Instantiator {
             model: win.ctxMain
             delegate: GMenuItem {
@@ -2136,7 +2142,21 @@ ApplicationWindow {
             onObjectAdded: (index, object) => itemMenu.insertItem(win.menuIndexOf(itemMenu, itemCtxAnchor) + 1 + index, object)
             onObjectRemoved: (index, object) => itemMenu.removeItem(object)
         }
-        MoreOptionsMenu { id: moreOptions; objectName: "moreOptions"; actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
+        Instantiator {          // apps' whole submenus, after the single entries
+            model: win.ctxMenus.main
+            delegate: ActionMenu {
+                required property var modelData
+                pinnedMenu: true
+                title: modelData.name
+                themeIcon: modelData.icon || ""
+                paths: win.ctxPaths
+                nodes: modelData.items
+                Component.onCompleted: fill()
+            }
+            onObjectAdded: (index, object) => itemMenu.insertMenu(win.menuPlace(itemMenu, moreOptions), object)
+            onObjectRemoved: (index, object) => itemMenu.takeMenu(win.menuPlace(itemMenu, object))
+        }
+        MoreOptionsMenu { id: moreOptions; objectName: "moreOptions"; actions: win.ctxActions; menus: win.ctxMenus; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
         GSep {}
         GMenuItem {
             visible: win.menuZip !== ""
@@ -2268,13 +2288,14 @@ ApplicationWindow {
 
     GMenu {
         id: bgMenu
+        objectName: "bgMenu"
         GMenuItem { glyph: Ic.newFolder; text: "New Folder"; onTriggered: fm.newFolder() }
         GMenuItem { glyph: Ic.newFile; text: "New Text File"; onTriggered: fm.newFile() }
         GSep {}
         GMenuItem { glyph: Ic.paste; text: "Paste"; enabled: fm.canPaste; onTriggered: fm.paste() }
         GMenuItem { glyph: Ic.selectAll; text: "Select All"; onTriggered: files.selectAll() }
         GMenuItem { visible: fm.undoRenameCount > 0; glyph: Ic.undo; text: "Undo Rename of " + fm.undoRenameCount + (fm.undoRenameCount === 1 ? " Item" : " Items"); onTriggered: fm.undoBulkRename() }
-        GSep { id: bgCtxAnchor; visible: win.ctxMain.length > 0 }
+        GSep { id: bgCtxAnchor; visible: win.ctxMain.length + win.ctxMenus.main.length > 0 }
         Instantiator {
             model: win.ctxMain
             delegate: GMenuItem {
@@ -2287,7 +2308,21 @@ ApplicationWindow {
             onObjectAdded: (index, object) => bgMenu.insertItem(win.menuIndexOf(bgMenu, bgCtxAnchor) + 1 + index, object)
             onObjectRemoved: (index, object) => bgMenu.removeItem(object)
         }
-        MoreOptionsMenu { id: moreOptionsBg; objectName: "moreOptionsBg"; actions: win.ctxActions; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
+        Instantiator {          // apps' whole submenus, after the single entries
+            model: win.ctxMenus.main
+            delegate: ActionMenu {
+                required property var modelData
+                pinnedMenu: true
+                title: modelData.name
+                themeIcon: modelData.icon || ""
+                paths: win.ctxPaths
+                nodes: modelData.items
+                Component.onCompleted: fill()
+            }
+            onObjectAdded: (index, object) => bgMenu.insertMenu(win.menuPlace(bgMenu, moreOptionsBg), object)
+            onObjectRemoved: (index, object) => bgMenu.takeMenu(win.menuPlace(bgMenu, object))
+        }
+        MoreOptionsMenu { id: moreOptionsBg; objectName: "moreOptionsBg"; actions: win.ctxActions; menus: win.ctxMenus; paths: win.ctxPaths; onEditRequested: settingsDialog.openPage(7) }
         GSep {}
         SortMenu {}
         ViewMenu {}
