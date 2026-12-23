@@ -96,7 +96,7 @@ Uninstall: `./install.sh --uninstall`
 - **File ops**: cut/copy/paste (clipboard compatible with Dolphin), rename, new folder/file, move to Trash, restore, delete permanently, empty Trash, drag files in from other apps
 - **Tags** are also written to `user.xdg.tags` so Dolphin sees them
 - **Search inside files**: finds words in text files and Word, LibreOffice, Excel and PowerPoint documents (and PDFs when `pdftotext` is installed), with the matching text shown
-- **More Options** in the right-click menu: actions that installed apps add (KDE service menus, Windows Explorer entries) plus your own commands, with a submenu for each app; move any of them into the main menu (Settings › Context Menu)
+- **More Options** in the right-click menu: actions that installed apps add (KDE service menus, Windows Explorer entries) plus your own commands, with a submenu for each app; move any entry, or an app's whole submenu, into the main menu (Settings › Context Menu)
 - **One bar for address and search**, like a web browser: it shows the breadcrumbs; click it and type a path (`/`, `~`, `smb://`) to go there, or anything else to search the current folder as you type. Back returns to search results
 - Sort by name/date/size/type, filter by type, show hidden, resizable Details columns (double-click a divider to fit the longest name; the list scrolls sideways if it needs to)
 - Frameless window with custom title bar (toggle in View options if you prefer KWin's)
