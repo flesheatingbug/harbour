@@ -16,6 +16,7 @@ GDialog {
 
     function openPage(p) { page = p; open() }
     property var installed: []
+    property var openMenus: ({})      // names of the app menus whose entries are shown (Context Menu page)
     onPageChanged: if (page === 7) installed = fm.installedActions()
     onOpened: if (page === 7) installed = fm.installedActions()
     function editAction(a) {
@@ -535,7 +536,8 @@ GDialog {
                             Layout.fillWidth: true; Layout.leftMargin: 2; Layout.bottomMargin: 6
                             wrapMode: Text.WordWrap; color: dlg.t.dim; font.pixelSize: 12
                             text: "Right-click › More Options lists what installed apps add to the menu, plus your own actions. "
-                                  + "Switch one on here (or use More Options › Show in Main Menu) to have it in the main menu."
+                                  + "Switch one on here (or use More Options › Show in Main Menu) to have it in the main menu: "
+                                  + "an app's whole menu, or open it with the arrow to pick single entries."
                         }
                         GroupLabel { text: "Your actions" }
                         Text {
@@ -579,12 +581,33 @@ GDialog {
                         }
                         Repeater {
                             model: dlg.installed
-                            delegate: GSwitch {
+                            delegate: RowLayout {
+                                id: actRow
                                 required property var modelData
-                                text: modelData.name
-                                desc: modelData.where ? "For " + modelData.where : ""
-                                checked: modelData.pinned === true
-                                onToggled: (on) => { fm.setActionPinned(modelData.id, on); dlg.installed = fm.installedActions() }
+                                readonly property bool isMenu: modelData.count > 0
+                                readonly property bool open: dlg.openMenus[modelData.name] === true
+                                visible: modelData.menu === "" || dlg.openMenus[modelData.menu] === true
+                                Layout.fillWidth: true
+                                Layout.leftMargin: modelData.menu !== "" ? 60 : 0
+                                spacing: 0
+                                IconBtn {
+                                    visible: actRow.isMenu
+                                    glyph: actRow.open ? Ic.chevDown : Ic.chevRight
+                                    glyphSize: 14
+                                    tip: actRow.open ? "Hide entries" : "Show entries"
+                                    onClicked: {
+                                        var m = Object.assign({}, dlg.openMenus)
+                                        m[actRow.modelData.name] = !actRow.open
+                                        dlg.openMenus = m
+                                    }
+                                }
+                                GSwitch {
+                                    text: actRow.modelData.name
+                                    desc: actRow.isMenu ? "Whole menu, " + actRow.modelData.count + (actRow.modelData.count === 1 ? " entry" : " entries")
+                                                        : actRow.modelData.where ? "For " + actRow.modelData.where : ""
+                                    checked: actRow.modelData.pinned === true
+                                    onToggled: (on) => { fm.setActionPinned(actRow.modelData.id, on); dlg.installed = fm.installedActions() }
+                                }
                             }
                         }
                         Text {

@@ -4,7 +4,7 @@ import QtQuick.Controls
 MenuItem {
     id: mi
     readonly property var t: fm.theme
-    // small icon: an SVG path (glyph) or a theme icon name (themeIcon, used for apps)
+    // small icon: an SVG path (glyph), or a theme icon name or data: address (themeIcon, used for apps)
     property string glyph: subMenu && subMenu.glyph !== undefined ? subMenu.glyph : ""
     property string themeIcon: subMenu && subMenu.themeIcon !== undefined ? subMenu.themeIcon : ""
     property bool danger: false
@@ -50,7 +50,7 @@ MenuItem {
     }
     Image {
         visible: mi.themeIcon !== ""
-        source: visible ? "image://icon/" + mi.themeIcon : ""
+        source: !visible ? "" : mi.themeIcon.startsWith("data:") ? mi.themeIcon : "image://icon/" + mi.themeIcon
         sourceSize: Qt.size(36, 36)
         width: 18; height: 18
         x: 11
