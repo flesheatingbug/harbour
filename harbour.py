@@ -11236,18 +11236,24 @@ def run_selftest(app, engine, backend):
             os.makedirs(free)
             for p in (d + "/a.txt", d + "/b.txt", free + "/c.txt"):
                 open(p, "w").write("x")
-            asked, answer = [], [""]
+            asked, answered, answer = [], [], [""]
 
             def settle(n):
-                for _ in range(200):
+                end = time.monotonic() + 30
+                while time.monotonic() < end:
                     spin(20)
-                    if len(asked) >= n and not backend.busy and not backend._bulk_busy:
+                    if len(answered) >= n and not backend.busy and not backend._bulk_busy:
                         break
                 spin(200)
-                check(len(asked) == n, f"Windows was asked {len(asked)} times, not {n}: {asked}")
+                check(len(asked) == len(answered) == n, f"Windows was asked {len(asked)} times, not {n}: {asked} {answered}")
+                check(answered[-1] == answer[0], f"Windows answered {answered[-1]!r} to {asked[-1]}")
 
             def fake(ops, hwnd=0, recycle=False):
                 asked.append(ops)
+                answered.append(do(ops, hwnd, recycle))
+                return answered[-1]
+
+            def do(ops, hwnd, recycle):
                 if answer[0]:
                     return answer[0]
                 if IS_WIN:                       # the real thing: no prompt, as this folder isn't really protected
