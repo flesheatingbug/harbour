@@ -11327,9 +11327,17 @@ def run_selftest(app, engine, backend):
             if IS_WIN:                           # the look at the folder's rights itself
                 check(not needs_permission(d, "folder") and not needs_permission(d + "/sub", "remove"), "a free folder looks protected")
                 me = "*" + _win_sid()
-                subprocess.run(["icacls", d.replace("/", "\\"), "/deny", me + ":(AD)"], capture_output=True)
+                w = d.replace("/", "\\")
+                r = subprocess.run(["icacls", w, "/deny", me + ":(AD)"], capture_output=True, text=True)
                 try:
-                    check(needs_permission(d, "folder") and not needs_permission(d, "file"), "a protected folder looks free")
+                    if not needs_permission(d, "folder"):
+                        acl = subprocess.run(["icacls", w], capture_output=True, text=True).stdout
+                        made = ""
+                        try:
+                            os.mkdir(d + "/try")
+                        except OSError as ex:
+                            made = str(ex)
+                        check(False, f"a protected folder looks free: {me} {r.stdout!r} {r.stderr!r} {acl!r} mkdir: {made!r}")
                 finally:
                     subprocess.run(["icacls", d.replace("/", "\\"), "/remove:d", me], capture_output=True)
 
