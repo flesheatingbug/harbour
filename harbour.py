@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.18.0"
+APP_VERSION = "2.18.1"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -12244,6 +12244,8 @@ def main():
     QQuickWindow.setDefaultAlphaBuffer(True)
     mark("imports")
     if IS_WIN:
+        # text drawn by Windows (sharp, fitted to the screen's pixels), as in Explorer; Qt's own is a little blurry
+        QQuickWindow.setTextRenderType(QQuickWindow.TextRenderType.NativeTextRendering)
         # the Windows shell icons come from the widgets module
         from PySide6.QtWidgets import QApplication
         app = QApplication(sys.argv)
