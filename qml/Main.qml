@@ -179,6 +179,7 @@ ApplicationWindow {
         if (!path) return
         if (inlineRename.begin(path)) return
         renameDialog.path = path
+        renameDialog.newIn = ""
         var n = path.substring(path.lastIndexOf("/") + 1)
         renameField.text = n
         renameDialog.open()
@@ -420,6 +421,15 @@ ApplicationWindow {
         function onErrorMessage(msg) { win.toast(msg, true) }
         function onInfoMessage(msg) { win.toast(msg, false) }
         function onRenameRequested(path) { win.startRename(path) }
+        function onNameNeeded(folder, name, isDir) {
+            renameDialog.newIn = folder
+            renameDialog.newDir = isDir
+            renameField.text = name
+            renameDialog.open()
+            renameField.forceActiveFocus()
+            var dot = name.lastIndexOf(".")
+            renameField.select(0, dot > 0 && !isDir ? dot : name.length)
+        }
         function onDeleteForGood(paths) {
             var what = paths.length === 1 ? "“" + paths[0].substring(paths[0].lastIndexOf("/") + 1) + "”" : paths.length + " items"
             win.confirm("Delete permanently?",
@@ -2677,23 +2687,40 @@ ApplicationWindow {
 
     GDialog {
         id: renameDialog
+        objectName: "renameDialog"
         property string path: ""
+        property string newIn: ""          // set: name something new in this protected folder instead
+        property bool newDir: true
+        function save() {
+            if (newIn !== "" ? fm.newWithPermission(newIn, renameField.text, newDir) : fm.rename(path, renameField.text)) close()
+        }
         width: 420
         ColumnLayout {
             anchors.fill: parent
             spacing: 16
-            Text { text: "Rename"; color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            Text {
+                text: renameDialog.newIn === "" ? "Rename" : (renameDialog.newDir ? "New Folder" : "New Text File")
+                color: win.t.text; font.pixelSize: 18; font.weight: Font.DemiBold
+            }
+            Text {
+                visible: renameDialog.newIn !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "This folder is protected, so Windows will ask for permission."
+                color: win.t.sub; font.pixelSize: 13
+            }
             GField {
                 id: renameField
+                objectName: "renameField"
                 Layout.fillWidth: true
-                onAccepted: { if (fm.rename(renameDialog.path, text)) renameDialog.close() }
+                onAccepted: renameDialog.save()
                 Keys.onEscapePressed: renameDialog.close()
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 8
                 GButton { text: "Cancel"; onClicked: renameDialog.close() }
-                GButton { text: "Rename"; accent: true; onClicked: { if (fm.rename(renameDialog.path, renameField.text)) renameDialog.close() } }
+                GButton { text: renameDialog.newIn === "" ? "Rename" : "Create"; accent: true; onClicked: renameDialog.save() }
             }
         }
     }

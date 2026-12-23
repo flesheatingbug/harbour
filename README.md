@@ -45,6 +45,7 @@
 
 On Windows, Harbour uses the Recycle Bin, drive letters (with Eject for USB drives), `\\server\share` network folders
 (type one in the address bar or use Connect to Server), Windows file icons, Windows Terminal and Windows' own "Open with" chooser.
+In protected folders such as Program Files, Windows shows its administrator prompt when you make, rename, copy, move or delete something, as in File Explorer.
 
 ## Download & install (Linux)
 

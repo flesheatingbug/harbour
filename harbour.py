@@ -43,7 +43,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 IS_WIN = sys.platform == "win32"
 APP_ID = "harbour"
-APP_VERSION = "2.18.1"
+APP_VERSION = "2.19.0"
 DEFAULT_REPO = "flesheatingbug/harbour"
 HOME = Path.home().as_posix() if IS_WIN else str(Path.home())
 CONFIG_DIR = (Path(os.environ.get("APPDATA", HOME)) / "Harbour" if IS_WIN
@@ -2602,6 +2602,123 @@ def _win_copy_file(src, dst, prog):
         raise e
     FAST_COPY["how"] = "CopyFileEx"
     return True
+
+
+def needs_permission(path, what):
+    """Would Windows want an administrator's permission for this (as in Program Files)?
+    what: "file" or "folder" to put one in the folder `path`, "remove" to delete, move or rename `path`.
+    Only looks, changes nothing. Always False on Linux and for network folders, where that wouldn't help."""
+    if not IS_WIN or not is_local(path) or is_network_path(path.rstrip("/\\") + "/x"):
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        right = {"file": 0x2, "folder": 0x4, "remove": 0x10000}[what]        # FILE_ADD_FILE, _SUBDIRECTORY, DELETE
+        # FILE_FLAG_BACKUP_SEMANTICS opens folders too; what's removed is a link itself, not where it leads
+        flags = 0x02000000 | (0x00200000 if what == "remove" else 0)
+        h = k32.CreateFileW(os.path.abspath(path), right, 0x7, None, 3, flags, None)
+        if h is None or h == ctypes.c_void_p(-1).value:
+            return ctypes.get_last_error() == 5                              # ERROR_ACCESS_DENIED
+        k32.CloseHandle(h)
+    except Exception as ex:
+        print(f"permission check: {ex}", file=sys.stderr)
+    return False
+
+
+def win_file_ops(ops, hwnd=0, recycle=False):
+    """Let Windows itself do file operations (IFileOperation, as File Explorer does): it shows its
+    administrator prompt when one is needed, and its own progress and questions. Harbour itself never runs
+    as administrator. ops: ("new folder" | "new file", folder, name), ("rename", path, name),
+    ("copy" | "move", path, folder, name or None) and ("delete", path).
+    Waits until it's done, so not for the window's thread. Returns "" | "cancelled" | what went wrong."""
+    out = []
+
+    def work():
+        import ctypes as ct
+        import uuid
+        from ctypes import wintypes as wt
+        ole, shell = ct.WinDLL("ole32"), ct.WinDLL("shell32")
+        ole.CoCreateInstance.argtypes = [ct.c_void_p, ct.c_void_p, wt.DWORD, ct.c_void_p, ct.c_void_p]
+        shell.SHCreateItemFromParsingName.argtypes = [wt.LPCWSTR, ct.c_void_p, ct.c_void_p, ct.c_void_p]
+        held = []
+
+        def guid(text):
+            return (ct.c_ubyte * 16).from_buffer_copy(uuid.UUID(text).bytes_le)
+
+        def call(obj, index, *args):
+            vt = ct.cast(ct.cast(obj, ct.POINTER(ct.c_void_p))[0], ct.POINTER(ct.c_void_p))
+            return ct.WINFUNCTYPE(ct.c_long, ct.c_void_p, *[a[0] for a in args])(vt[index])(obj, *[a[1] for a in args])
+
+        def need(hr):
+            if hr < 0:
+                raise ct.WinError(hr & 0xFFFF if (hr >> 16) & 0x1FFF == 7 else hr)
+
+        def item(path):
+            it = ct.c_void_p()
+            need(shell.SHCreateItemFromParsingName(os.path.abspath(path), None,
+                                                   guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), ct.byref(it)))
+            held.append(it)
+            return (ct.c_void_p, it)
+        ole.CoInitializeEx(None, 0x2)
+        try:
+            fo = ct.c_void_p()
+            need(ole.CoCreateInstance(guid("3AD05575-8857-4850-9277-11B85BDB8E09"), None, 0x17,
+                                      guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"), ct.byref(fo)))
+            held.append(fo)
+            # FOF_NOCONFIRMMKDIR | FOF_NO_CONNECTED_ELEMENTS | FOFX_SHOWELEVATIONPROMPT
+            # | FOFX_REQUIREELEVATION (straight to the administrator prompt, no "Continue?" before it)
+            flags = 0x200 | 0x2000 | 0x40000 | 0x10000000
+            if any(op[0] == "delete" for op in ops):
+                flags |= 0x10                                   # FOF_NOCONFIRMATION: Harbour has asked already
+            if recycle:                                         # FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, _ADDUNDORECORD
+                flags |= 0x4000 | 0x80000 | 0x20000000
+            need(call(fo, 5, (wt.DWORD, flags)))
+            if hwnd:
+                call(fo, 9, (wt.HWND, hwnd))
+            none = (ct.c_void_p, None)
+            for op in ops:
+                what = op[0]
+                if what in ("new folder", "new file"):
+                    attr = 0x10 if what == "new folder" else 0x80
+                    need(call(fo, 20, item(op[1]), (wt.DWORD, attr), (wt.LPCWSTR, op[2]), (wt.LPCWSTR, None), none))
+                elif what == "rename":
+                    need(call(fo, 12, item(op[1]), (wt.LPCWSTR, op[2]), none))
+                elif what in ("copy", "move"):
+                    need(call(fo, 16 if what == "copy" else 14, item(op[1]), item(op[2]), (wt.LPCWSTR, op[3]), none))
+                elif what == "delete":
+                    need(call(fo, 18, item(op[1]), none))
+                else:
+                    raise ValueError(what)
+            hr = call(fo, 21)
+            aborted = wt.BOOL(False)
+            call(fo, 22, (ct.c_void_p, ct.byref(aborted)))
+            # ERROR_CANCELLED (No in the prompt), COPYENGINE_E_USER_CANCELLED
+            if hr & 0xFFFFFFFF in (0x800704C7, 0x80270000) or (hr >= 0 and aborted.value):
+                out.append("cancelled")
+            else:
+                need(hr)
+                out.append("")
+        finally:
+            for it in reversed(held):
+                if it.value:
+                    call(it, 2)                                 # Release
+            ole.CoUninitialize()
+
+    def guarded():
+        try:
+            work()
+        except Exception as ex:
+            out.append(getattr(ex, "strerror", None) or str(ex) or "Windows couldn't do it")
+    # a thread of its own: the shell wants a single-threaded COM apartment, which Harbour's workers may not have
+    th = threading.Thread(target=guarded, daemon=True)
+    th.start()
+    th.join()
+    return out[0]
 
 
 def pid_alive(pid):
@@ -5257,6 +5374,23 @@ def run_renames(steps):
     return ""
 
 
+def renames_need_permission(steps):
+    """Should Windows do these renames, with its administrator prompt? Not when names go round (a to b, b to a):
+    those take more than one go."""
+    return (any(needs_permission(src, "remove") for src, _dst, _n in steps)
+            and all(os.path.lexists(src) and not os.path.lexists(dst) for src, dst, _n in steps))
+
+
+def run_renames_as_admin(steps, hwnd):
+    """run_renames, done by Windows with one administrator prompt."""
+    res = win_file_ops([("rename", src, os.path.basename(dst)) for src, dst, _n in steps], hwnd)
+    done = sum(os.path.lexists(dst) for _s, dst, _n in steps)
+    if done == len(steps):
+        return ""
+    why = "Windows didn't get permission" if res in ("", "cancelled") else res
+    return f"Nothing was renamed: {why}" if not done else f"Only {done} of {len(steps)} were renamed: {why}"
+
+
 def follow_renames(path, steps):
     """Where a path (or something inside a renamed folder) is after the renames."""
     for src, dst, _name in steps:
@@ -5381,6 +5515,8 @@ class Backend(QObject):
     folderSizeReady = Signal(str, str)
     adminNeeded = Signal("QVariantList")
     renameRequested = Signal(str)
+    nameNeeded = Signal(str, str, bool)          # folder, suggested name, is it a folder: see _new_item
+    _askedWindows = Signal(object)
     cfgChanged = Signal()
     pinnedChanged = Signal()
     updateChanged = Signal()
@@ -5468,6 +5604,7 @@ class Backend(QObject):
         self._searchDone.connect(self._on_search_done)
         self._drivesScanned.connect(self._on_drives_scanned)
         self._opDone.connect(self._on_op_done)
+        self._askedWindows.connect(lambda r: r[0](r[1]))
         self._opProgress.connect(self._on_op_progress)
         self._opBytes.connect(self._on_op_bytes)
         self._kioDone.connect(self._on_kio_done)
@@ -7383,6 +7520,7 @@ class Backend(QObject):
         if not srcs:
             return
         job = self._new_job(kind, srcs, dest)
+        job["hwnd"] = self._win_hwnd() if IS_WIN else 0
         threading.Thread(target=self._op_worker, args=(kind, list(srcs), dest, job), daemon=True).start()
 
     def _op_worker(self, kind, srcs, dest, job):
@@ -7419,6 +7557,7 @@ class Backend(QObject):
             self._pdf_worker(srcs, dest, job, finish, stop)
             return
         total = len(srcs)
+        protected = []                      # (Windows operation, source, where it should end up or "", Trash info)
         for i, s in enumerate(srcs):
             try:
                 self._wait_if_paused(job)
@@ -7435,6 +7574,12 @@ class Backend(QObject):
                         raise OSError("Cannot copy a folder into itself")
                     target = os.path.join(dest, os.path.basename(s_abs))
                     if kind == "move" and os.path.dirname(s_abs) == d_abs:
+                        continue
+                    if (needs_permission(dest, "folder" if os.path.isdir(s) else "file")
+                            or kind == "move" and needs_permission(s, "remove")):
+                        # Windows asks about a name that's taken; a copy beside the original gets a new one
+                        name = os.path.basename(unique_path(target)) if os.path.dirname(s_abs) == d_abs else None
+                        protected.append(((kind, s, dest, name), s, os.path.join(dest, name) if name else target, None))
                         continue
                     copied = []
                     final = self._place(s_abs, target, prog, kind == "move", copied)
@@ -7454,6 +7599,9 @@ class Backend(QObject):
                     target = unique_path(os.path.join(dest, os.path.basename(s_abs)))
                     os.symlink(s_abs, target)
                     done_paths.append(target)
+                elif kind in ("trash", "delete") and not in_trash(s) and needs_permission(s, "remove"):
+                    protected.append((("delete", s), s, "", None))
+                    continue
                 elif kind == "trash":
                     r = QFile.moveToTrash(s)
                     ok = r[0] if isinstance(r, tuple) else bool(r)
@@ -7474,6 +7622,9 @@ class Backend(QObject):
                     if in_trash(dest) or any(np(dest) == np(d) for d in trash_dirs()):
                         raise OSError(f"can't restore into the {TRASH_NAME}")
                     target = unique_path(os.path.join(dest, name))
+                    if needs_permission(dest, "folder" if os.path.isdir(s) else "file"):
+                        protected.append((("move", s, dest, os.path.basename(target)), s, target, info))
+                        continue
                     shutil.move(s, target)
                     if info and os.path.exists(info):
                         os.remove(info)
@@ -7485,6 +7636,9 @@ class Backend(QObject):
                         raise OSError("Original location unknown")
                     os.makedirs(os.path.dirname(orig), exist_ok=True)
                     target = unique_path(orig)
+                    if needs_permission(os.path.dirname(orig), "folder" if os.path.isdir(s) else "file"):
+                        protected.append((("move", s, os.path.dirname(orig), os.path.basename(target)), s, target, info))
+                        continue
                     shutil.move(s, target)
                     if info and os.path.exists(info):
                         os.remove(info)
@@ -7496,9 +7650,28 @@ class Backend(QObject):
                 msg = getattr(ex, "strerror", None) or str(ex)
                 errors.append(f"{os.path.basename(s)}: {msg}")
             self._opProgress.emit(job["id"], (i + 1) / total)
+        refused = self._do_protected(kind, protected, job, errors, done_paths) if protected else False
         if kind == "delete" and dest == "empty-trash":
             finish_empty_trash()
-        finish({"errors": errors, "paths": done_paths, "admin": admin, "skippedItems": job["skipped"]})
+        finish({"errors": errors, "paths": done_paths, "admin": admin, "skippedItems": job["skipped"], "refused": refused})
+
+    def _do_protected(self, kind, protected, job, errors, done_paths):
+        """What Windows wants an administrator's permission for, all at once so it asks once.
+        Returns True if the person said no (or stopped it)."""
+        res = win_file_ops([op for op, _s, _t, _i in protected], job["hwnd"], recycle=kind == "trash")
+        for _op, s, target, info in protected:
+            gone = not os.path.lexists(s)
+            if (gone or kind == "copy") and (not target or os.path.lexists(target)):
+                if target and (res == "" or kind != "copy"):
+                    done_paths.append(np(target))
+                if info and os.path.exists(info):
+                    try:
+                        os.remove(info)
+                    except OSError:
+                        pass
+            elif res not in ("", "cancelled"):
+                errors.append(f"{os.path.basename(s)}: {res}")
+        return res == "cancelled"
 
     def _compress_worker(self, srcs, dest, job, finish, stop):
         try:
@@ -8138,14 +8311,17 @@ class Backend(QObject):
                 skip_msg += " (left where it was)" if one else " (left where they were)"
         if job:
             errs = result.get("errors") or []
-            self._end_job(job, not errs and not skipped and not result.get("cancelled"),
-                          "Stopped" if result.get("cancelled") else (errs[0] if errs else skip_msg))
+            stopped = result.get("cancelled") or result.get("refused")
+            self._end_job(job, not errs and not skipped and not stopped,
+                          "Stopped" if stopped else (errs[0] if errs else skip_msg))
             if job.get("outside") and not result.get("cancelled"):
                 left = result.get("skipped") or []
                 if errs:
                     self._tell_outside(errs[0])
                 elif left:
                     self._tell_outside(f"The PDF is made, but {len(left)} of the files couldn't go in it")
+        if result.get("refused"):
+            self.infoMessage.emit("Not everything was done: Windows didn't get permission, or it was stopped")
         if result.get("cancelled"):
             self.infoMessage.emit("Stopped — the item being moved was left where it was"
                                   if kind == "move" else "Stopped")
@@ -8393,11 +8569,27 @@ class Backend(QObject):
         if os.path.lexists(target):
             self.errorMessage.emit(f"“{new_name}” already exists")
             return False
+        if needs_permission(path, "remove"):
+            def then(res):
+                if os.path.lexists(target) and not os.path.lexists(path):
+                    self._renamed(path, target)
+                elif res in ("", "cancelled"):
+                    self.infoMessage.emit("Not renamed: Windows didn't get permission")
+                else:
+                    self.errorMessage.emit(f"Not renamed: {res}")
+            self._ask_windows([("rename", path, new_name)], then)
+            return True
         try:
             os.rename(path, target)
         except OSError as ex:
             self.errorMessage.emit(ex.strerror or str(ex))
             return False
+        self._renamed(path, target)
+        return True
+
+    def _renamed(self, path, target):
+        """Stars and tags follow a renamed item, and it stays selected."""
+        self._sync_state()
         for lst in (self.state["starred"],):
             if path in lst:
                 lst[lst.index(path)] = target
@@ -8406,7 +8598,6 @@ class Backend(QObject):
         self._save_state()
         self._load(keep=False)
         self.files.selectPath(target)
-        return True
 
     # ---------------- rename several items at once
     bulkRenameReady = Signal()                   # the names already in the folders are known: check again
@@ -8486,12 +8677,13 @@ class Backend(QObject):
 
     def _run_bulk(self, plan, count, undo):
         self._bulk_busy = True
+        hwnd = self._win_hwnd() if IS_WIN else 0
 
         def work():
             steps = []
             try:
                 steps = plan()
-                err = run_renames(steps)
+                err = run_renames_as_admin(steps, hwnd) if renames_need_permission(steps) else run_renames(steps)
             except Exception as ex:              # never leave the window waiting
                 err = f"Couldn't rename: {ex}"
             try:
@@ -8562,6 +8754,10 @@ class Backend(QObject):
         if not is_local(self._location):
             return ""
         target = unique_path(os.path.join(self._location, "New Folder" if folder else "New File.txt"))
+        if needs_permission(self._location, "folder" if folder else "file"):
+            # ask for the name first: making it and then renaming it would mean two administrator prompts
+            self.nameNeeded.emit(self._location, os.path.basename(target), folder)
+            return ""
         try:
             if folder:
                 os.mkdir(target)
@@ -8574,6 +8770,41 @@ class Backend(QObject):
         self.files.selectPath(target)
         self.renameRequested.emit(target)
         return target
+
+    def _ask_windows(self, ops, then):
+        """Have Windows do this with its administrator prompt; then(result) runs on the window's thread."""
+        hwnd = self._win_hwnd()
+
+        def work():
+            res = win_file_ops(ops, hwnd)
+            try:
+                self._askedWindows.emit((then, res))
+            except RuntimeError:                 # Harbour is closing
+                pass
+        threading.Thread(target=work, daemon=True).start()
+
+    @Slot(str, str, bool, result=bool)
+    def newWithPermission(self, folder, name, is_dir):
+        """Make a folder or empty file where Windows wants an administrator's permission."""
+        name = name.strip()
+        problem = name_problem(name, name)
+        target = folder.rstrip("/") + "/" + name
+        if not problem and os.path.lexists(target):
+            problem = f"“{name}” already exists"
+        if problem:
+            self.errorMessage.emit(problem)
+            return False
+
+        def then(res):
+            if os.path.lexists(target):
+                self._load(keep=False)
+                self.files.selectPath(target)
+            elif res in ("", "cancelled"):
+                self.infoMessage.emit(f"“{name}” wasn't made: Windows didn't get permission")
+            else:
+                self.errorMessage.emit(f"“{name}” wasn't made: {res}")
+        self._ask_windows([("new folder" if is_dir else "new file", folder, name)], then)
+        return True
 
     # ---------------- open with, terminal, share
     @Slot(str, result="QVariantList")
@@ -10996,6 +11227,120 @@ def run_selftest(app, engine, backend):
             backend.setCfg("viewMode", "list")
             backend.refresh()
 
+        def check_permission():
+            """Protected folders (Program Files): Windows is asked to do it, once, and No changes nothing."""
+            from PySide6.QtCore import QObject as _QO
+            real = needs_permission, win_file_ops
+            d, free = np(os.path.join(tmp, "protected")), np(os.path.join(tmp, "free"))
+            os.makedirs(d + "/sub")
+            os.makedirs(free)
+            for p in (d + "/a.txt", d + "/b.txt", free + "/c.txt"):
+                open(p, "w").write("x")
+            asked, answered, answer = [], [], [""]
+
+            def settle(n):
+                end = time.monotonic() + 30
+                while time.monotonic() < end:
+                    spin(20)
+                    if len(answered) >= n and not backend.busy and not backend._bulk_busy:
+                        break
+                spin(200)
+                check(len(asked) == len(answered) == n, f"Windows was asked {len(asked)} times, not {n}: {asked} {answered}")
+                check(answered[-1] == answer[0], f"Windows answered {answered[-1]!r} to {asked[-1]}")
+
+            def fake(ops, hwnd=0, recycle=False):
+                asked.append(ops)
+                answered.append(do(ops, hwnd, recycle))
+                return answered[-1]
+
+            def do(ops, hwnd, recycle):
+                if answer[0]:
+                    return answer[0]
+                if IS_WIN:                       # the real thing: no prompt, as this folder isn't really protected
+                    return real[1](ops, hwnd, recycle)
+                for op in ops:
+                    if op[0] == "new folder":
+                        os.mkdir(op[1] + "/" + op[2])
+                    elif op[0] == "new file":
+                        open(op[1] + "/" + op[2], "x").close()
+                    elif op[0] == "rename":
+                        os.rename(op[1], os.path.dirname(op[1]) + "/" + op[2])
+                    elif op[0] == "delete":
+                        force_remove(op[1])
+                    else:
+                        t = op[2] + "/" + (op[3] or os.path.basename(op[1]))
+                        shutil.move(op[1], t) if op[0] == "move" else shutil.copy(op[1], t)
+                return ""
+            globals()["needs_permission"] = lambda p, what: (np(p) if what != "remove" else np(os.path.dirname(p))) == d
+            globals()["win_file_ops"] = fake
+            kio = backend.state["cfg"].get("useKioTransfers", True)
+            backend.setCfg("useKioTransfers", False)
+            try:
+                backend.navigate(d)
+                backend.newFolder()
+                spin(300)
+                dlg = root.findChild(_QO, "renameDialog")
+                check(dlg.property("opened") and not asked, "no question for the new folder's name")
+                field = root.findChild(_QO, "renameField")
+                field.setProperty("text", "sub")
+                QMetaObject.invokeMethod(dlg, "save")
+                spin(100)
+                check(dlg.property("opened") and not asked, "a taken name was accepted")
+                SELFTEST_LOG[:] = [m for m in SELFTEST_LOG if "already exists" not in m]      # that one was meant
+                field.setProperty("text", "Made")
+                QMetaObject.invokeMethod(dlg, "save")
+                settle(1)
+                check(os.path.isdir(d + "/Made") and not dlg.property("opened"), "the new folder wasn't made")
+                check(backend.files.selectedPaths() == [d + "/Made"], f"selected {backend.files.selectedPaths()}")
+                check(backend.newWithPermission(d, "empty.txt", False), "a new file was refused")
+                settle(2)
+                check(os.path.isfile(d + "/empty.txt") and os.path.getsize(d + "/empty.txt") == 0, "the new file wasn't made")
+                backend.rename(d + "/a.txt", "a2.txt")
+                settle(3)
+                check(os.path.exists(d + "/a2.txt") and not os.path.exists(d + "/a.txt"), "not renamed")
+                backend._start_op("copy", [free + "/c.txt", d + "/b.txt"], d)
+                settle(4)
+                check(os.path.exists(d + "/c.txt") and os.path.exists(d + "/b (1).txt"), f"not copied in: {os.listdir(d)}")
+                backend._start_op("move", [d + "/b.txt", d + "/b (1).txt"], free)
+                settle(5)
+                check(sorted(os.listdir(free)) == ["b (1).txt", "b.txt", "c.txt"], f"not moved out: {os.listdir(free)}")
+                backend.bulkRenameBegin([d + "/a2.txt", d + "/c.txt"])
+                spin(200)
+                check(backend.bulkRename({"mode": "add", "before": "new "}), "bulk rename refused")
+                settle(6)
+                check(os.path.exists(d + "/new a2.txt") and os.path.exists(d + "/new c.txt"), f"bulk rename: {os.listdir(d)}")
+                before = sorted(os.listdir(d))
+                answer[0] = "cancelled"
+                backend._start_op("delete", [d + "/Made"])
+                settle(7)
+                backend.rename(d + "/Made", "Other")
+                settle(8)
+                check(sorted(os.listdir(d)) == before, "something changed after No in the prompt")
+                answer[0] = ""
+                backend._start_op("delete", [d + "/Made", d + "/new c.txt"])
+                settle(9)
+                check(sorted(os.listdir(d)) == ["empty.txt", "new a2.txt", "sub"], f"not deleted: {os.listdir(d)}")
+            finally:
+                globals()["needs_permission"], globals()["win_file_ops"] = real
+                backend.setCfg("useKioTransfers", kio)
+                backend.navigate(tmp)
+            if IS_WIN:                           # the look at the folder's rights itself
+                check(not needs_permission(d, "folder") and not needs_permission(d + "/sub", "remove"), "a free folder looks protected")
+                me = os.environ["USERNAME"]
+                w = d.replace("/", "\\")
+                r = subprocess.run(["icacls", w, "/deny", me + ":(AD)"], capture_output=True, text=True)
+                try:
+                    if not needs_permission(d, "folder"):
+                        acl = subprocess.run(["icacls", w], capture_output=True, text=True).stdout
+                        made = ""
+                        try:
+                            os.mkdir(d + "/try")
+                        except OSError as ex:
+                            made = str(ex)
+                        check(False, f"a protected folder looks free: {me} {r.stdout!r} {r.stderr!r} {acl!r} mkdir: {made!r}")
+                finally:
+                    subprocess.run(["icacls", d.replace("/", "\\"), "/remove:d", me], capture_output=True)
+
         def check_bulk_rename():
             """Several items at once: the names, clashes, swaps, all or nothing, and undo."""
             def names(old, **o):
@@ -11812,6 +12157,7 @@ def run_selftest(app, engine, backend):
             ("keep copying when a source folder vanishes", check_vanishing_source),
             ("rename in place", check_inline_rename),
             ("rename several at once", check_bulk_rename),
+            ("folders that need permission", check_permission),
             ("thumbnails in the picture's shape", check_picture_shapes),
             ("fit a column in a small window", check_fit_column),
             ("Windows-style address, place colours", check_address_and_colours),
