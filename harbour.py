@@ -11326,7 +11326,7 @@ def run_selftest(app, engine, backend):
                 backend.navigate(tmp)
             if IS_WIN:                           # the look at the folder's rights itself
                 check(not needs_permission(d, "folder") and not needs_permission(d + "/sub", "remove"), "a free folder looks protected")
-                me = "*" + _win_sid()
+                me = os.environ["USERNAME"]
                 w = d.replace("/", "\\")
                 r = subprocess.run(["icacls", w, "/deny", me + ":(AD)"], capture_output=True, text=True)
                 try:
